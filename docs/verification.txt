@@ -1,0 +1,134 @@
+Final verification and handoff, 2026-11-29
+
+Historical v3 verification, before the XMSS goal. The current protocol is v4;
+see docs/protocol.txt and docs/xmss.txt. The results below retain their original
+scope and do not describe the later product-layout changes.
+
+The interrupted Boolean prover optimization pass is verified and closed. No
+verification jobs remain pending. No additional performance changes were made
+during this verification pass. The validation analyzer's description was updated
+to describe the shared operand pool correctly.
+
+Implementation state
+
+Boolean layers use A & B ^ C with arbitrary affine entry and exit maps. The
+generic prover compiles shared XOR expressions, uses affine views of one operand
+pool, factors shared quadratic operands, and reuses worker scratch. Short paths
+and cycles use donor-derived arithmetic selected from circuit structure, without
+recognizing Keccak component IDs. Keccak recovers 3200 XORs and 1600 shared values
+per round, with 64 reserved positions for the mask and alignment.
+
+Only actual gate positions enter the field tail; scalar tails cover odd widths.
+Linear C is absorbed into existing B sources where possible, with a sparse
+remainder. Immutable skip configuration is shared across workers. Independent
+witnesses can be constructed through Execution::spawn_batch on the existing pool.
+
+CompiledProgram::new(&program) builds the reusable plan; Execution::new takes
+&CompiledProgram. Individual spawn and mutable/custom witnesses remain available.
+The old Execution::new(&Program) API was removed. Serialized protocol v3,
+125-bit security parameters, verifier equations and transcript messages are
+unchanged by this optimization pass. The library does not impose an allocator;
+the validation executable uses LeanVM's Jemalloc for both comparison backends.
+
+Completed checks
+
+* All 22 release tests pass on each of three builds: native AVX2/GFNI/VPCLMUL,
+  Haswell AVX2/PCLMUL without GFNI, and portable x86-64.
+* All four verifier-only tests pass with --no-default-features.
+* Clippy passes with -D warnings on all targets/features in all three builds,
+  and separately with --no-default-features.
+* Rustdoc passes with -D warnings. Root and LeanVM formatting checks pass.
+* All 97 single-thread validation cases pass: split/united padding, expanded
+  instance/component padding, Keccak, and product arguments. Matching upstream
+  stable and experimental cases produce identical proof hashes.
+* All 48 cross-build cases pass, with identical proof hashes across native,
+  Haswell and portable builds, including partial blocks and expanded padding.
+* All 64 matched before/after benchmark cases verify. Proof hashes match across
+  versions and thread counts. Counts are 512, 4096, 16384 and 65536; threads are
+  1, 2, 4 and 8; each case has one warmup and seven measured repetitions.
+* The four-leaf Keccak-256 Merkle example verifies end to end: seven component
+  instances, 102096 proof bytes, root
+  2478cc03f17ba019d001c1a67566464375f7aed32b4ea7a155a89dc415401501.
+
+The test suite covers arbitrary affine operands, linear-only layers, odd widths,
+partial blocks, empty components, unrelated self-products/paths/cycles/fanout,
+mutated witnesses, forged outputs, custom prover corruption, RAM timestamps,
+unknown call IDs, read-once inputs, and full PCS verification.
+
+Final matched timings
+
+Milliseconds, sum of phase medians. RCS includes witness preparation and Boolean
+core reduction, including both committed-witness affine boundary reductions.
+LeanVM includes preparation, specialized core reduction, and output-claim
+generation. Compilation, common fixture construction, verification, selection,
+permutation, jagged reconciliation, ring switching and PCS are excluded.
+
+instances  threads  RCS_ms  LeanVM_ms  RCS/LeanVM
+      512        1   12.80      10.15       1.261
+      512        8   12.56      11.11       1.131
+     4096        1   40.02      38.08       1.051
+     4096        8   20.39      19.41       1.050
+    16384        1  155.17     129.67       1.197
+    16384        8   43.92      33.09       1.327
+    65536        1  554.80     476.51       1.164
+    65536        8  119.12     112.11       1.063
+
+Across all 16 size/thread combinations, raw before/after total speedups range
+from 1.37x to 1.94x. Single-thread witness preparation improves 3.2x to 5.3x.
+The complete RCS/LeanVM ratio ranges from 0.97 to 1.42. A uniform 15-20% overhead
+bound has not been established. The VM reference changes between cases; raw
+samples and reference-normalized comparisons are retained rather than attributing
+every timing difference to code.
+
+At 65536 instances, core scaling from one to eight threads improves from 4.40x
+to 4.69x. At 16384 it is 3.52x versus 3.70x before; scaling is not uniformly
+better, although absolute proving time improves in every matched case.
+
+Padding observations
+
+Both split and united layouts verify against the same live Boolean fixtures.
+At 4096 bits per part, the median united/split core ratio is 1.006. At 256 bits
+it is 0.708, showing fixed per-component overhead. With 513 live instances,
+increasing only y or component padding retains two physical blocks and gives
+7.51-8.13 ms across the sampled domains. Work follows 512-instance blocks plus
+fixed circuit and round costs, rather than strict linearity per live instance.
+Small timing outliers remain; these VM samples do not certify a no-spikes bound.
+
+Artifacts and reproduction
+
+  .local/goal/final-checks.json                 completed check results
+  .local/goal/final-sources.json                verified source hashes
+  .local/goal/final/{metadata,results,analysis}.json
+  .local/goal/final/report.txt                  all matched timing comparisons
+  .local/goal/final-validation/{metadata,results,analysis}.json
+  .local/goal/final-validation/report.txt       padding/Keccak/product analysis
+  .local/goal/final-isa/{metadata,results}.json exact cross-build proof checks
+  .local/goal/verify_isa.py                     cross-build runner
+
+Build each tier with RUSTFLAGS='-C target-cpu=<native|haswell|x86-64>' and a
+separate CARGO_TARGET_DIR for non-native builds:
+
+  cargo test --release --features validation --offline -j 4
+  cargo clippy --release --all-targets --all-features --offline -j 4 -- -D warnings
+  cargo build --release --features validation --example validate --offline -j 4
+
+Native-only checks:
+
+  cargo test --release --no-default-features --offline -j 4
+  cargo clippy --release --no-default-features --all-targets --offline -j 4 -- -D warnings
+  RUSTDOCFLAGS='-D warnings' cargo doc --release --all-features --no-deps --offline -j 4
+  cargo fmt --all -- --check
+  cargo fmt --manifest-path leanVM/Cargo.toml --all -- --check
+  target/release/examples/keccak_merkle 2
+
+The sweep commands and executable hashes are recorded in their metadata files.
+Use fresh output directories when rerunning. Preserve the baseline snapshot and
+historical measurements under .local/goal; system-allocator results are a
+different configuration and must not be mixed with the final Jemalloc runs.
+
+Remaining limits
+
+ARM/NEON and AVX-512 execution are untested on this VM. The performance target is
+not a universal guarantee, particularly for small/partial batches. Full-system
+NARK performance is outside these Boolean oracle-reduction measurements. These
+are limits of the completed verification, not background work left running.

@@ -1,0 +1,17 @@
+*.md
+/leanVM/
+**/target/
+/.local/
+/.scratch/
+/.cargo-local/
+*.profraw
+*.profdata
+perf.data*
+__pycache__/
+/.idea/
+/.vscode/
+/.agents/
+/.aws/
+/.codex/
+/core
+/core.*

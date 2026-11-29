@@ -1,0 +1,12 @@
+XMSS verification fixtures, copied byte-for-byte from the public LeanVM fork.
+
+LeanVM: https://github.com/morgana-proofs/leanVM
+Revision: 43728bca6cfc589cff7c400f05775891d84f6ad0
+Path: crates/lean_xmss/tests/lean_xmss/ethlib/verify/*/data.yaml
+EthLib source: https://github.com/ethereum/EthLib
+EthLib revision: c4474ed422d83b6b735ef802ee43960abe1b788f
+
+All40 verification vectors are retained, including invalid lengths and malformed
+codewords. SHA256SUMS is the verification subset of the donor checksums, checked
+when copied. These files support tests and examples without a local LeanVM clone.
+LeanVM license notices: ../../../src/kernels/LICENSE-MIT and LICENSE-APACHE.

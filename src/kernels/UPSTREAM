@@ -1,0 +1,81 @@
+LeanVM: https://github.com/morgana-proofs/leanVM
+Base revision: ce9e30424a0b2911817d3233c0ac7b3e513d91f5
+Git dependency revision: 43728bca6cfc589cff7c400f05775891d84f6ad0
+The fields, transcript, proof encoding, RMFE, power-basis arithmetic and PCS are
+pinned Git dependencies on the fork's experimental prover and portable verifier.
+Its hidden __generic module exposes existing kernels; no arithmetic changes.
+The validation feature additionally exposes the existing Keccak and bus GKR
+verifiers, and explicit-depth wrappers of the unchanged upstream product kernels.
+The original product entry points retain their original inferred depth.
+product_gkr.rs copies experimental lean_vm_core/src/gkr.rs, adapted to two
+independent roots and explicit logical depth. Its quartic summands, vertical
+VPCLMUL groups, fused fold/message passes and product kernels are donor code.
+Equality tables retain a bounded low/high prefix with remaining high factors
+computed on demand. Vertical ping-pong allocations retain fixed lengths and
+explicit live ranges. Product construction skips known identity runs.
+Component operation blocks use verifier::stack_offsets, as LeanVM leaf.rs does,
+with local port and instance dimensions. The two sides share placements.
+Fingerprint construction follows experimental leaf.rs::LeafBlock: constants
+are absorbed once, mixed products are summed unreduced, then reduced once.
+RCS v4's fingerprint degree counts actual factors, including public boundaries;
+constant identity padding adds no degree.
+sumcheck.rs calls the experimental WHIR adjacent_dots and fold_adjacent kernels
+through hidden __adjacent_dots/__fold_adjacent wrappers. The original scalar
+stable kernel is removed. Prefix and dense-prefix folds use these kernels with
+fixed-size ping-pong allocations and explicit zero tails.
+
+Generic Boolean GKR: src/prover/gkr/
+All source paths below are in crates/experimental_prover/keccak_gkr/src/ at the
+LeanVM base revision above. Heavy kernels are copied or called directly.
+  clmul.rs       <- clmul.rs, unchanged vector operations
+  kernels.rs     <- kernels.rs, independent AB + embed(ones)*C operands
+  products_gfni.rs <- products_gfni.rs, three operand planes and runtime wire width
+  skip_gfni.rs   <- skip_gfni.rs, two factors rather than chi's shared cofactors
+  skip_clmul.rs  <- skip_clmul.rs, one weighted AND cofactor
+  table_maps.rs  <- table_maps.rs, runtime wire count; byte maps unchanged
+  layer.rs       <- prover.rs digit buckets, skip, Rows, Round, Quad, fused tail
+  open.rs        <- open.rs fold_packs, BitFold, round_values, fold, prove_rounds
+                    with generic committed input planes replacing Keccak reconstruction
+  mod.rs         <- prover.rs prove_layer/local_round challenge flow
+  witness.rs calls the donor witness.rs transpose64 and eight-word XOR kernels.
+The optional Keccak witness path also calls positions::linear and copies the
+whole-lane chi loop from donor witness.rs::block; iota uses the RCS live mask.
+No Keccak-specific verifier or layer protocol is introduced.
+Known-zero depth extensions, final affine zero constraints, and empty components
+use zero providers; public transposes and input openings still enforce the
+original constraints. These are storage/prover shortcuts, not changed equations.
+
+The layout remains 512 instances per block, sixteen per RMFE polynomial, four
+bit-level pack rounds, power-basis row arithmetic and two-round table passes.
+The semantic adaptations are independent A/B/C affine operands, three
+terminal terms, affine entry/exit boundaries and RCS component composition.
+Per-component rows omit a zero suffix; component coordinates bind last.
+A/B/C are affine views of one shared pool of public linear values. PowerField's
+hidden view-based quad kernel retains the donor arithmetic and gathers its
+sources from that pool. Linear C coefficients are absorbed into existing B
+sources where possible, with a sparse linear remainder. Generic short paths,
+cycles and shared-operand cofactors expose the donor's factorization without
+recognizing component IDs. The actual gate count clips only the zero suffix.
+Mixed bit-level skip values remain pure AB, as in the donor; the complete
+product polynomial supplies binary values.
+The two boundary claims use the same copied opening reduction. The one final
+PCS opening reconciles both ring-switched claims with selection.
+Scalar, AVX2/PCLMUL, GFNI, AVX-512 and NEON kernel branches are retained from the
+donor. Native, Haswell and portable x86 builds are exercised on this host.
+
+src/boolean.rs and gkr/witness.rs use Flock's sparse matrix passes:
+flock-core/src/r1cs.rs flatten_csr and apply_strip64_csr, adapted from
+64-instance strips to the donor's eight-word bitplanes, and
+flock-core/src/lincheck.rs sparse_row_fold_alpha_batched for the public transpose.
+Public affine constants use the live-instance mask rather than a committed column.
+
+Flock jagged branching-program evaluator:
+https://github.com/succinctlabs/flock
+Revision: daa0cf426563b01f9e744f6265ebae37c97afcb7
+/home/user/Programming/memarg-exploration/vendor/flock-boolean/crates/flock-core/src/pcs/jagged.rs
+Source SHA256: 2bb38d7a48054b0142b10778e1265d7984d1fa85abf250a9a1ed3de3ad4bb600
+Functions point_bit, int_bit, transition, g_hat_eval_cd and g_hat_eval are extracted
+into verifier/jagged_eval.rs, with only field and equality-table names adapted.
+The verifier currently uses the basic per-column evaluator; jagged-assist is deferred.
+
+Licenses: MIT OR Apache-2.0; see the adjacent LeanVM and FLOCK license files.

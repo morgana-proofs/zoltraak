@@ -1,0 +1,26 @@
+[package]
+name = "keccak-layout-experiment"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+donor = { package = "experimental_keccak_gkr", git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0" }
+primitives = { package = "experimental_primitives", git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0" }
+parallel = { package = "experimental_parallel", git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0" }
+pcs = { package = "experimental_pcs", git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0" }
+verifier = { git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0" }
+keccak256 = { git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0" }
+allocator = { git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0" }
+tracing = "0.1"
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[[bin]]
+name = "keccak-layout"
+path = "src/main.rs"

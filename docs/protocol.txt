@@ -1,0 +1,220 @@
+RCS v4
+
+Build and use
+
+The rcs package uses Git dependencies from https://github.com/morgana-proofs/leanVM,
+pinned to 43728bca6cfc589cff7c400f05775891d84f6ad0 in Cargo.toml. A local
+leanVM checkout is optional and ignored by Git. The fork exposes verifier
+reductions and existing packing/power-basis kernels. Fields, the transcript,
+proof encoding and WHIR remain upstream implementations. The prover uses the
+experimental tree. Rust 1.98.1 is selected by rust-toolchain.toml.
+
+  cargo test --release
+  cargo run --release --example keccak_merkle -- 2
+  cargo check --no-default-features
+
+The example proves four 32-byte leaves and the internal Keccak-256 nodes. Each
+subtree height is a component. The public input is (root digest, first address),
+and each leaf consumes its address in the public read-once input. Single-thread
+comparison harnesses and their scope are described in docs/validation.txt.
+
+Description format
+
+Program::to_json/from_json is the versioned interchange format. Every index is
+an unsigned integer and every affine coefficient is Boolean. Unknown fields and
+versions are rejected. The ordered components array defines component IDs.
+
+Program = { version: 4, entry: u32, components: [Component] }
+Component = { witness_words: u32, initial: [AffineBit], layers: [Layer],
+              residual: [AffineBit], left: [Tuple], right: [Tuple] }
+Layer = { left: [AffineBit], right: [AffineBit], add: [AffineBit] }
+AffineBit = { constant: bool, terms: [u32] }
+Tuple = [WordSource]
+WordSource = { "witness": u32 } | { "constant": u64 }
+
+A layer's output g is left[g](state) AND right[g](state) XOR add[g](state).
+All three maps are affine over F2. initial maps committed witness bits to the
+first working state. residual maps [final state, committed witness bits] to
+zero constraints: witness bit j has index final_state_width + j, using the
+actual width rather than its storage padding. Shorter components extend to
+the common depth with A=B=0, C=state. Every committed word supplies 64 Boolean
+inputs in polynomial-basis, least-significant-bit order. Unused bits must be
+constrained when component semantics require zeros.
+
+Raw Keccak has 24 layers of 1600 outputs. Its initial map selects the input
+lanes, and its residual map compares the final state with committed expected
+output lanes. Expected outputs are not carried through the rounds. Flat
+ComponentBuilder checks (a,b,c) compile directly into one A*B+C residual layer.
+
+Statement contains counts (one per component), public_input (entry argument
+words), initial_ram, final_ram, read_once, and log_inv_rate (1 through 4).
+Cells are vectors of u64 words; their array index is their address. Empty
+final_ram means all-zero cells with initial_ram's widths. The statement and
+program are domain-separated, canonically serialized, and hashed into the
+upstream Fiat-Shamir seed. Thus counts, memory widths, PCS rate, matrices and
+public values are bound before challenges.
+
+Tuple conventions
+
+The flag is always a separate F64 element, without bit-packing with an ID.
+
+  call/input: [0, component_id, argument_words...]
+  RAM state:  [1, address | (timestamp << 32), value_words...]
+  read once:  [2, address, value_words...]
+
+Calls and produced RAM states are left ports. Component inputs, consumed RAM
+states and read-once inputs are right ports. A read uses the same value on its
+consumed and produced sides; a coupled read/write supplies both values. There
+is no committed write column for a read. Unknown component IDs are unmatched
+tuple data and fail the argument.
+
+Virtual left tuples are the public entry input, every initial RAM cell at time
+zero, and every public read-once cell. Virtual right tuples are every final RAM
+cell at its announced last-write timestamp. The latter timestamps are bound
+before fingerprints. Short tuples are zero-extended. All sides use the same
+independent gamma per tuple word and one beta; an active fingerprint is
+beta + sum gamma[j] * tuple[j]. Padding fingerprints are the constant one, so
+their predictable product factor is one. Public cardinalities are checked.
+
+The product oracle uses the same aligned largest-first block stacking as LeanVM.
+Component c has local port variables ceil(log2(max(left_ports,right_ports))) and
+local instance variables ceil(log2(count[c])). Its power-of-two block is placed
+at an aligned offset; zero-count and portless components have no block. Both
+directions share these placements. The final identity suffix stays implicit.
+Selection decomposes a leaf claim using that block's high-coordinate selector,
+local port weights and local instance point. The selection sumcheck still opens
+the original common word/instance/component witness oracle. Its weight has one
+instance equality per component, extended by zero in higher instance coordinates.
+
+Fingerprint grinding uses D=max(number of active left factors, number of active
+right factors), including the virtual entry, read-once and RAM boundaries.
+Each active fingerprint is affine in the jointly sampled (gamma[],beta), so
+each product has total degree at most its factor count and their difference
+has degree at most D. Identity padding contributes degree zero. For a valid
+cardinality, D=sum(count[c]*right_ports[c])+initial_ram.len(). The existing
+grinding_bits(D) rule retains the 125-bit target. The witness commitment and
+final RAM timestamps precede this challenge block.
+
+ComponentBuilder supplies distinct calls, dynamic calls, RAM accesses and
+read-once ports. Timestamp predicates and propagation are flat constraints
+with derived carries. They enforce unsigned 32-bit order and forbid overflow.
+call_with_token adds incoming/returned token arguments; the callee must bind
+its corresponding token arguments to its access sequence. The caller may fill
+the return token after solving the child. Each RAM access increments the token.
+Disconnected call-only cycles are permitted, as discussed for this project;
+this is the universal multiset formulation, without an extra call-depth field.
+
+Oracle reductions
+
+Verification reads one packed F64 witness commitment first, then its upstream
+OOD binding sample. All intermediate protocols are oracle reductions over E,
+the fork's quadratic F128 extension of F64. Each takes &mut ProofTranscript;
+reading a scalar automatically binds it. Incoming claims are never re-observed.
+
+1. The batched radix-four product GKR reduces the two permutation roots to
+   evaluations of the folded selection outputs at one shared point.
+2. The F64 selection matrices transpose to one packed witness evaluation.
+3. Parallel Boolean GKR pulls zero residuals through the affine exit map into
+   a working-state claim and, when needed, a committed-witness boundary claim.
+   The latter's claimed value is observed before the first quadratic layer.
+   Each quadratic layer
+   packs sixteen independent instances per RMFE polynomial, sending 47 product
+   coefficients. It skips four more pack coordinates with LeanVM's bit-level
+   kernel, then uses its power-basis tables and fused two-round tail. The wire
+   sumcheck leaves three independent operand evaluations. Its product is
+   embed(A)*embed(B) + embed(ones)*embed(C), exactly the donor's encoded
+   linear-term convention. The mixed bit-level skip values depend only on AB.
+   After quadratic-in-beta random batching,
+   the public affine matrices transpose their weights directly to a claim on
+   the preceding layer, including known constants over the active instances.
+   There is no separate linear-layer sumcheck or full F128 table per bit.
+   All components share challenges, with component coordinates folded last.
+4. The affine entry map pulls the last state claim back to the committed
+   witness. The donor's opening reduction yields sixty-four bit slices for
+   this claim and, if present, the exit's committed-witness claim. Both use
+   the same original input view. Their upstream ring-switch maps yield linear
+   combinations of packed-field evaluations.
+5. Jagged sparse-to-dense sumcheck reconciles selection and all boundary claims into one dense
+   witness evaluation. Dense storage is component-major, then instance-major,
+   with exactly witness_words words per instance, without per-instance
+   power-of-two padding. Its terminal weight uses Flock's four-state branching
+   program, adapted to the upstream field.
+6. The final upstream WHIR opening discharges that dense claim and its initial
+   OOD sample. The proof stream and Merkle phases must be consumed exactly.
+
+Coordinates and prover state
+
+The committed word order is component, instance, word. Its multilinear
+coordinates are little endian: word positions, instances, then component IDs.
+Selection outputs start with operation positions. Product layers multiply
+adjacent children. Selection/jagged sumchecks keep zero padding implicit in
+support runs; the product GKR skips identity runs and omits its identity suffix.
+
+Boolean GKR follows the donor's instance-first order: four RMFE coordinates,
+four pack coordinates skipped at the bit level, the remaining pack coordinates,
+then wire and component coordinates. Its physical blocks contain 512 instances;
+each wire is eight u64 words. The witness and byte-map transpositions use the
+donor kernels. Affine constants are masked on inactive instances. Field tables
+store only the live row prefix with a separate zero padding row. Two fixed
+scratch extents alternate by offsets. The minimum logical instance dimension
+is nine, as in LeanVM. The boundary opening restores the commitment's coordinate
+order; ring switching accounts for extra Boolean instance-padding dimensions.
+
+The opening's tiled bit_transpose_64bytes and BitFold pass is copied from the
+donor's open.rs::fold_packs. It reduces the instance dimension into a small
+sixteen-instance table before producing the 64 slices. There is no full-witness
+reverse transpose for ring switching. Ring switching itself operates only on
+the slices and short challenge vectors; the RCS layout adapter permutes claim
+coordinates, not witness data.
+
+Ping-pong scratch vectors keep their allocation lengths; live ranges and
+offsets describe each round. The product equality helper bounds its tables
+and evaluates remaining high-coordinate factors on demand.
+
+Execution::spawn installs an arbitrary ComponentWitness, and witness_mut
+allows subsequent mutation and invalidates prepared data. spawn_batch constructs
+independent Send witnesses on the existing pool and preserves their index order. DenseWitness holds
+the committed words. CompiledProgram builds immutable XOR plans and operand views
+once; Execution::new shares those plans across executions. GenericComponentProver
+caches the input and one pool of shared linear values per layer. Affine operand
+views add an active-instance mask, so complemented values need no duplicate cache.
+The prover transposes claims by reversing the XOR plan; the verifier keeps the
+public sparse affine maps. Witness scratch is reused across a worker's blocks,
+and each block's streaming-store region fences once. Kernel configuration and
+weighted cofactors are shared across workers; mutable accumulators are private.
+Short paths and cycles of quadratic terms use the donor's unrolled cofactor
+formula with compiler-supplied wires and weights. Other graphs use weighted
+shared-operand cofactors. No component identity selects these kernels.
+ComponentProver and QuadraticLayerProver allow arbitrary state and
+replacement of product, skip, tail and local sumcheck responses. PackedInputs
+fixes only the boundary view, without prescribing storage of circuit layers. A custom
+Keccak prover can therefore reconstruct layers in reverse without changing
+the verifier or assuming a common witness layout.
+
+Security and current scope
+
+The target is the upstream 125-bit round-by-round security level. Fingerprint
+messages grind for the product degree, RMFE evaluation for degree 46, and
+batching/zerocheck messages for their degrees. Sumcheck rounds use the upstream
+characteristic-two coefficient convention and degree-based grinding; WHIR,
+its OOD sample and its batching retain the upstream security parameters.
+
+The basic jagged verifier currently evaluates one branching program per live
+instance per evaluation functional. Jagged-assist is not enabled; this is the
+main verifier scalability work left for the later performance phase. The
+generic witness keeps only needed layer pools. Components whose residual is
+the identity on the whole final state use virtual zero providers for depth
+padding. A final layer with both A and B identically zero can also use that
+provider: its C constraint is still transposed into the preceding state and
+ultimately authenticated by the witness opening. Invalid witnesses are not
+accepted by assuming their constraints true. Empty components are zero providers
+as well. CompiledProgram caches the immutable public program digest and maps.
+Keccak components can select donor bit-sliced witness generation without changing
+the generic three-operand layer protocol. Reverse reconstruction remains an API
+extension point rather than an implemented optimization. Proofs are not zero
+knowledge. No Lean soundness proof or external security audit is claimed.
+
+Version 4 rejects earlier descriptions and changes both Fiat-Shamir domains.
+Its product placements and fingerprint-grinding rule replace v3's global
+Cartesian operation domain. The three-operand layers and affine boundaries are
+unchanged. No earlier-protocol compatibility path is retained.

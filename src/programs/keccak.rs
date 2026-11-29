@@ -1,0 +1,76 @@
+//! Keccak is a sequence of generic A*B+C layers with affine entry and exit maps.
+
+use crate::description::{AffineBit, Component, Layer};
+
+pub(super) fn wire(i: usize) -> AffineBit {
+    AffineBit::wire(i as u32)
+}
+pub(super) fn bit(value: bool) -> AffineBit {
+    AffineBit::constant(value)
+}
+pub(super) fn push(layer: &mut Layer, a: AffineBit, b: AffineBit, c: AffineBit) {
+    layer.left.push(a);
+    layer.right.push(b);
+    layer.add.push(c);
+}
+pub(super) fn empty() -> Layer {
+    Layer {
+        left: Vec::new(),
+        right: Vec::new(),
+        add: Vec::new(),
+    }
+}
+
+/// The Boolean matrix of theta, rho and pi, using the donor's lane conventions.
+fn linear_map() -> Vec<AffineBit> {
+    let mut rows = vec![AffineBit::default(); 1600];
+    for lane in 0..25 {
+        let x = lane % 5;
+        for z in 0..64 {
+            let output = 64 * keccak256::PI[lane] + (z + keccak256::RHO[lane] as usize) % 64;
+            let mut row = wire(64 * lane + z);
+            for y in 0..5 {
+                row = row.xor(wire(64 * ((x + 4) % 5 + 5 * y) + z));
+                row = row.xor(wire(64 * ((x + 1) % 5 + 5 * y) + (z + 63) % 64));
+            }
+            rows[output] = row;
+        }
+    }
+    rows
+}
+
+pub(super) fn append_rounds(layers: &mut Vec<Layer>, carry_bits: usize) {
+    let linear = linear_map();
+    for round in 0..24 {
+        let mut layer = empty();
+        for j in 0..1600 {
+            let a = leanvm_verifier::keccak::along(j, 1);
+            let b = leanvm_verifier::keccak::along(j, 2);
+            let iota = j < 64 && keccak256::RC[round] >> j & 1 == 1;
+            push(
+                &mut layer,
+                linear[a].clone().xor(bit(true)),
+                linear[b].clone(),
+                linear[j].clone().xor(bit(iota)),
+            );
+        }
+        for j in 0..carry_bits {
+            push(&mut layer, bit(false), bit(false), wire(1600 + j));
+        }
+        layers.push(layer);
+    }
+}
+
+/// Committed words are the expected 25 output lanes followed by the 25 input lanes.
+pub fn permutation_component() -> Component {
+    let mut layers = Vec::new();
+    append_rounds(&mut layers, 0);
+    Component {
+        witness_words: 50,
+        initial: (0..1600).map(|j| wire(1600 + j)).collect(),
+        layers,
+        residual: (0..1600).map(|j| wire(j).xor(wire(1600 + j))).collect(),
+        left: Vec::new(),
+        right: Vec::new(),
+    }
+}

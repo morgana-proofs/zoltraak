@@ -1,0 +1,60 @@
+//! Optional tracing-span timings; benchmark runs leave this subscriber disabled.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use tracing::span::{Attributes, Id, Record};
+use tracing::{Event, Metadata, Subscriber};
+
+#[derive(Clone, Default)]
+pub struct Profile(Arc<Mutex<State>>);
+#[derive(Default)]
+struct State {
+    next: u64,
+    names: HashMap<u64, &'static str>,
+    entered: HashMap<(std::thread::ThreadId, u64), Vec<Instant>>,
+    totals: BTreeMap<&'static str, (usize, f64)>,
+}
+impl Profile {
+    pub fn report(&self) -> serde_json::Value {
+        serde_json::to_value(&self.0.lock().unwrap().totals).unwrap()
+    }
+}
+impl Subscriber for Profile {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        metadata.is_span()
+    }
+    fn new_span(&self, attrs: &Attributes<'_>) -> Id {
+        let mut state = self.0.lock().unwrap();
+        state.next += 1;
+        let id = state.next;
+        state.names.insert(id, attrs.metadata().name());
+        Id::from_u64(id)
+    }
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+    fn event(&self, _: &Event<'_>) {}
+    fn enter(&self, span: &Id) {
+        self.0
+            .lock()
+            .unwrap()
+            .entered
+            .entry((std::thread::current().id(), span.into_u64()))
+            .or_default()
+            .push(Instant::now());
+    }
+    fn exit(&self, span: &Id) {
+        let now = Instant::now();
+        let mut state = self.0.lock().unwrap();
+        let started = state
+            .entered
+            .get_mut(&(std::thread::current().id(), span.into_u64()))
+            .unwrap()
+            .pop()
+            .unwrap();
+        let name = state.names[&span.into_u64()];
+        let total = state.totals.entry(name).or_default();
+        total.0 += 1;
+        total.1 += now.duration_since(started).as_secs_f64() * 1000.;
+    }
+}

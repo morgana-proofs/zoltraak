@@ -53,8 +53,12 @@ impl<'a> Verifier<'a> {
             let _span = profile::span!("Verify statement digest");
             statement.digest()?
         };
-        let mut transcript =
-            ProofTranscript::new(proof, self.program_domain, statement_digest, true);
+        let mut transcript = ProofTranscript::new(
+            proof,
+            crate::description::proof_domain(self.program_domain),
+            statement_digest,
+            true,
+        );
         let commitment = pcs::read_commitment(&mut transcript, layout.stack_log)?;
         let boundary = {
             let _span = profile::span!("Verify RAM boundary");
@@ -75,7 +79,12 @@ impl<'a> Verifier<'a> {
             &self.boundary_maps,
         )?);
         #[cfg(feature = "flock")]
-        claims.extend(crate::flock::verify(&mut transcript, program, statement, &layout)?);
+        claims.extend(crate::flock::verify(
+            &mut transcript,
+            program,
+            statement,
+            &layout,
+        )?);
         let bits = multiclaim::reduce(&mut transcript, &claims, &layout)?;
         let packed = ring_switch::verify(&mut transcript, &layout, &bits)?;
         let dense = jagged::verify(&mut transcript, program, statement, &layout, &packed)?;

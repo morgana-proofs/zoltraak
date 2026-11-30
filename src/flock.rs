@@ -5,8 +5,11 @@ use crate::{Program, Result, Statement};
 
 fn pending(program: &Program, statement: &Statement) {
     for (component, &count) in statement.counts.iter().enumerate() {
-        if count != 0 && program.components[component].residual.iter()
-            .any(|row| row.constant || !row.terms.is_empty())
+        if count != 0
+            && program.components[component]
+                .residual
+                .iter()
+                .any(|row| row.constant || !row.terms.is_empty())
         {
             todo!("implement Flock checks for component {component}");
         }
@@ -25,12 +28,12 @@ pub(crate) fn prove(
     Ok(Vec::new())
 }
 
-pub(crate) fn verify(
+pub(crate) fn verify<'a>(
     _transcript: &mut crate::transcript::ProofTranscript,
     program: &Program,
     statement: &Statement,
     _layout: &crate::description::Layout,
-) -> Result<Vec<WitnessClaim<crate::E>>> {
+) -> Result<Vec<crate::verifier::multiclaim::OpeningClaim<'a>>> {
     pending(program, statement);
     Ok(Vec::new())
 }

@@ -11,11 +11,11 @@ use serde::{Deserialize, Serialize};
 
 /// Fixed Fiat-Shamir domain for this XMSS program, generated offline.
 pub const PROGRAM_DOMAIN: crate::Digest = crate::Digest([
-    166, 46, 144, 2, 245, 175, 139, 16, 194, 184, 58, 166, 84, 167, 248, 51, 174, 143, 33, 54, 199,
-    133, 219, 155, 209, 21, 213, 41, 224, 119, 101, 166,
+    53, 147, 29, 33, 226, 147, 197, 122, 198, 241, 110, 141, 153, 63, 35, 98, 30, 243, 232, 238,
+    94, 200, 58, 79, 237, 137, 105, 19, 7, 21, 50, 93,
 ]);
 
-pub const COMPONENT_NAMES: [&str; 19] = [
+pub const COMPONENT_NAMES: [&str; 20] = [
     "verify_batch",
     "batch_next",
     "batch_done",
@@ -35,8 +35,9 @@ pub const COMPONENT_NAMES: [&str; 19] = [
     "leaf_finish",
     "keccak_short",
     "keccak_full",
+    "keccak_permutation",
 ];
-pub const KECCAK_COMPONENTS: std::ops::Range<usize> = 17..19;
+pub const KECCAK_COMPONENTS: std::ops::Range<usize> = 19..20;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

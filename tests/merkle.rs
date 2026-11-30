@@ -6,7 +6,7 @@ mod support;
 fn four_leaf_keccak_tree_public_inputs_and_description_round_trip() {
     let leaves = std::array::from_fn::<_, 4, _>(|i| std::array::from_fn(|j| (32 * i + j) as u8));
     let (program, statement, mut execution, _) = rcs::programs::keccak_merkle::solve(&leaves);
-    assert_eq!(statement.counts, vec![4, 2, 1]);
+    assert_eq!(statement.counts, vec![4, 2, 1, 7]);
     let json = program.to_json().unwrap();
     let parsed = rcs::Program::from_json(&json).unwrap();
     let verifier = rcs::Verifier::new(&parsed, execution.compiled().domain()).unwrap();

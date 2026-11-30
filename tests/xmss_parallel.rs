@@ -13,7 +13,7 @@ fn signature_jobs_preserve_component_prefixes_and_bind_the_entire_batch() {
     let model = XmssProgram::new();
     let verifier = rcs::Verifier::new(&model.program, model.domain()).unwrap();
     let (statement, mut execution) = model.solve(&claims, &signatures).unwrap();
-    assert_eq!(&statement.counts[KECCAK_COMPONENTS], &[170 * 17, 16 * 17]);
+    assert_eq!(&statement.counts[KECCAK_COMPONENTS], &[186 * 17]);
     assert_eq!(
         statement.read_once,
         claims.iter().map(|c| c.words()).collect::<Vec<_>>()

@@ -100,3 +100,18 @@ pub fn permutation_component() -> Component {
         right: Vec::new(),
     }
 }
+
+/// A callable full-state permutation, with arguments [output lanes, input lanes].
+pub fn callable_component(id: u32) -> Component {
+    let mut component = permutation_component();
+    component.right.push(
+        [
+            crate::description::WordSource::Constant(0),
+            crate::description::WordSource::Constant(id as u64),
+        ]
+        .into_iter()
+        .chain((0..50).map(crate::description::WordSource::Witness))
+        .collect(),
+    );
+    component
+}

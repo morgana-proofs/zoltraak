@@ -18,6 +18,7 @@ pub(super) const PLAIN: usize = 15;
 pub(super) const FINISH: usize = 16;
 pub(super) const SHORT: usize = 17;
 pub(super) const FULL: usize = 18;
+pub(super) const PERMUTATION: usize = 19;
 
 // Each block supplies the next 17 rate words of the WOTS leaf hash. The first
 // rate block also contains the four-word prefix; alternate blocks carry one
@@ -30,6 +31,10 @@ pub(super) const FORMATTERS: [usize; 8] = [FIRST, CARRY, PLAIN, CARRY, PLAIN, CA
 #[cfg_attr(not(feature = "prover"), allow(dead_code))]
 pub(super) enum Locals {
     None,
+    Keccak {
+        input: Vec<Word>,
+        output: Vec<Word>,
+    },
     Root {
         done: Bits,
     },
@@ -832,8 +837,7 @@ fn keccak(full: bool) -> (Component, Function) {
         initial[10 * 64] = header.bit(51);
         initial[16 * 64 + 63] = constant(true);
     }
-    let mut layers = Vec::new();
-    super::super::keccak::append_rounds(&mut layers, 0);
+
     let (left, right) = if full {
         let reply = [
             WordSource::Constant(0),
@@ -874,21 +878,32 @@ fn keccak(full: bool) -> (Component, Function) {
             ],
         )
     };
-    let component = Component {
-        witness_words,
-        initial,
-        layers,
-        residual: (0..out_bits)
-            .map(|j| AffineBit::wire(j).xor(AffineBit::wire(1600 + 64 * out_word + j)))
-            .collect(),
-        left,
-        right,
-    };
+    let mut builder = Builder::new(id as u32, witness_words as usize);
+    let input = initial
+        .chunks(64)
+        .map(|bits| builder.packed_word(bits.iter().cloned()))
+        .collect::<Vec<_>>();
+    let output = words::<25>(&mut builder).to_vec();
+    for j in 0..out_bits as usize {
+        builder.assert_zero(
+            output[j / 64]
+                .bits()
+                .bit((j % 64) as u32)
+                .xor(Word(out_word + (j / 64) as u32).bits().bit((j % 64) as u32)),
+        );
+    }
+    builder.call(
+        PERMUTATION as u32,
+        &output.iter().chain(&input).copied().collect::<Vec<_>>(),
+    );
+    let mut built = builder.finish();
+    built.component.left.extend(left);
+    built.component.right = right;
     (
-        component,
+        built.component,
         Function {
-            plan: None,
-            locals: Locals::None,
+            plan: Some(built.witness),
+            locals: Locals::Keccak { input, output },
         },
     )
 }
@@ -899,6 +914,13 @@ pub(super) fn build() -> (Program, Vec<Function>) {
     all.extend([wots(), wots_block(), wots_done(), path(false), path(true)]);
     all.extend((FIRST..=FINISH).map(formatter));
     all.extend([keccak(false), keccak(true)]);
+    all.push((
+        super::super::keccak::callable_component(PERMUTATION as u32),
+        Function {
+            plan: None,
+            locals: Locals::None,
+        },
+    ));
     let (components, functions) = all.into_iter().unzip();
     (
         Program {

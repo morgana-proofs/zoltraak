@@ -82,14 +82,27 @@ impl Solver<'_> {
         // a second implementation of the address and padding conventions.
         for (target, args) in self.calls(id, &frame) {
             if target == c::SHORT {
-                let mut words = args;
-                words.resize(
-                    self.model.program.components[target].witness_words as usize,
-                    0,
-                );
-                self.push(target, words);
+                self.permutation(target, args);
             }
         }
+        self.push(id, frame);
+    }
+
+    fn permutation(&mut self, id: usize, arguments: Vec<u64>) {
+        let mut frame = self.frame(id, &arguments);
+        self.complete(id, &mut frame);
+        let Locals::Keccak { input, output } = &self.model.functions[id].locals else {
+            unreachable!()
+        };
+        let state_in: [u64; 25] = std::array::from_fn(|i| frame[input[i].0 as usize]);
+        let mut state_out = state_in;
+        keccak256::keccak_f(&mut state_out);
+        set(&mut frame, output, &state_out);
+        self.complete(id, &mut frame);
+        self.push(
+            c::PERMUTATION,
+            state_out.into_iter().chain(state_in).collect(),
+        );
         self.push(id, frame);
     }
 
@@ -173,11 +186,7 @@ impl Solver<'_> {
             }
             tracing::info_span!("Keccak evaluation").in_scope(|| keccak256::keccak_f(&mut state));
             permutation_frame.extend(state);
-            permutation_frame.resize(
-                self.model.program.components[c::FULL].witness_words as usize,
-                0,
-            );
-            self.push(c::FULL, permutation_frame);
+            self.permutation(c::FULL, permutation_frame);
             self.add(*formatter, format_frame);
             assert_eq!(calls[9].1[0], 0);
             control = calls[9].1[1..].to_vec();

@@ -1,8 +1,5 @@
 #![cfg(feature = "prover")]
 
-#[path = "../examples/support/xmss_fixture.rs"]
-mod fixture;
-
 use rcs::description::{AffineBit, WordSource};
 use rcs::prover::gkr::{QuadraticLayerProver, witness::PackedInputs};
 use rcs::prover::witness::{
@@ -190,31 +187,62 @@ fn shared_rounds_bind_separate_witnesses_through_small_and_large_instance_domain
 #[test]
 fn custom_non_send_prover_disables_grouping_and_restoring_it_rebuilds_the_cache() {
     parallel::set_num_threads(1);
-    let model = rcs::programs::xmss::XmssProgram::new();
-    let (claim, signature) = fixture::batch_from(0, 1).pop().unwrap();
-    let (statement, mut execution) = model.solve(&[claim], &[signature]).unwrap();
-    let verifier = rcs::Verifier::new(&model.program, model.domain()).unwrap();
-    assert!(verifier.layout(&statement).unwrap().words <= 16384);
-    assert_eq!(model.program.components[17].witness_words, 11);
-    assert_eq!(model.program.components[18].witness_words, 70);
-    let grouped = rcs::prover::prove(&model.program, &statement, &mut execution).unwrap();
+    let mut components = (0..2)
+        .map(|_| rcs::programs::keccak::permutation_component())
+        .collect::<Vec<_>>();
+    for (id, component) in components.iter_mut().enumerate() {
+        let port = vec![WordSource::Constant(0), WordSource::Constant(id as u64)];
+        component.left = vec![port.clone()];
+        component.right = vec![port];
+    }
+    let entry = rcs::compiler::ComponentBuilder::new(2, 0).finish();
+    components.push(entry.component);
+    let program = Program {
+        version: rcs::PROTOCOL_VERSION,
+        entry: 2,
+        components,
+    };
+    let compiled = CompiledProgram::new(&program, DOMAIN);
+    let verifier = rcs::Verifier::new(&program, DOMAIN).unwrap();
+    let mut execution = Execution::new(&compiled);
+    for id in 0..2 {
+        let input = [id as u64 + 1; 25];
+        let mut output = input;
+        keccak256::keccak_f(&mut output);
+        execution.spawn(
+            id,
+            DenseWitness::new(output.into_iter().chain(input).collect()),
+        );
+    }
+    let mut words = entry.witness.allocate(&[]);
+    entry.witness.complete(&mut words);
+    execution.spawn(2, DenseWitness::new(words));
+    let statement = Statement {
+        counts: vec![1, 1, 1],
+        public_input: Vec::new(),
+        initial_ram: Vec::new(),
+        final_ram: Vec::new(),
+        read_once: Vec::new(),
+        log_inv_rate: 1,
+    };
+    let grouped = rcs::prover::prove(&program, &statement, &mut execution).unwrap();
     verifier.verify(&statement, &grouped).unwrap();
     assert_eq!(execution.shared_keccak_statistics().unwrap().blocks, 1);
-    let plan = execution.compiled().component(17);
+    let plan = execution.compiled().component(0);
     let calls = Rc::new(RefCell::new(Vec::new()));
     execution.set_prover(
-        17,
+        0,
         LocalOverride {
             inner: GenericComponentProver::new(plan.clone()),
             calls: calls.clone(),
         },
     );
-    let separate = rcs::prover::prove(&model.program, &statement, &mut execution).unwrap();
+    let separate = rcs::prover::prove(&program, &statement, &mut execution).unwrap();
     verifier.verify(&statement, &separate).unwrap();
     assert!(execution.shared_keccak_statistics().is_none());
     assert_eq!(*calls.borrow(), (0..24).rev().collect::<Vec<_>>());
-    execution.set_prover(17, GenericComponentProver::new(plan));
-    let again = rcs::prover::prove(&model.program, &statement, &mut execution).unwrap();
+    execution.set_prover(0, GenericComponentProver::new(plan));
+    let again = rcs::prover::prove(&program, &statement, &mut execution).unwrap();
     verifier.verify(&statement, &again).unwrap();
     assert_eq!(grouped.to_bytes(), again.to_bytes());
 }

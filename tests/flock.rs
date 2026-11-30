@@ -31,7 +31,7 @@ fn flock_binds_ports_without_local_checks() {
     };
 
     let execution_for = |program: &Program| {
-        let mut execution = Execution::new(&CompiledProgram::new(program));
+        let mut execution = Execution::new(&CompiledProgram::new(program, program.digest().unwrap()));
         execution.spawn(0, DenseWitness::new(statement.public_input.clone()));
         for _ in 0..3 {
             execution.spawn(1, DenseWitness::new(statement.public_input.clone()));
@@ -41,9 +41,9 @@ fn flock_binds_ports_without_local_checks() {
 
     let mut execution = execution_for(&program);
     let proof = rcs::prover::prove(&program, &statement, &mut execution).unwrap();
-    rcs::verify(&program, &statement, &proof).unwrap();
+    rcs::Verifier::new(&program, program.digest().unwrap()).unwrap().verify(&statement, &proof).unwrap();
 
     let mut changed = statement.clone();
     changed.public_input[2] ^= 1;
-    assert!(rcs::verify(&program, &changed, &proof).is_err());
+    assert!(rcs::Verifier::new(&program, program.digest().unwrap()).unwrap().verify(&changed, &proof).is_err());
 }

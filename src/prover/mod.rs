@@ -34,11 +34,10 @@ pub fn prove(program: &Program, statement: &Statement, execution: &mut Execution
     let _span = tracing::info_span!("Prove RCS").entered();
     let layout = execution.compiled().layout(statement)?;
     execution.check_shape(program, statement)?;
-    #[cfg(not(feature = "flock"))]
     execution.prepare(program, &layout);
     let mut ps = tracing::info_span!("Bind statement").in_scope(|| {
         Ok::<_, crate::Error>(ProverState::new(
-            execution.compiled.domain().words(),
+            crate::description::proof_domain(execution.compiled.domain()).words(),
             statement.digest()?.words(),
         ))
     })?;
@@ -84,8 +83,11 @@ pub fn prove(program: &Program, statement: &Statement, execution: &mut Execution
             .in_scope(|| gkr::reduce(&mut ps, program, statement, &layout, execution)),
     );
     #[cfg(feature = "flock")]
-    claims.extend(crate::flock::prove(&mut ps, program, statement, &layout, execution)?
-        .into_iter().map(binding::Pending::new));
+    claims.extend(
+        crate::flock::prove(&mut ps, program, statement, &layout, execution)?
+            .into_iter()
+            .map(binding::Pending::new),
+    );
     let bits = tracing::info_span!("Witness binding")
         .in_scope(|| binding::prove(&mut ps, execution, claims, &layout));
     let packed = tracing::info_span!("Witness ring switch")

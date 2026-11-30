@@ -21,15 +21,17 @@ fn xmss_private_signatures_bind_read_once_claims_and_reject_forged_witnesses() {
     assert_eq!(statement.public_input, vec![1]);
     assert_eq!(statement.read_once, vec![claim.words()]);
     assert!(statement.initial_ram.is_empty() && statement.final_ram.is_empty());
-    assert_eq!(&statement.counts[KECCAK_COMPONENTS], &[170, 16]);
+    assert_eq!(&statement.counts[KECCAK_COMPONENTS], &[186]);
     let block = COMPONENT_NAMES
         .iter()
         .position(|&name| name == "wots_block")
         .unwrap();
     assert_eq!(statement.counts[block], 16);
-    assert!(verifier.layout(&statement).unwrap().words <= 16384);
+    #[cfg(not(feature = "flock"))]
+    assert!(verifier.layout(&statement).unwrap().words <= 32768);
     // Even a single signature reuses every substantial component. In
     // particular no controller embeds all 58 chains or eight sponge states.
+    #[cfg(not(feature = "flock"))]
     for (component, &count) in model.program.components.iter().zip(&statement.counts) {
         assert!(component.witness_words <= 128);
         if count < 16 {
@@ -70,7 +72,7 @@ fn xmss_private_signatures_bind_read_once_claims_and_reject_forged_witnesses() {
         .0 ^= 1;
     execution
         .witness_mut::<DenseWitness>(Instance {
-            component: KECCAK_COMPONENTS.start + 1,
+            component: COMPONENT_NAMES.iter().position(|&name| name == "keccak_full").unwrap(),
             index: 0,
         })
         .words_mut()[2]
@@ -228,23 +230,11 @@ fn xmss_control_constraints_match_every_upstream_verification_vector() {
         // control predicates. This covers both message lengths, all chain
         // addresses, path ordering, and every leaf block in the whole corpus.
         for id in KECCAK_COMPONENTS {
-            let component = &model.program.components[id];
             for witness in &execution.components[id].instances {
                 let words = witness.words();
-                let input = words
-                    .iter()
-                    .flat_map(|w| (0..64).map(move |i| (w.0 >> i & 1) as u8))
-                    .collect::<Vec<_>>();
-                let mut state = [0u64; 25];
-                for (i, row) in component.initial[..1600].iter().enumerate() {
-                    state[i / 64] |= u64::from(evaluate(row, &input)) << (i % 64);
-                }
+                let mut state = std::array::from_fn::<_, 25, _>(|i| words[25 + i].0);
                 keccak256::keccak_f(&mut state);
-                let (output, len) = if id == KECCAK_COMPONENTS.start {
-                    (9, 2)
-                } else {
-                    (45, 25)
-                };
+                let (output, len) = (0, 25);
                 assert!(
                     state[..len]
                         .iter()

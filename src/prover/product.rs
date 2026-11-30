@@ -78,6 +78,7 @@ pub(crate) fn prove(
                 .map(|tuple| {
                     let mut constant = beta;
                     let mut terms: Vec<(usize, F128)> = Vec::new();
+                    let mut bits = None;
                     for (source, &g) in tuple.iter().zip(&gamma) {
                         match source {
                             WordSource::Constant(v) => constant += g.mul_base(F64(*v)),
@@ -90,9 +91,21 @@ pub(crate) fn prove(
                                     terms.push((*j as usize, g));
                                 }
                             }
+                            WordSource::Affine(_) => {
+                                let row = bits.get_or_insert_with(|| {
+                                    vec![
+                                        F128::ZERO;
+                                        64 * program.components[c].witness_words as usize
+                                    ]
+                                });
+                                constant +=
+                                    crate::verifier::linear::pullback(source, g, row, |v| {
+                                        F128::from(F64(v))
+                                    });
+                            }
                         }
                     }
-                    (constant, terms)
+                    (constant, terms, bits)
                 })
                 .collect::<Vec<_>>();
             let inputs = state
@@ -100,14 +113,25 @@ pub(crate) fn prove(
                 .iter()
                 .map(|w| w.words())
                 .collect::<Vec<_>>();
+            let affine = forms
+                .iter()
+                .map(|(_, _, bits)| {
+                    bits.as_ref()
+                        .map(|w| super::bit_linear::BitProjection::new(w).apply(&inputs))
+                })
+                .collect::<Vec<_>>();
             parallel::chunks_mut(&mut values[start..end], 128 * stride, |task, out| {
                 for (i, row) in out.chunks_mut(stride).enumerate() {
                     let words = inputs[128 * task + i];
-                    for (leaf, (constant, terms)) in row.iter_mut().zip(&forms) {
+                    for ((leaf, (constant, terms, _)), affine) in
+                        row.iter_mut().zip(&forms).zip(&affine)
+                    {
                         let sum = terms.iter().fold(F128Unreduced::ZERO, |sum, &(j, g)| {
                             sum ^ g.mul_base_unreduced(words[j])
                         });
-                        *leaf = *constant + sum.reduce();
+                        *leaf = *constant
+                            + sum.reduce()
+                            + affine.as_ref().map_or(F128::ZERO, |v| v[128 * task + i]);
                     }
                 }
             });

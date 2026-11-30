@@ -3,6 +3,12 @@ use rcs::boolean::BooleanClaim;
 use rcs::transcript::{ONE, ProofTranscript, ZERO, dot, eq_kernel, grinding_bits, poly_eval};
 use rcs::{E, Proof};
 
+#[test]
+fn xmss_domain_constant_matches_the_offline_program_identifier() {
+    let domain = rcs::programs::xmss::program().digest().unwrap();
+    assert_eq!(domain, rcs::programs::xmss::PROGRAM_DOMAIN);
+}
+
 fn transcript<'a>(proof: &'a Proof, label: &[u8]) -> ProofTranscript<'a> {
     ProofTranscript::new(
         proof,
@@ -67,16 +73,11 @@ fn rmfe_quadratic_reduction_checks_three_independent_operands() {
         point: Vec::new(),
         weights: vec![vec![ONE]],
     };
-    let layout = rcs::description::Layout {
+    let layout = rcs::gkr_layout::GkrLayer {
         x: 0,
         y: 4,
         z: 0,
-        product: Default::default(),
-        depth: 1,
-        tuple_words: 2,
-        stack_log: 10,
-        words: 1,
-        offsets: vec![0],
+        components: vec![0],
     };
     let mut writer = ProverState::<E, Sequential>::from_label(b"and");
     writer.add_scalars(&product);
@@ -93,22 +94,38 @@ fn rmfe_quadratic_reduction_checks_three_independent_operands() {
     writer.add_scalars(&[eval(ea), eval(eb), eval(ec)]);
     let proof = writer.into_proof();
     let mut reader = transcript(&proof, b"and");
-    rcs::verifier::gkr::verify_layer(&mut reader, &claim, &layout).unwrap();
+    rcs::verifier::gkr::verify_layer(&mut reader, &claim, &layout, false).unwrap();
     reader.finish().unwrap();
     let mut corrupt = proof;
     corrupt.stream[0] += ONE;
     assert!(
-        rcs::verifier::gkr::verify_layer(&mut transcript(&corrupt, b"and"), &claim, &layout)
+        rcs::verifier::gkr::verify_layer(&mut transcript(&corrupt, b"and"), &claim, &layout, false)
             .is_err()
     );
 }
 
 #[test]
 fn grinding_covers_the_125_bit_target() {
-    for degree in [1u128, 2, 8, 9, 46, 128, 1 << 20, 1 << 32] {
+    // An entering output also uses each pack challenge linearly. Its combined
+    // degree is4; the donor's degree3 pack message has exactly the same grind.
+    assert_eq!(grinding_bits(3), grinding_bits(4));
+    for degree in [1u128, 2, 3, 4, 8, 9, 46, 69, 128, 1 << 20, 1 << 32] {
         let bits = grinding_bits(degree);
         assert!(degree <= (1u128 << (3 + bits)));
     }
+}
+
+#[test]
+fn native_output_activation_accounts_for_both_uses_of_the_embedding_point() {
+    let ordinary = rcs::verifier::gkr::projection_degree(false);
+    let activation = rcs::verifier::gkr::projection_degree(true);
+    assert_eq!(ordinary, 46);
+    assert_eq!(activation, ordinary + 23);
+    assert_eq!(grinding_bits(ordinary), 3);
+    assert_eq!(grinding_bits(activation), 4);
+    // A new multilinear residual adds at most one to each cubic sumcheck
+    // coordinate's error degree. Both it and cubic batching fit the base budget.
+    assert_eq!(grinding_bits(4), 0);
 }
 #[test]
 fn permutation_fingerprint_degree_counts_real_and_virtual_tuples_without_padding() {
@@ -142,20 +159,28 @@ fn permutation_fingerprint_degree_counts_real_and_virtual_tuples_without_padding
         read_once: vec![vec![0]; 3],
         log_inv_rate: 1,
     };
-    program.layout(&statement).unwrap();
+    rcs::Verifier::new(&program, rcs::Digest([0; 32]))
+        .unwrap()
+        .layout(&statement)
+        .unwrap();
     let degree = rcs::verifier::product::fingerprint_degree(&program, &statement);
     assert_eq!(degree, 15);
     assert!(degree <= 1u128 << (3 + rcs::transcript::grinding_bits(degree)));
     entry.left.clear();
     program.components.push(entry);
     statement.counts.push(0);
-    program.layout(&statement).unwrap();
+    rcs::Verifier::new(&program, rcs::Digest([0; 32]))
+        .unwrap()
+        .layout(&statement)
+        .unwrap();
     assert_eq!(
         rcs::verifier::product::fingerprint_degree(&program, &statement),
         degree
     );
-    program.version = 3;
-    assert!(program.validate().is_err());
+    for version in [3, 5, 6] {
+        program.version = version;
+        assert!(program.validate().is_err());
+    }
 }
 
 #[test]
@@ -182,6 +207,16 @@ fn packed_product_blocks_and_selection_match_direct_leaf_evaluations() {
                     vec![
                         WordSource::Witness((i % 2) as u32),
                         WordSource::Constant(i as u64),
+                        WordSource::Affine(vec![
+                            AffineBit {
+                                constant: true,
+                                terms: vec![63, 64, 72],
+                            },
+                            AffineBit {
+                                constant: false,
+                                terms: vec![0, 127, 0],
+                            },
+                        ]),
                     ]
                 })
                 .collect()
@@ -215,7 +250,10 @@ fn packed_product_blocks_and_selection_match_direct_leaf_evaluations() {
         read_once: vec![],
         log_inv_rate: 1,
     };
-    let layout = program.layout(&statement).unwrap();
+    let layout = rcs::Verifier::new(&program, rcs::Digest([0; 32]))
+        .unwrap()
+        .layout(&statement)
+        .unwrap();
     assert_eq!(layout.operation_vars(), 10);
     for b in layout.product.blocks.iter().flatten() {
         assert_eq!(b.offset % (1 << b.variables()), 0);
@@ -223,7 +261,7 @@ fn packed_product_blocks_and_selection_match_direct_leaf_evaluations() {
     let point = (0..layout.operation_vars())
         .map(|i| rcs::E::new(7 * i as u64 + 3, 13 * i as u64 + 1))
         .collect::<Vec<_>>();
-    let gamma = vec![rcs::E::new(11, 3), rcs::E::new(17, 5)];
+    let gamma = vec![rcs::E::new(11, 3), rcs::E::new(17, 5), rcs::E::new(23, 9)];
     let witness = (0..4)
         .map(|c| {
             (0..statement.counts[c])
@@ -253,15 +291,12 @@ fn packed_product_blocks_and_selection_match_direct_leaf_evaluations() {
                     let weight = eq_index(&point, block.offset + (i << block.port_vars) + op);
                     mask += weight;
                     *value += weight
-                        * rcs::E::sum(tuple.iter().zip(&gamma).map(|(source, &g)| {
-                            g * rcs::E::new(
-                                match source {
-                                    WordSource::Constant(v) => *v,
-                                    WordSource::Witness(j) => words[*j as usize],
-                                },
-                                0,
-                            )
-                        }));
+                        * rcs::E::sum(
+                            tuple
+                                .iter()
+                                .zip(&gamma)
+                                .map(|(source, &g)| g * rcs::E::new(source.evaluate(words), 0)),
+                        );
                 }
             }
         }
@@ -276,32 +311,26 @@ fn packed_product_blocks_and_selection_match_direct_leaf_evaluations() {
         gamma,
     };
     let lambda = rcs::E::new(19, 7);
-    let form = rcs::verifier::linear::selection_form(&program, &layout, &claims, lambda);
-    let expected = form.value
-        + rcs::verifier::linear::selection_constants(
-            &program,
-            &statement.counts,
-            &layout,
-            &claims,
-            lambda,
-        );
-    let binary = |index: usize, n: usize| {
-        (0..n)
-            .map(|b| if index >> b & 1 == 1 { ONE } else { ZERO })
-            .collect::<Vec<_>>()
-    };
+    let form = rcs::verifier::linear::selection_form(
+        &program,
+        &statement.counts,
+        &layout,
+        &claims,
+        lambda,
+        ONE,
+        |v| rcs::E::new(v, 0),
+    );
     let mut actual = ZERO;
     for (c, instances) in witness.iter().enumerate() {
         for (i, words) in instances.iter().enumerate() {
             for (j, &word) in words.iter().enumerate() {
-                actual += rcs::E::new(word, 0)
-                    * form.evaluate(
-                        &binary(j, layout.x - 6),
-                        &binary(i, layout.y),
-                        &binary(c, layout.z),
-                    );
+                for bit in 0..64 {
+                    if word >> bit & 1 == 1 {
+                        actual += form.weights[c][64 * j + bit] * form.instances[c].at(i, ONE);
+                    }
+                }
             }
         }
     }
-    assert_eq!(actual, expected);
+    assert_eq!(actual, form.value);
 }

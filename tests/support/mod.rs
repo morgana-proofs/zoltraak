@@ -1,17 +1,14 @@
-use rcs::prover::{ComponentWitness, gkr::witness::PackedCircuit};
+use rcs::prover::{ComponentWitness, gkr::witness::CompactCircuit};
 
 /// Evaluate residual bits through the production packed witness and the public exit map.
 pub fn residuals(component: &rcs::Component, witness: &impl ComponentWitness) -> Vec<u8> {
     let last = component.layers.len() - 1;
-    let plan = std::sync::Arc::new(rcs::prover::gkr::witness::CompiledCircuit::new(
-        component,
-        component.layers.len(),
-    ));
-    let circuit = PackedCircuit::generate(plan, &[witness.words()]);
+    let plan = std::sync::Arc::new(rcs::prover::gkr::witness::CompiledCircuit::new(component));
+    let circuit = CompactCircuit::generate(plan, &[witness.words()]);
     let mut bits = (0..component.layers[last].left.len())
         .map(|j| {
-            ((circuit.operand(last, 0, 0, j)[0] & circuit.operand(last, 0, 1, j)[0])
-                ^ circuit.operand(last, 0, 2, j)[0]) as u8
+            ((circuit.operand(last, 0, 0, j) & circuit.operand(last, 0, 1, j))
+                ^ circuit.operand(last, 0, 2, j)) as u8
                 & 1
         })
         .collect::<Vec<_>>();

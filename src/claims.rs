@@ -13,10 +13,3 @@ pub struct SliceClaim {
     pub point: Vec<E>,
     pub values: [E; 64],
 }
-
-/// A sum of evaluation functionals, with one claimed total.
-#[derive(Clone, Debug)]
-pub struct LinearClaim {
-    pub terms: Vec<(E, Vec<E>)>,
-    pub value: E,
-}

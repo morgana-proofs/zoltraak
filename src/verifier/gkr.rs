@@ -1,19 +1,17 @@
 //! LeanVM's packed three-operand reduction for A*B+C, with affine entry/exit claims.
 
+use super::coefficients::PreparedBoundaryMaps;
+use super::matrices::{WireWeights, transpose};
+use super::multiclaim::OpeningClaim;
 use super::sumcheck;
-use crate::boolean::{
-    BooleanClaim, initial_weights, needs_boundary_opening, residual_weights, transpose,
-};
+use crate::boolean::{BooleanClaim, activate};
 use crate::claims::SliceClaim;
 use crate::description::Layout;
 use crate::error::require;
+use crate::gkr_layout::{GkrLayer, OutputGroup};
 use crate::transcript::{ONE, ProofTranscript, ZERO, dot, eq_kernel, grinding_bits, poly_eval};
 use crate::{E, Program, Result, Statement};
 use leanvm_verifier::keccak::{EMBED_BITS, PRODUCT_BITS, RMFE_EMBED, RMFE_PROJECT};
-
-pub fn instance_vars(layout: &Layout) -> usize {
-    layout.y.max(9)
-}
 
 pub fn projection_weights(mu: &[E; 16]) -> Vec<E> {
     (0..PRODUCT_BITS)
@@ -44,23 +42,35 @@ pub fn embedding_weights(s: E) -> [E; 16] {
 pub struct LayerReduction {
     pub mu: [E; 16],
     pub point: Vec<E>,
-    pub local: Vec<E>,
     pub values: [E; 3],
+    pub(crate) wire: WireWeights,
+    pub components: Vec<E>,
+}
+
+/// At a native-output boundary, the same embedding point also tests a new
+/// residual polynomial of degree at most EMBED_BITS-1. Account for both tests.
+pub fn projection_degree(introduce_output: bool) -> u128 {
+    (PRODUCT_BITS - 1 + usize::from(introduce_output) * (EMBED_BITS - 1)) as u128
 }
 
 pub fn verify_layer(
     transcript: &mut ProofTranscript,
     claim: &BooleanClaim<E>,
-    layout: &Layout,
+    shape: &GkrLayer,
+    introduce_output: bool,
 ) -> Result<LayerReduction> {
+    let _span = super::profile::span!("Verify quadratic layer");
+    let rmfe = super::profile::span!("Verify RMFE projection");
     let product = transcript.next_scalars(PRODUCT_BITS)?;
     require(
         dot(&projection_weights(&claim.mu), &product) == claim.value,
         "RMFE projection",
     )?;
-    transcript.grind_check(grinding_bits((PRODUCT_BITS - 1) as u128))?;
+    transcript.grind_check(grinding_bits(projection_degree(introduce_output)))?;
     let s = transcript.sample();
     let mut value = poly_eval(&product, s);
+    drop(rmfe);
+    let rounds = super::profile::span!("Verify quadratic sumchecks");
     let mut point = Vec::with_capacity(claim.point.len());
     // The equality factor stays outside each pack round, as in the donor.
     for &equality in &claim.point {
@@ -69,92 +79,186 @@ pub fn verify_layer(
         point.push(r);
         value = poly_eval(&coefficients, r);
     }
-    let terminal = sumcheck::verify(transcript, value, layout.x + layout.z, 3)?;
+    let terminal = sumcheck::verify(transcript, value, shape.x + shape.z, 3)?;
     let values = [
         transcript.next_scalar()?,
         transcript.next_scalar()?,
         transcript.next_scalar()?,
     ];
-    let wire = eq_kernel(&terminal.point[..layout.x]);
-    let components = eq_kernel(&terminal.point[layout.x..]);
+    drop(rounds);
+    let equality = super::profile::span!("Verify quadratic equality tables");
+    let wire = WireWeights::new(&terminal.point[..shape.x]);
+    let components = shape.scatter(&eq_kernel(&terminal.point[shape.x..]), claim.weights.len());
+    drop(equality);
+    let weights = super::profile::span!("Verify quadratic weight evaluation");
     let weight = E::sum(
-        claim
-            .weights
+        shape
+            .components
             .iter()
-            .enumerate()
-            .map(|(c, weights)| components[c] * dot(&wire[..weights.len()], weights)),
+            .map(|&c| components[c] * wire.dot(&claim.weights[c])),
     );
     require(
         terminal.value
             == weight * (values[0] * values[1] + E::sum(embedding_weights(s)) * values[2]),
         "Boolean quadratic",
     )?;
+    drop(weights);
     Ok(LayerReduction {
         mu: embedding_weights(s),
         point,
-        local: terminal.point,
         values,
+        wire,
+        components,
     })
 }
 
-pub fn verify(
+fn output_query(
+    transcript: &mut ProofTranscript,
+    group: &OutputGroup,
+    coordinates: usize,
+    initial: bool,
+    components: usize,
+) -> Result<(Vec<E>, WireWeights, Vec<E>)> {
+    let _query = super::profile::span!("Verify output query");
+    let variables = coordinates + group.x + group.z;
+    // An empty query has no random verifier message. The donor also treats
+    // zero-bit grinding as a no-op, with no nonce or permutation.
+    if variables != 0 {
+        let degree = if initial {
+            variables as u128
+        } else {
+            group.degree(coordinates)
+        };
+        transcript.grind_check(grinding_bits(degree))?;
+    }
+    let instance = transcript.samples(coordinates);
+    let wire_point = transcript.samples(group.x);
+    let component_point = transcript.samples(group.z);
+    let _tables = super::profile::span!("Verify output equality tables");
+    let wire = WireWeights::new(&wire_point);
+    let weights = group.scatter(&eq_kernel(&component_point), components);
+    Ok((instance, wire, weights))
+}
+
+fn bind_output<'a>(
+    transcript: &mut ProofTranscript,
+    outputs: (BooleanClaim<E>, Option<OpeningClaim<'a>>),
+) -> Result<(BooleanClaim<E>, Option<OpeningClaim<'a>>)> {
+    let (mut claim, boundary) = outputs;
+    let boundary = if let Some(mut boundary) = boundary {
+        boundary.value = transcript.next_scalar()?;
+        claim.value += boundary.value;
+        Some(boundary)
+    } else {
+        None
+    };
+    Ok((claim, boundary))
+}
+
+pub(crate) fn join_shared(
+    transcript: &mut ProofTranscript,
+    shared: &crate::gkr_layout::SharedKeccak,
+    mut claim: BooleanClaim<E>,
+    scales: &[E],
+    weights: Vec<E>,
+) -> Result<BooleanClaim<E>> {
+    let _span = super::profile::span!("Verify shared Keccak join");
+    let terminal = sumcheck::verify(transcript, claim.value, shared.variables(), 2)?;
+    let value = transcript.next_scalar()?;
+    let weight = shared.join_weight(&claim.point, scales, &terminal.point, ONE);
+    require(terminal.value == weight * value, "shared Keccak join")?;
+    claim.value = value;
+    claim.point = terminal.point;
+    claim.weights = vec![Vec::new(); claim.weights.len()];
+    claim.weights[shared.first()] = weights;
+    Ok(claim)
+}
+
+pub fn reduce<'a>(
     transcript: &mut ProofTranscript,
     program: &Program,
     statement: &Statement,
     layout: &Layout,
-) -> Result<Vec<SliceClaim>> {
-    let y = instance_vars(layout);
-    transcript.grind_check(grinding_bits((layout.x + y + layout.z) as u128))?;
-    let instance = transcript.samples(y);
-    let local = transcript.samples(layout.x + layout.z);
-    let wire = eq_kernel(&local[..layout.x]);
-    let components = eq_kernel(&local[layout.x..]);
-    let mu = eq_kernel(&instance[..4]).try_into().unwrap();
-    let point = instance[4..].to_vec();
-    let (weights, boundary_weights, constant) = residual_weights(
-        program,
-        &statement.counts,
-        &wire,
-        &components,
-        &mu,
-        &point,
-        ONE,
-    );
-    let boundary = needs_boundary_opening(program).then(|| BooleanClaim {
-        value: ZERO,
-        mu,
-        point: point.clone(),
-        weights: boundary_weights,
-    });
-    let boundary = match boundary {
-        Some(mut claim) => {
-            claim.value = transcript.next_scalar()?;
-            Some(claim)
-        }
-        None => None,
+    boundary_maps: &'a PreparedBoundaryMaps,
+) -> Result<Vec<OpeningClaim<'a>>> {
+    let _span = super::profile::span!("Verify Boolean GKR");
+    let shared = if let Some(shared) = &layout.gkr.shared_keccak {
+        let mode = transcript.next_scalar()?;
+        require(mode == ZERO || mode == ONE, "shared Keccak mode")?;
+        (mode == ONE).then_some(shared)
+    } else {
+        None
     };
-    let mut claim = BooleanClaim {
-        value: boundary.as_ref().map_or(ZERO, |c| c.value) + constant,
-        mu,
-        point,
-        weights,
-    };
-    for layer in (0..layout.depth).rev() {
-        let reduced = verify_layer(transcript, &claim, layout)?;
-        transcript.grind_check(grinding_bits(2))?;
+    let layers = shared.map_or(layout.gkr.layers.as_slice(), |p| p.layers.as_slice());
+    let depth = layout.gkr.layers.len();
+    if depth == 0 {
+        return Ok(vec![boundary_maps.initial(
+            BooleanClaim::empty(program.components.len()),
+            &statement.counts,
+        )]);
+    }
+    let y = layout.gkr.layers[depth - 1].y;
+    let (instance, wire, components) = output_query(
+        transcript,
+        layout.gkr.outputs[depth].as_ref().unwrap(),
+        y,
+        true,
+        program.components.len(),
+    )?;
+    let head = y.min(4);
+    let mut mu = eq_kernel(&instance[..head]);
+    mu.resize(16, ZERO);
+    let mu = mu.try_into().unwrap();
+    let point = instance[head..].to_vec();
+    let (mut claim, boundary) = bind_output(
+        transcript,
+        boundary_maps.output(&statement.counts, depth, &wire, &components, &mu, &point),
+    )?;
+    let mut boundaries = boundary.into_iter().collect::<Vec<_>>();
+    for (layer, shape) in layers.iter().enumerate().rev() {
+        let group = layout.gkr.outputs[layer].as_ref();
+        let introduce = group.is_some();
+        let mut reduced = verify_layer(transcript, &claim, shape, introduce)?;
+        // Bind a committed-output value before the fresh batching challenge.
+        let output = if let Some(group) = group {
+            let tail = layers[layer - 1].y.saturating_sub(4);
+            let extra = tail - reduced.point.len();
+            let (coordinates, wire, components) =
+                output_query(transcript, group, extra, false, program.components.len())?;
+            let scale = coordinates.iter().fold(ONE, |v, &r| v * (ONE + r));
+            for value in &mut reduced.values {
+                *value *= scale;
+            }
+            reduced.point.extend(coordinates);
+            let (output, boundary) = bind_output(
+                transcript,
+                boundary_maps.output(
+                    &statement.counts,
+                    layer,
+                    &wire,
+                    &components,
+                    &reduced.mu,
+                    &reduced.point,
+                ),
+            )?;
+            boundaries.extend(boundary);
+            Some(output)
+        } else {
+            None
+        };
+        transcript.grind_check(grinding_bits(if introduce { 3 } else { 2 }))?;
         let beta = transcript.sample();
-        let wire = eq_kernel(&reduced.local[..layout.x]);
-        let components = eq_kernel(&reduced.local[layout.x..]);
         let (weights, constant) = transpose(
             program,
             &statement.counts,
+            layout,
             layer,
-            &wire,
-            &components,
+            &reduced.wire,
+            &reduced.components,
             beta,
             &reduced.mu,
             &reduced.point,
-            ONE,
+            shared.filter(|p| p.pooled_layer(layer)),
         );
         claim = BooleanClaim {
             value: reduced.values[0]
@@ -164,50 +268,31 @@ pub fn verify(
             point: reduced.point,
             weights,
         };
+        if let Some(output) = output {
+            activate(&mut claim, output, beta * beta * beta);
+        }
+        if let Some(shared) = shared.filter(|p| layer + 1 == p.depth) {
+            claim = join_shared(
+                transcript,
+                shared,
+                claim,
+                &reduced.components,
+                reduced.wire.keccak_transpose(ONE, beta, layer).0,
+            )?;
+        }
     }
-    let (weights, constant) = initial_weights(program, &statement.counts, &claim, ONE);
-    claim.weights = weights;
-    claim.value += constant;
-    let mut openings = vec![verify_input(transcript, &claim, layout)?];
-    if let Some(boundary) = boundary {
-        openings.push(verify_input(transcript, &boundary, layout)?);
-    }
+    let mut openings = vec![boundary_maps.initial_shared(claim, &statement.counts, shared)];
+    openings.extend(boundaries);
     Ok(openings)
 }
 
-fn verify_input(
+pub fn verify(
     transcript: &mut ProofTranscript,
-    claim: &BooleanClaim<E>,
+    program: &Program,
+    statement: &Statement,
     layout: &Layout,
+    boundary_maps: &PreparedBoundaryMaps,
 ) -> Result<SliceClaim> {
-    let low = sumcheck::verify(transcript, claim.value, 4, 2)?;
-    let mu = dot(&eq_kernel(&low.point), &claim.mu);
-    let word_vars = layout.x - 6;
-    let terminal = sumcheck::verify(transcript, low.value, word_vars + layout.z, 2)?;
-    let values: [E; 64] = transcript.next_scalars(64)?.try_into().unwrap();
-    let words = eq_kernel(&terminal.point[..word_vars]);
-    let components = eq_kernel(&terminal.point[word_vars..]);
-    let weights: [E; 64] = std::array::from_fn(|z| {
-        E::sum(claim.weights.iter().enumerate().map(|(c, weights)| {
-            components[c]
-                * E::sum(
-                    weights
-                        .chunks(64)
-                        .enumerate()
-                        .map(|(slot, w)| words[slot] * w.get(z).copied().unwrap_or(ZERO)),
-                )
-        }))
-    });
-    require(
-        terminal.value == mu * dot(&values, &weights),
-        "Boolean input opening",
-    )?;
-    let point = [
-        &terminal.point[..word_vars],
-        &low.point,
-        &claim.point,
-        &terminal.point[word_vars..],
-    ]
-    .concat();
-    Ok(SliceClaim { point, values })
+    let claims = reduce(transcript, program, statement, layout, boundary_maps)?;
+    super::multiclaim::reduce(transcript, &claims, layout)
 }

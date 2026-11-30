@@ -9,15 +9,16 @@ fn four_leaf_keccak_tree_public_inputs_and_description_round_trip() {
     assert_eq!(statement.counts, vec![4, 2, 1]);
     let json = program.to_json().unwrap();
     let parsed = rcs::Program::from_json(&json).unwrap();
+    let verifier = rcs::Verifier::new(&parsed, execution.compiled().domain()).unwrap();
     assert_eq!(program.digest().unwrap(), parsed.digest().unwrap());
     let proof = rcs::prover::prove(&parsed, &statement, &mut execution).unwrap();
-    rcs::verify(&parsed, &statement, &proof).unwrap();
+    verifier.verify(&statement, &proof).unwrap();
     let mut wrong = statement.clone();
     wrong.read_once[2][0] ^= 1;
-    assert!(rcs::verify(&parsed, &wrong, &proof).is_err());
+    assert!(verifier.verify(&wrong, &proof).is_err());
     let mut wrong = statement;
     wrong.public_input[0] ^= 1;
-    assert!(rcs::verify(&parsed, &wrong, &proof).is_err());
+    assert!(verifier.verify(&wrong, &proof).is_err());
     execution
         .witness_mut::<rcs::prover::witness::DenseWitness>(rcs::prover::witness::Instance {
             component: 2,
@@ -26,7 +27,7 @@ fn four_leaf_keccak_tree_public_inputs_and_description_round_trip() {
         .words_mut()[0]
         .0 ^= 1;
     let forged = rcs::prover::prove(&parsed, &wrong, &mut execution).unwrap();
-    assert!(rcs::verify(&parsed, &wrong, &forged).is_err());
+    assert!(verifier.verify(&wrong, &forged).is_err());
 }
 
 #[test]

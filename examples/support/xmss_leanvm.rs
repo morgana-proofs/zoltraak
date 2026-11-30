@@ -10,9 +10,10 @@ pub fn run(
     repeats: usize,
     threads: usize,
     trace: bool,
+    fixture_offset: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     assert!(count > 0);
-    let raw = fixture::batch(count)
+    let raw = fixture::batch_from(fixture_offset, count)
         .into_iter()
         .map(|(claim, sig)| {
             (
@@ -85,7 +86,7 @@ pub fn run(
     println!(
         "{}",
         serde_json::to_string(
-            &json!({"schema":1,"backend":"leanvm","fixture_hash":fixture_hash,"protocol_version":leanvm_aggregation::PROTOCOL_VERSION,"verification_once_ms":verification_once_ms,"count":count,"threads":threads,"repeats":repeats,"allocator":"LeanVM Jemalloc","compile_once_ms":compile_ms,"guest_instructions":program.prog.len(),"scope":"Full LeanVM signature aggregation, including hints, execution and proof; verification separate; fixture loading and guest compilation excluded","samples":samples,"stats":metadata,"profile":profile.report()})
+            &json!({"schema":1,"backend":"leanvm","fixture_hash":fixture_hash,"fixture_offset":fixture_offset,"protocol_version":leanvm_aggregation::PROTOCOL_VERSION,"security_bits":leanvm_verifier::SECURITY_BITS,"log_inv_rate":1,"verification_once_ms":verification_once_ms,"count":count,"threads":threads,"repeats":repeats,"allocator":"LeanVM Jemalloc","compile_once_ms":compile_ms,"guest_instructions":program.prog.len(),"scope":"Full LeanVM signature aggregation, including hints, execution and proof; verification separate; fixture loading and guest compilation excluded","samples":samples,"stats":metadata,"profile":profile.report()})
         )?
     );
     Ok(())

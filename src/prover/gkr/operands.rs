@@ -32,6 +32,7 @@ pub struct OperandLayout {
     pub views: [Vec<Operand>; 3],
     pub runs: Vec<Run>,
     pub(super) cofactors: Vec<super::cofactors::Tile>,
+    #[cfg_attr(not(target_feature = "gfni"), allow(dead_code))]
     pub(super) cycles: Vec<super::cofactors::CycleTile>,
     pub(super) product_batches: Vec<ProductBatch>,
     pub(super) cofactor_batches: Vec<super::batches::Batch>,
@@ -87,11 +88,24 @@ impl OperandLayout {
             r += len;
         }
         let (cofactors, cycles) = super::cofactors::compile(&views, pool_width);
-        let dependencies = (0..width / 8)
+        // In the AVX2 staged product each column is32 bytes. Keep adjacent
+        // columns in one task so a dense staged cache line has one writer.
+        // AVX-512 already stores a pair of rows together in64 bytes.
+        const PRODUCT_COLUMNS: usize = if cfg!(all(
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "gfni",
+            not(all(target_feature = "avx512f", target_feature = "avx512bw"))
+        )) {
+            2
+        } else {
+            1
+        };
+        let dependencies = (0..width / (8 * PRODUCT_COLUMNS))
             .map(|g| {
                 views
                     .iter()
-                    .flat_map(|v| &v[8 * g..8 * g + 8])
+                    .flat_map(|v| &v[8 * PRODUCT_COLUMNS * g..8 * PRODUCT_COLUMNS * (g + 1)])
                     .map(|v| v.source / 8)
                     .filter(|&g| g != 0)
                     .collect::<BTreeSet<_>>()
@@ -105,7 +119,8 @@ impl OperandLayout {
                 let columns = batch
                     .operations
                     .iter()
-                    .map(|&op| {
+                    .flat_map(|&group| group * PRODUCT_COLUMNS..(group + 1) * PRODUCT_COLUMNS)
+                    .map(|op| {
                         let sources = std::array::from_fn(|side| {
                             std::array::from_fn(|k| {
                                 let source = views[side][8 * op + k].source;

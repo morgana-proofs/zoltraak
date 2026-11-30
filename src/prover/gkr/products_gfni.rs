@@ -275,21 +275,21 @@ fn evaluate(words: &[u64; BLOCK_WORDS]) -> [V; POINTS] {
 /// Per pack, the coefficients of the weighted sums of its products, from the weighted sums of
 /// their value bits (entry [`SLOT`]`[q][8 i + t]` of `sums`).
 pub fn coefficients(sums: &[F128]) -> Vec<[F128; PRODUCT_BITS]> {
+    let _span = tracing::info_span!("Product coefficients").entered();
     assert_eq!(sums.len(), PAYLOAD_BITS);
-    SLOT.iter()
-        .map(|slot| {
-            let bits: [F128; 8 * POINTS] = std::array::from_fn(|r| sums[slot[r] as usize]);
-            std::array::from_fn(|n| {
-                let mut mask = CRT[n];
-                let mut c = F128::ZERO;
-                while mask != 0 {
-                    c += bits[mask.trailing_zeros() as usize];
-                    mask &= mask - 1;
-                }
-                c
-            })
+    parallel::map_collect(PACKS, |q| {
+        let slot = &SLOT[q];
+        let bits: [F128; 8 * POINTS] = std::array::from_fn(|r| sums[slot[r] as usize]);
+        std::array::from_fn(|n| {
+            let mut mask = CRT[n];
+            let mut c = F128::ZERO;
+            while mask != 0 {
+                c += bits[mask.trailing_zeros() as usize];
+                mask &= mask - 1;
+            }
+            c
         })
-        .collect()
+    })
 }
 
 /// Where staged register `r` of active lane byte `a` lies in the buffer (`n_active` active lane
@@ -348,15 +348,15 @@ pub struct Scratch {
 
 impl ProductSums {
     pub fn new(weights: &[F128], layout: Arc<OperandLayout>) -> Self {
+        let _span = tracing::info_span!("Product maps").entered();
         assert!(weights.len().is_multiple_of(8));
-        let lane_bytes: Vec<Option<[u64; WEIGHT_BYTES]>> = (0..weights.len() / 8)
-            .map(|o| {
+        let lane_bytes: Vec<Option<[u64; WEIGHT_BYTES]>> =
+            parallel::map_collect(weights.len() / 8, |o| {
                 let w = &weights[8 * o..8 * o + 8];
                 w.iter()
                     .any(|&x| x != F128::ZERO)
                     .then(|| lane_byte_matrices(w))
-            })
-            .collect();
+            });
         let mut matrices = Vec::new();
         let active = lane_bytes
             .into_iter()
@@ -384,10 +384,14 @@ impl ProductSums {
     }
 
     pub fn scratch(&self) -> Scratch {
+        self.scratch_with_cache(self.cache_values)
+    }
+
+    fn scratch_with_cache(&self, cache_values: usize) -> Scratch {
         // SAFETY: AVX2 is enabled at compile time.
         let zero = unsafe { _mm256_setzero_si256() };
         Scratch {
-            values: vec![[zero; POINTS]; self.cache_values],
+            values: vec![[zero; POINTS]; cache_values],
             staged: vec![zero; STAGED * self.matrices.len()],
             acc: Box::new([[zero; WEIGHT_BYTES]; STAGED]),
             out: Box::new([[0; 2]; PAYLOAD_BITS]),
@@ -399,8 +403,80 @@ impl ProductSums {
     pub fn block_sums(&self, s: &mut Scratch, pool: &[u64]) {
         let n_active = self.matrices.len();
         self.stage(pool, &mut s.values, &mut s.staged, n_active);
-        self.accumulate(&s.staged, n_active, &mut s.acc);
+        self.accumulate_rows(&s.staged, n_active, 0, &mut s.acc[..]);
         Self::to_field_elements(&s.acc, &mut s.out);
+    }
+
+    /// At small batches there are fewer blocks than workers. Stage each block
+    /// once, then give disjoint accumulator rows to the same SIMD kernel.
+    /// The caller uses this only below the worker count, bounding live scratch.
+    pub fn partitioned_blocks(&self, pools: &[&[u64]], partitions: usize) -> Vec<Scratch> {
+        let staging = tracing::info_span!("Product staging").entered();
+        let allocation = tracing::info_span!("Product allocation").entered();
+        let mut blocks = parallel::map_collect(pools.len(), |_| self.scratch_with_cache(0));
+        drop(allocation);
+        let destinations = blocks
+            .iter_mut()
+            .map(|s| parallel::SendPtr(s.staged.as_mut_ptr()))
+            .collect::<Vec<_>>();
+        let batches = self.layout.product_batches.len();
+        let batch_stage = tracing::info_span!("Product batch stage").entered();
+        parallel::map_reduce_with_state(
+            pools.len() * batches,
+            || {
+                // SAFETY: this module is compiled only with AVX2 and GFNI.
+                let zero = unsafe { _mm256_setzero_si256() };
+                vec![[zero; POINTS]; self.cache_values]
+            },
+            || (),
+            |cache, (), task| {
+                let block = task / batches;
+                let pool = pools[block];
+                for (j, out) in cache[..8].iter_mut().enumerate() {
+                    *out = evaluate(words(pool, j));
+                }
+                // SAFETY: each compiled batch owns disjoint output columns;
+                // blocks own disjoint allocations. All buffers remain fixed
+                // until the dispatch joins. The existing kernel writes only
+                // those columns, at its unchanged staged_index offsets.
+                unsafe {
+                    self.stage_batch(
+                        pool,
+                        cache,
+                        &self.layout.product_batches[task % batches],
+                        destinations[block].0,
+                        self.matrices.len(),
+                    );
+                }
+            },
+            |(), ()| (),
+        );
+        drop(batch_stage);
+        drop(staging);
+        // A pair of rows is one AVX-512 load; keep that boundary on AVX2 too.
+        let rows = 2 * (STAGED / 2).div_ceil(partitions.max(1));
+        {
+            let _span = tracing::info_span!("Product accumulation").entered();
+            let mut jobs = blocks
+                .iter_mut()
+                .flat_map(|s| {
+                    let staged = s.staged.as_slice();
+                    s.acc
+                        .chunks_mut(rows)
+                        .enumerate()
+                        .map(move |(i, acc)| (staged, i * rows, acc))
+                })
+                .collect::<Vec<_>>();
+            parallel::chunks_mut(&mut jobs, 1, |_, jobs| {
+                let (staged, start, acc) = &mut jobs[0];
+                self.accumulate_rows(staged, self.matrices.len(), *start, acc);
+            });
+        }
+        parallel::chunks_mut(&mut blocks, 1, |_, blocks| {
+            let s = &mut blocks[0];
+            Self::to_field_elements(&s.acc, &mut s.out);
+        });
+        blocks
     }
 
     /// Phase 1: every active lane byte's column bytes into `staged[staged_index(r, a, n_active)]`.
@@ -410,29 +486,39 @@ impl ProductSums {
             *out = evaluate(words(pool, j));
         }
         for batch in &self.layout.product_batches {
-            for (local, &group) in batch.inputs.iter().enumerate() {
-                for k in 0..8 {
-                    cache[8 * (1 + local) + k] = evaluate(words(pool, 8 * group + k));
-                }
+            // SAFETY: staged has every active column and every STAGED row.
+            unsafe {
+                self.stage_batch(pool, cache, batch, staged.as_mut_ptr(), n_active);
             }
-            for column in &batch.columns {
-                let Some(output) = self.active[column.output] else {
-                    continue;
-                };
-                let e = std::array::from_fn(|side| {
-                    std::array::from_fn(|k| &cache[column.sources[side][k]])
-                });
-                // SAFETY: output is an active column and staged holds all STAGED registers per column.
-                unsafe {
-                    Self::stage_lane_byte(
-                        e,
-                        &column.constants,
-                        &cache[0],
-                        staged.as_mut_ptr(),
-                        output,
-                        n_active,
-                    );
-                }
+        }
+    }
+
+    /// The donor stage body, restricted to one existing cache-bounded batch.
+    /// `staged` must hold every active column for all STAGED rows; the caller
+    /// exclusively owns the batch's output columns during these writes.
+    unsafe fn stage_batch(
+        &self,
+        pool: &[u64],
+        cache: &mut [[V; POINTS]],
+        batch: &super::operands::ProductBatch,
+        staged: *mut V,
+        n_active: usize,
+    ) {
+        for (local, &group) in batch.inputs.iter().enumerate() {
+            for k in 0..8 {
+                cache[8 * (1 + local) + k] = evaluate(words(pool, 8 * group + k));
+            }
+        }
+        for column in &batch.columns {
+            let Some(output) = self.active[column.output] else {
+                continue;
+            };
+            let e = std::array::from_fn(|side| {
+                std::array::from_fn(|k| &cache[column.sources[side][k]])
+            });
+            // SAFETY: output is an active column and staged holds all STAGED registers per column.
+            unsafe {
+                Self::stage_lane_byte(e, &column.constants, &cache[0], staged, output, n_active);
             }
         }
     }
@@ -488,9 +574,17 @@ impl ProductSums {
     /// Phase 2: per staged register, every active lane byte through its 16 matrices, eight
     /// accumulators at a time in registers.
     #[cfg(not(all(target_feature = "avx512f", target_feature = "avx512bw")))]
-    fn accumulate(&self, staged: &[V], n_active: usize, acc: &mut [[V; WEIGHT_BYTES]; STAGED]) {
+    fn accumulate_rows(
+        &self,
+        staged: &[V],
+        n_active: usize,
+        start: usize,
+        acc: &mut [[V; WEIGHT_BYTES]],
+    ) {
         assert!(staged.len() >= STAGED * n_active);
+        assert!(start + acc.len() <= STAGED);
         for (r, acc) in acc.iter_mut().enumerate() {
+            let r = start + r;
             for b0 in (0..WEIGHT_BYTES).step_by(8) {
                 // SAFETY: AVX2 and GFNI are enabled at compile time (module cfg), and
                 // `staged_index(r, a, n_active) < STAGED * n_active <= staged.len()` (asserted).
@@ -516,10 +610,20 @@ impl ProductSums {
     /// Phase 2 with AVX-512: per pair of staged registers (one 512-bit load), every active lane byte
     /// through its 16 matrices, all 16 accumulators in registers, two lane bytes per three-way XOR.
     #[cfg(all(target_feature = "avx512f", target_feature = "avx512bw"))]
-    fn accumulate(&self, staged: &[V], n_active: usize, acc: &mut [[V; WEIGHT_BYTES]; STAGED]) {
+    fn accumulate_rows(
+        &self,
+        staged: &[V],
+        n_active: usize,
+        start: usize,
+        acc: &mut [[V; WEIGHT_BYTES]],
+    ) {
         assert!(staged.len() >= STAGED * n_active);
+        assert!(
+            start.is_multiple_of(2) && acc.len().is_multiple_of(2) && start + acc.len() <= STAGED
+        );
         let matrices = &self.matrices;
-        for pair in 0..STAGED / 2 {
+        for pair in 0..acc.len() / 2 {
+            let source_pair = start / 2 + pair;
             // SAFETY: AVX-512F/BW and GFNI are enabled at compile time; lane byte `a`'s registers
             // `2 pair`, `2 pair + 1` are the 64 bytes at `staged_index(2 pair, a, n_active)`
             // (asserted size).
@@ -528,7 +632,7 @@ impl ProductSums {
                     _mm512_loadu_si512(
                         staged
                             .as_ptr()
-                            .add(staged_index(2 * pair, a, n_active))
+                            .add(staged_index(2 * source_pair, a, n_active))
                             .cast(),
                     )
                 };

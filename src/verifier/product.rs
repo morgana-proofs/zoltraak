@@ -12,10 +12,10 @@ pub struct Boundary {
     pub final_times: Vec<u32>,
 }
 
-pub struct SelectionClaims {
-    pub point: Vec<E>,
-    pub values: [E; 2],
-    pub gamma: Vec<E>,
+pub struct SelectionClaims<F = E> {
+    pub point: Vec<F>,
+    pub values: [F; 2],
+    pub gamma: Vec<F>,
 }
 
 /// Each active tuple contributes one affine factor in (beta, gamma).
@@ -102,6 +102,7 @@ pub fn active_weight(
     point: &[E],
     side: usize,
 ) -> E {
+    let _span = super::profile::span!("Verify product suppression");
     E::sum(
         program
             .components
@@ -176,6 +177,7 @@ pub fn verify(
     layout: &Layout,
     boundary: &Boundary,
 ) -> Result<SelectionClaims> {
+    let _span = super::profile::span!("Verify grand product");
     let degree = fingerprint_degree(program, statement);
     transcript.grind_check(grinding_bits(degree))?;
     let gamma = transcript.samples(layout.tuple_words);

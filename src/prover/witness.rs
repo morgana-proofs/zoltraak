@@ -1,8 +1,8 @@
 //! Mutable instance witnesses and component-owned packed layer provers.
 
-use super::gkr::witness::{CompiledCircuit, PackedCircuit, PackedInputs};
+use super::gkr::witness::{CompactCircuit, CompiledCircuit, PackedCircuit, PackedInputs};
 use super::gkr::{NativeQuadraticLayer, QuadraticLayerProver, Scratch};
-use crate::description::{Component, Layout};
+use crate::description::{Component, Layout, ProgramLayout, instance_blocks};
 use crate::{Error, Program, Result, Statement};
 use primitives::field::F64;
 use std::{any::Any, cell::RefCell, rc::Rc, sync::Arc};
@@ -13,6 +13,11 @@ pub trait ComponentWitness: Any {
 }
 
 pub trait ComponentProver {
+    /// Opt into shared built-in witness jobs and Keccak storage. Custom provers
+    /// remain local unless they explicitly delegate to the built-in implementation.
+    fn builtin(&mut self) -> Option<&mut GenericComponentProver> {
+        None
+    }
     /// Profiling classification, independent of the verifier and proof protocol.
     fn is_keccak(&self) -> bool {
         false
@@ -31,28 +36,44 @@ pub trait ComponentProver {
 pub struct GenericComponentProver {
     plan: Arc<CompiledCircuit>,
     keccak: bool,
-    circuit: Option<Arc<PackedCircuit>>,
+    circuit: Option<Circuit>,
     scratch: Option<Rc<RefCell<Scratch>>>,
+}
+enum Circuit {
+    Compact(Arc<CompactCircuit>),
+    Keccak(Arc<PackedCircuit>),
 }
 impl GenericComponentProver {
     pub fn new(plan: Arc<CompiledCircuit>) -> Self {
+        let keccak = plan.is_keccak();
         Self {
             plan,
-            keccak: false,
+            keccak,
             circuit: None,
             scratch: None,
         }
     }
-    /// Use the donor's bit-sliced Keccak witness kernels with the generic layer protocol.
-    /// The component must contain the standard 24 permutation rounds and no carry wires.
-    pub fn keccak(plan: Arc<CompiledCircuit>) -> Self {
-        Self {
-            keccak: true,
-            ..Self::new(plan)
-        }
+    fn install_compact(&mut self, circuit: Arc<CompactCircuit>) {
+        self.scratch = (circuit.count != 0 && self.plan.has_stored_layers()).then(|| {
+            Rc::new(RefCell::new(Scratch::new(
+                circuit.max_pool_width(),
+                circuit.written().div_ceil(16),
+            )))
+        });
+        self.circuit = Some(Circuit::Compact(circuit));
+    }
+    fn install_shared(&mut self, circuit: Arc<PackedCircuit>) {
+        self.scratch = Some(Rc::new(RefCell::new(Scratch::new(
+            circuit.max_pool_width(),
+            2 * circuit.written(),
+        ))));
+        self.circuit = Some(Circuit::Keccak(circuit));
     }
 }
 impl ComponentProver for GenericComponentProver {
+    fn builtin(&mut self) -> Option<&mut GenericComponentProver> {
+        Some(self)
+    }
     fn is_keccak(&self) -> bool {
         self.keccak
     }
@@ -66,30 +87,50 @@ impl ComponentProver for GenericComponentProver {
             return;
         }
         let inputs = instances.iter().map(|w| w.words()).collect::<Vec<_>>();
-        let circuit = Arc::new(if self.keccak {
-            PackedCircuit::generate_keccak(self.plan.clone(), &inputs)
+        let circuit = if self.keccak {
+            let circuit = Arc::new(PackedCircuit::generate_keccak(self.plan.clone(), &inputs));
+            self.scratch = (circuit.count != 0 && self.plan.has_stored_layers()).then(|| {
+                Rc::new(RefCell::new(Scratch::new(
+                    circuit.max_pool_width(),
+                    2 * circuit.written(),
+                )))
+            });
+            Circuit::Keccak(circuit)
         } else {
-            PackedCircuit::generate(self.plan.clone(), &inputs)
-        });
-        let width = circuit.max_pool_width();
-        self.scratch = (circuit.count != 0 && self.plan.has_stored_layers())
-            .then(|| Rc::new(RefCell::new(Scratch::new(width, circuit.written()))));
+            let circuit = Arc::new(CompactCircuit::generate(self.plan.clone(), &inputs));
+            self.scratch = (circuit.count != 0 && self.plan.has_stored_layers()).then(|| {
+                Rc::new(RefCell::new(Scratch::new(
+                    circuit.max_pool_width(),
+                    circuit.written().div_ceil(16),
+                )))
+            });
+            Circuit::Compact(circuit)
+        };
         self.circuit = Some(circuit);
     }
     fn layer(&mut self, index: usize) -> Box<dyn QuadraticLayerProver> {
-        if self.circuit.as_ref().unwrap().count == 0 || self.plan.is_zero_layer(index) {
-            return Box::new(super::gkr::ZeroLayer(
-                *self.circuit.as_ref().unwrap().widths.last().unwrap(),
-            ));
+        let (count, width) = match self.circuit.as_ref().unwrap() {
+            Circuit::Compact(c) => (c.count, *c.widths.last().unwrap()),
+            Circuit::Keccak(c) => (c.count, *c.widths.last().unwrap()),
+        };
+        if count == 0 || self.plan.is_zero_layer(index) {
+            return Box::new(super::gkr::ZeroLayer(width));
         }
-        Box::new(NativeQuadraticLayer::new(
-            self.circuit.as_ref().unwrap().clone(),
-            index,
-            self.scratch.as_ref().unwrap().clone(),
-        ))
+        let scratch = self.scratch.as_ref().unwrap().clone();
+        match self.circuit.as_ref().unwrap() {
+            Circuit::Compact(c) => Box::new(super::gkr::compact::CompactLayer::new(
+                c.clone(),
+                index,
+                scratch,
+            )),
+            Circuit::Keccak(c) => Box::new(NativeQuadraticLayer::new(c.clone(), index, scratch)),
+        }
     }
     fn inputs(&self) -> Arc<dyn PackedInputs> {
-        self.circuit.as_ref().unwrap().clone()
+        match self.circuit.as_ref().unwrap() {
+            Circuit::Compact(c) => c.clone(),
+            Circuit::Keccak(c) => c.clone(),
+        }
     }
     fn invalidate(&mut self) {
         self.circuit = None;
@@ -134,24 +175,27 @@ pub struct ComponentState {
 #[derive(Clone)]
 pub struct CompiledProgram {
     components: Arc<Vec<Arc<CompiledCircuit>>>,
-    digest: crate::Digest,
+    domain: crate::Digest,
+    layout: Arc<ProgramLayout>,
 }
 impl CompiledProgram {
-    pub fn new(program: &Program) -> Self {
+    pub fn new(program: &Program, domain: crate::Digest) -> Self {
         let _span = tracing::info_span!("Compile Boolean maps").entered();
-        let depth = program
+        if program
             .components
             .iter()
-            .map(|c| c.layers.len())
-            .max()
-            .unwrap();
+            .any(crate::programs::keccak::has_standard_prefix)
+        {
+            super::gkr::witness::shared_round_plan();
+        }
         Self {
-            digest: program.digest().expect("serializable public program"),
+            domain,
+            layout: Arc::new(ProgramLayout::new(program).expect("valid RCS program")),
             components: Arc::new(
                 program
                     .components
                     .iter()
-                    .map(|c| Arc::new(CompiledCircuit::new(c, depth)))
+                    .map(|c| Arc::new(CompiledCircuit::new(c)))
                     .collect(),
             ),
         }
@@ -162,16 +206,32 @@ impl CompiledProgram {
     pub fn xor_count(&self) -> usize {
         self.components.iter().map(|c| c.xor_count()).sum()
     }
-    pub fn digest(&self) -> crate::Digest {
-        self.digest
+    pub fn domain(&self) -> crate::Digest {
+        self.domain
+    }
+    pub fn layout(&self, statement: &Statement) -> Result<Layout> {
+        self.layout.layout(statement)
     }
 }
 pub struct Execution {
     pub components: Vec<ComponentState>,
     pub final_times: Vec<u32>,
     pub(crate) compiled: CompiledProgram,
+    pub(crate) shared: Option<super::gkr::shared::Core>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct SharedKeccakStatistics {
+    pub components: usize,
+    pub instance_slots: usize,
+    pub blocks: usize,
+    pub state_cache_bytes: usize,
+    pub input_cache_bytes: usize,
 }
 impl Execution {
+    pub fn compiled(&self) -> &CompiledProgram {
+        &self.compiled
+    }
     pub fn new(program: &CompiledProgram) -> Self {
         Self {
             components: program
@@ -185,6 +245,7 @@ impl Execution {
                 .collect(),
             final_times: Vec::new(),
             compiled: program.clone(),
+            shared: None,
         }
     }
     pub fn spawn<W: ComponentWitness>(&mut self, component: usize, witness: W) -> Instance {
@@ -237,12 +298,106 @@ impl Execution {
     }
     pub fn prepare(&mut self, program: &Program, layout: &Layout) {
         let _span = tracing::info_span!("Boolean witness").entered();
-        for (state, component) in self.components.iter_mut().zip(&program.components) {
+        let pool = layout.gkr.shared_keccak.as_ref().filter(|pool| {
+            pool.members
+                .iter()
+                .all(|m| self.components[m.component].prover.builtin().is_some())
+        });
+        if let Some(pool) = pool {
+            if self.shared.is_none()
+                || pool
+                    .members
+                    .iter()
+                    .any(|m| !self.components[m.component].prepared)
+            {
+                let ids = pool.components().collect::<Vec<_>>();
+                let plans = ids
+                    .iter()
+                    .map(|&c| self.components[c].prover.builtin().unwrap().plan.clone())
+                    .collect::<Vec<_>>();
+                let inputs = ids
+                    .iter()
+                    .zip(plans)
+                    .map(|(&c, plan)| {
+                        (
+                            plan,
+                            self.components[c]
+                                .instances
+                                .iter()
+                                .map(|w| w.words())
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let (source, views) =
+                    tracing::info_span!("Keccak witness", component_id = pool.first())
+                        .in_scope(|| super::gkr::witness::generate_shared(pool, &inputs));
+                drop(inputs);
+                let input_bytes = views.iter().map(|v| v.bytes()).sum();
+                for (&c, view) in ids.iter().zip(views) {
+                    let state = &mut self.components[c];
+                    state.prover.builtin().unwrap().install_shared(view);
+                    state.prepared = true;
+                }
+                self.shared = Some(super::gkr::shared::Core::new(
+                    source,
+                    input_bytes,
+                    ids.len(),
+                ));
+            }
+        } else {
+            self.shared = None;
+        }
+        let ordinary = self
+            .components
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(c, state)| {
+                if state.prepared {
+                    return None;
+                }
+                let builtin = state.prover.builtin()?;
+                (!builtin.keccak).then(|| (c, builtin.plan.clone()))
+            })
+            .collect::<Vec<_>>();
+        if !ordinary.is_empty() {
+            let inputs = ordinary
+                .iter()
+                .map(|(c, plan)| {
+                    (
+                        plan.clone(),
+                        self.components[*c]
+                            .instances
+                            .iter()
+                            .map(|w| w.words())
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let circuits = tracing::info_span!("R1CS witness")
+                .in_scope(|| CompactCircuit::generate_many(&inputs));
+            drop(inputs);
+            for ((c, _), circuit) in ordinary.into_iter().zip(circuits) {
+                let state = &mut self.components[c];
+                state
+                    .prover
+                    .builtin()
+                    .unwrap()
+                    .install_compact(Arc::new(circuit));
+                state.prepared = true;
+            }
+        }
+        for (component_id, (state, component)) in self
+            .components
+            .iter_mut()
+            .zip(&program.components)
+            .enumerate()
+        {
             if !state.prepared {
                 let _component = if state.prover.is_keccak() {
-                    tracing::info_span!("Keccak witness")
+                    tracing::info_span!("Keccak witness", component_id)
                 } else {
-                    tracing::info_span!("Control witness")
+                    tracing::info_span!("Control witness", component_id)
                 }
                 .entered();
                 state
@@ -252,11 +407,41 @@ impl Execution {
             }
         }
     }
-    pub(crate) fn flatten(&self) -> Vec<F64> {
-        self.components
-            .iter()
-            .flat_map(|c| c.instances.iter().flat_map(|w| w.words().iter().copied()))
-            .collect()
+    pub fn shared_keccak_statistics(&self) -> Option<SharedKeccakStatistics> {
+        let shared = self.shared.as_ref()?;
+        let components = shared.components;
+        Some(SharedKeccakStatistics {
+            components,
+            instance_slots: shared.source.count,
+            blocks: shared.source.written(),
+            state_cache_bytes: shared.source.bytes(),
+            input_cache_bytes: shared.input_bytes,
+        })
+    }
+    pub(crate) fn flatten(&self, layout: &Layout) -> Vec<F64> {
+        // Reserve the existing PCS tail as well, so its later zero-fill does
+        // not reallocate and copy the complete live witness.
+        let lane = 1usize << (layout.stack_log - leanvm_verifier::INITIAL_FOLDING_FACTOR);
+        let mut out = Vec::with_capacity(layout.words.next_multiple_of(lane));
+        for component in &self.components {
+            // Read each witness's word slice once; all heavy GKR representations
+            // remain owned by the component. Emit directly into the committed order.
+            let instances = component
+                .instances
+                .iter()
+                .map(|w| w.words())
+                .collect::<Vec<_>>();
+            let Some(first) = instances.first() else {
+                continue;
+            };
+            for block in instance_blocks(instances.len()) {
+                let rows = &instances[block.start..block.start + block.count()];
+                for word in 0..first.len() {
+                    out.extend(rows.iter().map(|row| row[word]));
+                }
+            }
+        }
+        out
     }
     pub(crate) fn check_shape(&self, program: &Program, statement: &Statement) -> Result<()> {
         if self.components.len() != program.components.len() {

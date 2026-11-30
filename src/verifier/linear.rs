@@ -1,151 +1,93 @@
-//! Boolean affine matrices and F64 selection matrices become witness claims.
+//! Transpose arbitrary affine Boolean tuple maps into a witness functional.
 
-use super::{product::SelectionClaims, sumcheck};
-use crate::claims::{EvaluationClaim, LinearClaim};
+use super::product::SelectionClaims;
+use crate::Program;
 use crate::description::{Layout, WordSource};
-use crate::error::require;
-use crate::transcript::{ONE, ProofTranscript, ZERO, eq_eval, eq_index, prefix_weight};
-use crate::{E, Program, Result};
+use crate::witness_claim::{InstanceWeight, LinearField, WitnessClaim, eq_index};
 
-/// Per-component wire coefficients and a local instance equality, zero above it.
-pub struct Form {
-    pub rows: Vec<Vec<E>>,
-    pub instance: Vec<Vec<E>>,
-    pub value: E,
-}
-
-impl Form {
-    pub fn evaluate(&self, x: &[E], y: &[E], z: &[E]) -> E {
-        E::sum(self.rows.iter().enumerate().map(|(c, row)| {
-            let n = self.instance[c].len();
-            eq_index(z, c)
-                * eq_eval(&self.instance[c], &y[..n])
-                * eq_index(&y[n..], 0)
-                * E::sum(row.iter().enumerate().map(|(i, &v)| v * eq_index(x, i)))
-        }))
-    }
-}
-
-pub fn selection_form(
-    program: &Program,
-    layout: &Layout,
-    claims: &SelectionClaims,
-    lambda: E,
-) -> Form {
-    let rows = program
-        .components
-        .iter()
-        .enumerate()
-        .map(|(c, component)| {
-            let mut row = vec![ZERO; component.witness_words as usize];
-            let Some(block) = layout.product.blocks[c] else {
-                return row;
-            };
-            let (op, yz) = claims.point.split_at(block.port_vars);
-            let (_, high) = yz.split_at(block.instance_vars);
-            let component_weight = eq_index(high, block.offset >> block.variables());
-            for (ports, scale) in [(&component.left, ONE), (&component.right, lambda)] {
-                for (i, tuple) in ports.iter().enumerate() {
-                    let weight = scale * eq_index(op, i) * component_weight;
-                    for (source, &gamma) in tuple.iter().zip(&claims.gamma) {
-                        match source {
-                            WordSource::Witness(j) => row[*j as usize] += weight * gamma,
-                            WordSource::Constant(_) => {}
-                        }
-                    }
+/// Transpose one output chunk. Return its known constant contribution.
+pub fn pullback<F: LinearField>(
+    source: &WordSource,
+    gamma: F,
+    row: &mut [F],
+    embed: impl Fn(u64) -> F,
+) -> F {
+    match source {
+        WordSource::Constant(value) => gamma * embed(*value),
+        WordSource::Witness(word) => {
+            for (b, out) in row[64 * *word as usize..][..64].iter_mut().enumerate() {
+                *out += gamma * embed(1 << b);
+            }
+            F::default()
+        }
+        WordSource::Affine(rows) => {
+            let mut constant = F::default();
+            for (b, bit) in rows.iter().enumerate() {
+                let coefficient = gamma * embed(1 << b);
+                for &j in &bit.terms {
+                    row[j as usize] += coefficient;
+                }
+                if bit.constant {
+                    constant += coefficient;
                 }
             }
-            row
-        })
-        .collect();
-    Form {
-        rows,
-        instance: layout
-            .product
-            .blocks
-            .iter()
-            .map(|b| {
-                b.map_or_else(Vec::new, |b| {
-                    claims.point[b.port_vars..b.variables()].to_vec()
-                })
-            })
-            .collect(),
-        value: claims.values[0] + lambda * claims.values[1],
+            constant
+        }
     }
 }
 
-pub fn selection_constants(
+#[allow(clippy::too_many_arguments)]
+pub fn selection_form<F: LinearField>(
     program: &Program,
     counts: &[u32],
     layout: &Layout,
-    claims: &SelectionClaims,
-    lambda: E,
-) -> E {
-    E::sum(
-        program
-            .components
-            .iter()
-            .zip(counts)
-            .enumerate()
-            .map(|(c, (component, &count))| {
-                let Some(block) = layout.product.blocks[c] else {
-                    return ZERO;
-                };
-                let (op, yz) = claims.point.split_at(block.port_vars);
-                let (y, high) = yz.split_at(block.instance_vars);
-                let mut value = ZERO;
-                for (ports, scale) in [(&component.left, ONE), (&component.right, lambda)] {
-                    for (i, tuple) in ports.iter().enumerate() {
-                        let v = E::sum(tuple.iter().zip(&claims.gamma).filter_map(|(s, &g)| {
-                            if let WordSource::Constant(v) = s {
-                                Some(g * E::new(*v, 0))
-                            } else {
-                                None
-                            }
-                        }));
-                        value += scale * eq_index(op, i) * v;
-                    }
+    claims: &SelectionClaims<F>,
+    lambda: F,
+    one: F,
+    embed: impl Fn(u64) -> F + Copy,
+) -> WitnessClaim<F> {
+    let _span = super::profile::span!("Verify tuple transpose");
+    let mut value = claims.values[0] + lambda * claims.values[1];
+    let mut weights = Vec::new();
+    let mut instances = Vec::new();
+    for (c, component) in program.components.iter().enumerate() {
+        let mut row = vec![F::default(); 64 * component.witness_words as usize];
+        let Some(block) = layout.product.blocks[c] else {
+            weights.push(row);
+            instances.push(InstanceWeight::equality(&[], one));
+            continue;
+        };
+        let (op, yz) = claims.point.split_at(block.port_vars);
+        let (y, high) = yz.split_at(block.instance_vars);
+        let cw = eq_index(high, block.offset >> block.variables(), one);
+        let mut constant = F::default();
+        let matrix_span = super::profile::span!("Verify tuple matrix");
+        for (ports, scale) in [(&component.left, one), (&component.right, lambda)] {
+            for (i, tuple) in ports.iter().enumerate() {
+                let weight = scale * eq_index(op, i, one) * cw;
+                for (source, &gamma) in tuple.iter().zip(&claims.gamma) {
+                    constant += pullback(source, weight * gamma, &mut row, embed);
                 }
-                value
-                    * eq_index(high, block.offset >> block.variables())
-                    * prefix_weight(y, count as usize)
-            }),
-    )
-}
-
-pub fn verify_form(
-    transcript: &mut ProofTranscript,
-    layout: &Layout,
-    form: &Form,
-    x_vars: usize,
-) -> Result<EvaluationClaim> {
-    let terminal = sumcheck::verify(transcript, form.value, x_vars + layout.y + layout.z, 2)?;
-    let witness = transcript.next_scalar()?;
-    let (x, yz) = terminal.point.split_at(x_vars);
-    let (y, z) = yz.split_at(layout.y);
-    require(
-        terminal.value == witness * form.evaluate(x, y, z),
-        "linear matrix",
-    )?;
-    Ok(EvaluationClaim {
-        point: terminal.point,
-        value: witness,
-    })
-}
-
-pub fn verify_selection(
-    transcript: &mut ProofTranscript,
-    program: &Program,
-    statement: &crate::Statement,
-    layout: &Layout,
-    claims: &SelectionClaims,
-) -> Result<LinearClaim> {
-    let lambda = transcript.sample();
-    let mut form = selection_form(program, layout, claims, lambda);
-    form.value += selection_constants(program, &statement.counts, layout, claims, lambda);
-    let claim = verify_form(transcript, layout, &form, layout.x - 6)?;
-    Ok(LinearClaim {
-        terms: vec![(ONE, claim.point)],
-        value: claim.value,
-    })
+            }
+        }
+        drop(matrix_span);
+        let factor_span = super::profile::span!("Verify tuple instance factors");
+        let instance = InstanceWeight::equality(y, one);
+        // Constants only occur at live instances, not at identity-padded leaves.
+        let prefix = crate::boolean::active_weight(
+            &std::array::from_fn(|i| instance.head.get(i).copied().unwrap_or_default()),
+            &instance.tail,
+            counts[c] as usize,
+            one,
+        );
+        value += constant * prefix;
+        drop(factor_span);
+        weights.push(row);
+        instances.push(instance);
+    }
+    WitnessClaim {
+        value,
+        weights,
+        instances,
+    }
 }

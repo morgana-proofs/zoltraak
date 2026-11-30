@@ -39,6 +39,32 @@ fn linear_map() -> Vec<AffineBit> {
     rows
 }
 
+/// Recognize the exact 24-round donor prefix. Entry and residual maps may differ.
+pub(crate) fn has_standard_prefix(component: &Component) -> bool {
+    if component.initial.len() != 1600 || component.layers.len() < 24 {
+        return false;
+    }
+    static LINEAR: std::sync::OnceLock<Vec<AffineBit>> = std::sync::OnceLock::new();
+    let linear = LINEAR.get_or_init(linear_map);
+    component.layers[..24]
+        .iter()
+        .enumerate()
+        .all(|(round, layer)| {
+            layer.left.len() == 1600
+                && layer.right.len() == 1600
+                && layer.add.len() == 1600
+                && (0..1600).all(|j| {
+                    layer.left[j].constant
+                        && layer.left[j].terms == linear[leanvm_verifier::keccak::along(j, 1)].terms
+                        && !layer.right[j].constant
+                        && layer.right[j].terms
+                            == linear[leanvm_verifier::keccak::along(j, 2)].terms
+                        && layer.add[j].constant == (j < 64 && keccak256::RC[round] >> j & 1 != 0)
+                        && layer.add[j].terms == linear[j].terms
+                })
+        })
+}
+
 pub(super) fn append_rounds(layers: &mut Vec<Layer>, carry_bits: usize) {
     let linear = linear_map();
     for round in 0..24 {

@@ -9,8 +9,9 @@ description = "Recursive constraint systems over Boolean component circuits"
 [features]
 default = ["prover"]
 prover = ["dep:primitives", "dep:pcs", "dep:parallel", "dep:donor", "dep:tracing", "dep:lean_xmss"]
-validation = ["prover", "dep:allocator", "dep:leanvm_stable_keccak", "dep:leanvm_stable_core", "dep:leanvm_experimental_core", "dep:stable_primitives", "dep:stable_parallel"]
-leanvm-comparison = ["validation", "dep:leanvm_aggregation"]
+bench = ["prover", "dep:allocator"]
+leanvm-comparison = ["bench", "dep:leanvm_aggregation", "dep:leanvm_experimental_core"]
+profile-verifier = ["dep:tracing"]
 
 [dependencies]
 allocator = { git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0", optional = true }
@@ -25,11 +26,7 @@ lean_xmss = { git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6
 leanvm_aggregation = { package = "aggregation", git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-leanvm_stable_keccak = { package = "stable_keccak_gkr", git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0", optional = true }
-leanvm_stable_core = { package = "stable_lean_vm_core", git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0", optional = true }
 leanvm_experimental_core = { package = "experimental_lean_vm_core", git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0", optional = true }
-stable_primitives = { git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0", optional = true }
-stable_parallel = { git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0", optional = true }
 
 [dev-dependencies]
 fiat_shamir = { package = "fiat_shamir_prover", git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0" }
@@ -43,9 +40,8 @@ name = "xmss"
 required-features = ["prover"]
 
 [[example]]
-name = "validate"
-path = "examples/validation/main.rs"
-required-features = ["validation"]
+name = "verify_xmss"
+required-features = ["bench", "profile-verifier"]
 
 [profile.release]
 lto = "thin"

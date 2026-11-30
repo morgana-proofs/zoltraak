@@ -1,5 +1,5 @@
 //! Full RCS XMSS proofs, using upstream known-answer signatures as private fixtures.
-#[cfg(feature = "validation")]
+#[cfg(feature = "bench")]
 #[global_allocator]
 static ALLOCATOR: allocator::Jemalloc = allocator::Jemalloc;
 
@@ -8,7 +8,7 @@ mod fixture;
 #[cfg(feature = "leanvm-comparison")]
 #[path = "support/xmss_leanvm.rs"]
 mod leanvm;
-#[path = "validation/profile.rs"]
+#[path = "support/profile.rs"]
 mod profile;
 
 use rcs::programs::xmss::{COMPONENT_NAMES, KECCAK_COMPONENTS, XmssProgram};
@@ -17,6 +17,7 @@ use std::time::Instant;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (mut count, mut repeats, mut threads) = (1usize, 3usize, 1usize);
+    let mut fixture_offset = 0usize;
     let (mut trace, mut solve_only, mut known_answers) = (false, false, false);
     let mut backend = String::from("rcs");
     let mut args = std::env::args().skip(1);
@@ -25,6 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--count" => count = args.next().ok_or("count")?.parse()?,
             "--repeats" => repeats = args.next().ok_or("repeats")?.parse()?,
             "--threads" => threads = args.next().ok_or("threads")?.parse()?,
+            "--fixture-offset" => fixture_offset = args.next().ok_or("fixture offset")?.parse()?,
             "--profile" => trace = true,
             "--solve-only" => solve_only = true,
             "--known-answers" => known_answers = true,
@@ -35,19 +37,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(repeats > 0 && threads > 0);
     parallel::set_num_threads(threads);
     parallel::init();
+    assert_eq!(parallel::num_threads(), threads);
     if backend == "leanvm" {
         assert!(
             !known_answers,
             "known-answer mode is reserved for RCS proof-regression checks"
         );
         #[cfg(feature = "leanvm-comparison")]
-        return leanvm::run(count, repeats, threads, trace);
+        return leanvm::run(count, repeats, threads, trace, fixture_offset);
         #[cfg(not(feature = "leanvm-comparison"))]
         return Err("build with --features leanvm-comparison".into());
     }
     assert_eq!(backend, "rcs");
     let pairs = if known_answers {
         assert!(count <= 3);
+        assert_eq!(fixture_offset, 0);
         [
             "verify_valid_known_answer",
             "verify_valid_second_tree",
@@ -58,7 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(fixture::fixture)
         .collect()
     } else {
-        fixture::batch(count)
+        fixture::batch_from(fixture_offset, count)
     };
     let (claims, signatures): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
     let mut fixture_bytes = Vec::new();
@@ -70,6 +74,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fixture_hash = keccak256::hash(&fixture_bytes);
     let started = Instant::now();
     let model = XmssProgram::new();
+    let verifier = rcs::Verifier::new(&model.program, model.domain())?;
     let compile_ms = started.elapsed().as_secs_f64() * 1000.;
     let profile = profile::Profile::default();
     let (mut samples, mut metadata, mut expected_bytes) = (Vec::new(), json!(null), None);
@@ -80,10 +85,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let started = Instant::now();
         let (statement, mut execution) = model.solve(&claims, &signatures)?;
         let solve_ms = started.elapsed().as_secs_f64() * 1000.;
-        let layout = model.program.layout(&statement)?;
-        let opening_run = 512u64 << (layout.y.max(9) - 9).min(3);
+        let layout = verifier.layout(&statement)?;
         let components=model.program.components.iter().zip(&statement.counts).enumerate().map(|(c,(component,&n))| {
-            json!({"id":c,"name":COMPONENT_NAMES[c],"instances":n,"witness_words":component.witness_words,"cells":u64::from(n)*u64::from(component.witness_words),"opening_units":u64::from(component.witness_words)*u64::from(n).div_ceil(opening_run).max(1),"keccak":KECCAK_COMPONENTS.contains(&c),"left_ports":component.left.len(),"right_ports":component.right.len()})
+            let plan=execution.compiled().component(c);
+            assert_eq!(plan.instance_pack()==512,KECCAK_COMPONENTS.contains(&c));
+            json!({"id":c,"name":COMPONENT_NAMES[c],"instances":n,"witness_words":component.witness_words,"layer_widths":component.layers.iter().map(|l|l.left.len()).collect::<Vec<_>>(),"nonlinear_positions":component.layers.iter().map(|l|l.left.iter().zip(&l.right).filter(|(a,b)|!a.terms.is_empty()&&!b.terms.is_empty()).count()).sum::<usize>(),"cells":u64::from(n)*u64::from(component.witness_words),"keccak":KECCAK_COMPONENTS.contains(&c),"instance_pack":plan.instance_pack(),"boolean_cache_payload_bytes":plan.cache_payload_bytes(n as usize),"left_ports":component.left.len(),"right_ports":component.right.len()})
         }).collect::<Vec<_>>();
         let keccak_cells = components
             .iter()
@@ -91,17 +97,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|c| c["cells"].as_u64().unwrap())
             .sum::<u64>();
         let keccak_instances = KECCAK_COMPONENTS.map(|c| statement.counts[c]).sum::<u32>();
-        let opening_units = components
-            .iter()
-            .map(|c| c["opening_units"].as_u64().unwrap())
-            .sum::<u64>();
-        let keccak_opening_units = components
-            .iter()
-            .filter(|c| c["keccak"].as_bool().unwrap())
-            .map(|c| c["opening_units"].as_u64().unwrap())
-            .sum::<u64>();
         assert_eq!(keccak_instances as usize, 186 * count);
-        metadata = json!({"components":components,"words":layout.words,"stack_log":layout.stack_log,"x":layout.x,"y":layout.y,"z":layout.z,"product_log":layout.operation_vars(),"keccak_instances":keccak_instances,"keccak_cells":keccak_cells,"opening_units":opening_units,"keccak_opening_units":keccak_opening_units,"no_ram":statement.initial_ram.is_empty() && statement.final_ram.is_empty(),"public_words_per_pair":8,"fingerprint_degree":rcs::verifier::product::fingerprint_degree(&model.program,&statement)});
+        metadata = json!({"components":components,"words":layout.words,"stack_log":layout.stack_log,"x":layout.x,"y":layout.y,"z":layout.z,"product_log":layout.operation_vars(),"keccak_instances":keccak_instances,"keccak_cells":keccak_cells,"no_ram":statement.initial_ram.is_empty() && statement.final_ram.is_empty(),"public_words_per_pair":8,"fingerprint_degree":rcs::verifier::product::fingerprint_degree(&model.program,&statement)});
+        metadata["gkr_schedule"] = json!(if layout.gkr.shared_keccak.is_some() {
+            "shared-keccak-core"
+        } else {
+            "adaptive-native-height"
+        });
+        metadata["gkr_layers"] = json!(
+            layout
+                .gkr
+                .shared_keccak
+                .as_ref()
+                .map_or(layout.gkr.layers.as_slice(), |p| p.layers.as_slice())
+                .iter()
+                .enumerate()
+                .map(|(i, s)| json!({"index":i,"x":s.x,"y":s.y,"z":s.z,"components":s.components}))
+                .collect::<Vec<_>>()
+        );
+        metadata["gkr_sumcheck_rounds"] = json!(
+            layout
+                .gkr
+                .shared_keccak
+                .as_ref()
+                .map_or_else(|| layout.gkr.sumcheck_rounds(), |p| p.sumcheck_rounds())
+        );
         if solve_only {
             metadata["solve_ms"] = json!(solve_ms);
             break;
@@ -109,6 +129,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let started = Instant::now();
         let proof = rcs::prover::prove(&model.program, &statement, &mut execution)?;
         let prove_ms = started.elapsed().as_secs_f64() * 1000.;
+        metadata["shared_keccak"] = json!(execution.shared_keccak_statistics());
         let bytes = proof.to_bytes();
         let verify_ms = if let Some(expected) = &expected_bytes {
             assert_eq!(
@@ -118,7 +139,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None
         } else {
             let started = Instant::now();
-            rcs::verify(&model.program, &statement, &proof)?;
+            verifier.verify(&statement, &proof)?;
             let ms = started.elapsed().as_secs_f64() * 1000.;
             expected_bytes = Some(bytes.clone());
             Some(ms)
@@ -136,43 +157,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let spans = profile.report();
-    let ms = |name: &str| {
-        spans
-            .get(name)
-            .and_then(|v| v.get(1))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.)
-    };
-    let measured = ms("Solve XMSS") + ms("Prove RCS");
-    let direct = ms("Keccak evaluation") + ms("Keccak witness") + ms("Keccak IOP");
-    let shared = [
-        "Flatten witness",
-        "Commitment",
-        "OOD",
-        "Selection",
-        "Ring switch",
-        "Jagged",
-        "PCS opening",
-        "Boolean openings",
-    ]
-    .iter()
-    .map(|s| ms(s))
-    .sum::<f64>();
-    let live_fraction = metadata["keccak_cells"].as_u64().unwrap() as f64
-        / metadata["words"].as_u64().unwrap() as f64;
-    let padded_fraction = metadata["keccak_cells"].as_u64().unwrap() as f64
-        / (1u64 << metadata["stack_log"].as_u64().unwrap()) as f64;
-    let opening_fraction = metadata["keccak_opening_units"].as_u64().unwrap() as f64
-        / metadata["opening_units"].as_u64().unwrap() as f64;
-    let opening_ms = ms("Boolean openings");
-    let attributed = direct + (shared - opening_ms) * live_fraction + opening_ms * opening_fraction;
-    let conservative = direct
-        + (shared - opening_ms) * padded_fraction
-        + opening_ms * opening_fraction.min(padded_fraction);
     println!(
         "{}",
         serde_json::to_string(
-            &json!({"schema":1,"fixture_hash":fixture_hash,"backend":"rcs","protocol_version":rcs::PROTOCOL_VERSION,"count":count,"threads":threads,"repeats":repeats,"compile_once_ms":compile_ms,"allocator":if cfg!(feature="validation") {"LeanVM Jemalloc"} else {"system"},"scope":"Full RCS proof and witness generation; verification separate; compilation and fixture loading excluded", "layout":metadata,"samples":samples,"profile":spans,"attribution":trace.then(||json!({"measured_ms":measured,"keccak_direct_ms":direct,"shared_cell_protocols_ms":shared,"keccak_live_cell_fraction":live_fraction,"keccak_padded_cell_fraction":padded_fraction,"keccak_associated_fraction_live":(direct+shared*live_fraction)/measured,"keccak_associated_fraction_padded":(direct+shared*padded_fraction)/measured,"keccak_opening_work_fraction":opening_fraction,"keccak_associated_fraction_work_units":attributed/measured,"keccak_associated_fraction_padded_work_units":conservative/measured,"grand_product_ms":ms("Grand product"),"grand_product_fully_excluded":true,"note":"Cell-proportional attribution is an estimate; common Boolean setup and unclassified work are conservatively excluded. The padded estimate also excludes all zero commitment padding."}))})
+            &json!({"schema":1,"fixture_hash":fixture_hash,"fixture_offset":fixture_offset,"backend":"rcs","protocol_version":rcs::PROTOCOL_VERSION,"program_domain":model.domain().0,"security_bits":leanvm_verifier::SECURITY_BITS,"log_inv_rate":1,"count":count,"threads":threads,"repeats":repeats,"compile_once_ms":compile_ms,"allocator":if cfg!(feature="bench") {"LeanVM Jemalloc"} else {"system"},"scope":"Full RCS proof and witness generation; verification separate; compilation and fixture loading excluded", "layout":metadata,"samples":samples,"profile":spans})
         )?
     );
     Ok(())

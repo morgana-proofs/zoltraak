@@ -8,8 +8,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|i| std::array::from_fn(|j| (i * 32 + j) as u8))
         .collect::<Vec<[u8; 32]>>();
     let (program, statement, mut execution, root) = rcs::programs::keccak_merkle::solve(&leaves);
+    let verifier = rcs::Verifier::new(&program, execution.compiled().domain())?;
     let proof = rcs::prover::prove(&program, &statement, &mut execution)?;
-    rcs::verify(&program, &statement, &proof)?;
+    verifier.verify(&statement, &proof)?;
     println!(
         "Verified Keccak-256 Merkle tree with {} leaves and {} component instances.",
         leaves.len(),

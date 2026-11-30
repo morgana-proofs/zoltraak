@@ -227,10 +227,6 @@ dependencies = [
  "lean_xmss",
  "serde",
  "serde_json",
- "stable_keccak_gkr",
- "stable_lean_vm_core",
- "stable_parallel",
- "stable_primitives",
  "tracing",
  "verifier",
 ]

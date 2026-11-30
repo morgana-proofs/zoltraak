@@ -220,7 +220,7 @@ impl ComponentBuilder {
         self.left.push(
             [WordSource::Constant(0), target]
                 .into_iter()
-                .chain(arguments.iter().copied())
+                .chain(arguments.iter().cloned())
                 .collect(),
         );
     }

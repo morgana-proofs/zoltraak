@@ -9,17 +9,20 @@ pub mod claims;
 pub mod compiler;
 pub mod description;
 pub mod error;
+pub mod gkr_layout;
 pub mod programs;
+mod shared_keccak;
 pub mod transcript;
 pub mod verifier;
+pub mod witness_claim;
 
 pub use description::{Component, Program, Statement};
 pub use error::{Error, Result};
 pub use leanvm_verifier::{Digest, E, K, Proof};
-pub use verifier::verify;
+pub use verifier::Verifier;
 
 /// Versioned RCS description and Fiat-Shamir domain.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 10;
 
 #[cfg(feature = "prover")]
 mod kernels;

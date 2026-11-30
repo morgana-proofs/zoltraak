@@ -1,5 +1,7 @@
 #![cfg(feature = "prover")]
 
+const DOMAIN: rcs::Digest = rcs::Digest([1; 32]);
+
 use primitives::field::F128;
 use rcs::description::{AffineBit, Layer, WordSource};
 use rcs::prover::gkr::witness::PackedInputs;
@@ -72,19 +74,23 @@ impl QuadraticLayerProver for OverrideLayer {
 
 fn fixture() -> (Program, Statement, Execution) {
     let p = Program {
-        version: 4,
+        version: rcs::PROTOCOL_VERSION,
         entry: 0,
         components: vec![Component {
             witness_words: 1,
             initial: (0..64).map(AffineBit::wire).collect(),
             residual: vec![AffineBit::wire(0)],
             layers: vec![Layer {
-                left: vec![AffineBit::default()],
-                add: vec![AffineBit::default()],
-                right: vec![AffineBit {
-                    constant: true,
-                    terms: vec![],
-                }],
+                // Two wires guarantee an actual local round after adaptive padding.
+                left: vec![AffineBit::default(); 2],
+                add: vec![AffineBit::default(); 2],
+                right: vec![
+                    AffineBit {
+                        constant: true,
+                        terms: vec![],
+                    };
+                    2
+                ],
             }],
             left: vec![],
             right: vec![vec![
@@ -102,7 +108,7 @@ fn fixture() -> (Program, Statement, Execution) {
         read_once: vec![],
         log_inv_rate: 1,
     };
-    let mut execution = Execution::new(&rcs::prover::CompiledProgram::new(&p));
+    let mut execution = Execution::new(&rcs::prover::CompiledProgram::new(&p, DOMAIN));
     execution.spawn(0, DenseWitness::new(vec![42]));
     (p, s, execution)
 }
@@ -110,49 +116,63 @@ fn fixture() -> (Program, Statement, Execution) {
 #[test]
 fn single_commitment_end_to_end_and_adversarial_changes() {
     let (p, s, mut execution) = fixture();
+    let verifier = rcs::Verifier::new(&p, DOMAIN).unwrap();
     let responses = Rc::new(Cell::new(0));
     execution.set_prover(
         0,
         OverrideProver {
-            inner: GenericComponentProver::new(rcs::prover::CompiledProgram::new(&p).component(0)),
+            inner: GenericComponentProver::new(
+                rcs::prover::CompiledProgram::new(&p, DOMAIN).component(0),
+            ),
             responses: responses.clone(),
             corrupt: false,
         },
     );
     let proof = rcs::prover::prove(&p, &s, &mut execution).unwrap();
     assert!(responses.get() > 0);
-    rcs::verify(&p, &s, &proof).unwrap();
+    verifier.verify(&s, &proof).unwrap();
+    let mut wrong_domain = DOMAIN;
+    wrong_domain.0[0] ^= 1;
+    assert!(
+        rcs::Verifier::new(&p, wrong_domain)
+            .unwrap()
+            .verify(&s, &proof)
+            .is_err()
+    );
     let encoded = proof.to_bytes();
     let decoded = rcs::Proof::from_bytes(&encoded).unwrap();
-    rcs::verify(&p, &s, &decoded).unwrap();
+    verifier.verify(&s, &decoded).unwrap();
     let mut wrong = s.clone();
     wrong.public_input[0] ^= 1;
-    assert!(rcs::verify(&p, &wrong, &proof).is_err());
+    assert!(verifier.verify(&wrong, &proof).is_err());
     let mut corrupt = proof.clone();
     corrupt.stream[4] += rcs::transcript::ONE;
-    assert!(rcs::verify(&p, &s, &corrupt).is_err());
+    assert!(verifier.verify(&s, &corrupt).is_err());
     let mut trailing = proof.clone();
     trailing.stream.push(rcs::transcript::ZERO);
-    assert!(rcs::verify(&p, &s, &trailing).is_err());
+    assert!(verifier.verify(&s, &trailing).is_err());
     let mut merkle = proof;
     merkle.merkle_openings[0][0].leaf[0].0 ^= 1;
-    assert!(rcs::verify(&p, &s, &merkle).is_err());
+    assert!(verifier.verify(&s, &merkle).is_err());
 }
 
 #[test]
 fn a_custom_sumcheck_response_cannot_bypass_the_shared_verifier() {
     let (p, s, mut execution) = fixture();
+    let verifier = rcs::Verifier::new(&p, DOMAIN).unwrap();
     execution.set_prover(
         0,
         OverrideProver {
-            inner: GenericComponentProver::new(rcs::prover::CompiledProgram::new(&p).component(0)),
+            inner: GenericComponentProver::new(
+                rcs::prover::CompiledProgram::new(&p, DOMAIN).component(0),
+            ),
             responses: Rc::new(Cell::new(0)),
             corrupt: true,
         },
     );
     let proof = rcs::prover::prove(&p, &s, &mut execution).unwrap();
     assert!(matches!(
-        rcs::verify(&p, &s, &proof),
+        verifier.verify(&s, &proof),
         Err(rcs::Error::Reduction("Boolean quadratic"))
     ));
 }
@@ -160,8 +180,9 @@ fn a_custom_sumcheck_response_cannot_bypass_the_shared_verifier() {
 #[test]
 fn mutating_a_prepared_witness_rebuilds_the_packed_inputs() {
     let (p, mut s, mut execution) = fixture();
+    let verifier = rcs::Verifier::new(&p, DOMAIN).unwrap();
     let proof = rcs::prover::prove(&p, &s, &mut execution).unwrap();
-    rcs::verify(&p, &s, &proof).unwrap();
+    verifier.verify(&s, &proof).unwrap();
     execution
         .witness_mut::<DenseWitness>(rcs::prover::witness::Instance {
             component: 0,
@@ -171,8 +192,8 @@ fn mutating_a_prepared_witness_rebuilds_the_packed_inputs() {
         .0 = 99;
     s.public_input[0] = 99;
     let changed = rcs::prover::prove(&p, &s, &mut execution).unwrap();
-    rcs::verify(&p, &s, &changed).unwrap();
-    assert!(rcs::verify(&p, &s, &proof).is_err());
+    verifier.verify(&s, &changed).unwrap();
+    assert!(verifier.verify(&s, &proof).is_err());
 }
 
 #[test]
@@ -184,7 +205,7 @@ fn multiple_instance_blocks_bind_the_last_active_instance_through_the_pcs() {
     cycle.assert_zero(Word(0).bits().bit(0));
     let cycle = cycle.finish();
     let p = Program {
-        version: 4,
+        version: rcs::PROTOCOL_VERSION,
         entry: 0,
         components: vec![entry.component, cycle.component],
     };
@@ -196,8 +217,9 @@ fn multiple_instance_blocks_bind_the_last_active_instance_through_the_pcs() {
         read_once: vec![],
         log_inv_rate: 1,
     };
-    let mut execution = Execution::new(&rcs::prover::CompiledProgram::new(&p));
+    let mut execution = Execution::new(&rcs::prover::CompiledProgram::new(&p, DOMAIN));
     let mut root = entry.witness.allocate(&[]);
+    let verifier = rcs::Verifier::new(&p, DOMAIN).unwrap();
     entry.witness.complete(&mut root);
     execution.spawn(0, DenseWitness::new(root));
     for _ in 0..513 {
@@ -206,7 +228,7 @@ fn multiple_instance_blocks_bind_the_last_active_instance_through_the_pcs() {
         execution.spawn(1, DenseWitness::new(words));
     }
     let proof = rcs::prover::prove(&p, &s, &mut execution).unwrap();
-    rcs::verify(&p, &s, &proof).unwrap();
+    verifier.verify(&s, &proof).unwrap();
     // The self-call tuples still balance. Only the last instance's Boolean constraint fails.
     execution
         .witness_mut::<DenseWitness>(rcs::prover::witness::Instance {
@@ -216,7 +238,7 @@ fn multiple_instance_blocks_bind_the_last_active_instance_through_the_pcs() {
         .words_mut()[0]
         .0 = 1;
     let invalid = rcs::prover::prove(&p, &s, &mut execution).unwrap();
-    assert!(rcs::verify(&p, &s, &invalid).is_err());
+    assert!(verifier.verify(&s, &invalid).is_err());
 }
 
 #[test]

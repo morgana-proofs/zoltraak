@@ -1,31 +1,83 @@
 //! Oracle reductions in verification order. No witness data is read here.
 
+pub mod coefficients;
 pub mod gkr;
 pub mod jagged;
 pub mod linear;
+mod matrices;
+pub mod multiclaim;
 pub mod pcs;
 pub mod product;
+pub(crate) mod profile;
 pub mod ring_switch;
 pub mod sumcheck;
 
+use crate::description::{Layout, ProgramLayout};
 use crate::transcript::ProofTranscript;
-use crate::{Program, Proof, Result, Statement};
+use crate::{Digest, Program, Proof, Result, Statement};
 
-pub fn verify(program: &Program, statement: &Statement, proof: &Proof) -> Result<()> {
-    let layout = program.layout(statement)?;
-    let mut transcript = ProofTranscript::new(proof, program.digest()?, statement.digest()?, true);
-    let commitment = pcs::read_commitment(&mut transcript, layout.stack_log)?;
-    let boundary = product::read_boundary(&mut transcript, statement)?;
-    let permutation = product::verify(&mut transcript, program, statement, &layout, &boundary)?;
-    let selection =
-        linear::verify_selection(&mut transcript, program, statement, &layout, &permutation)?;
-    let bits = gkr::verify(&mut transcript, program, statement, &layout)?;
-    let mut claims = vec![selection];
-    for bits in &bits {
-        claims.push(ring_switch::verify(&mut transcript, &layout, bits)?);
+/// A fixed verifier, constructed once and reused across statements and proofs.
+///
+/// The immutable borrow keeps validated matrices and cached dimensions together.
+/// `program_domain` is trusted, precomputed configuration, never proof data.
+pub struct Verifier<'a> {
+    program: &'a Program,
+    program_domain: Digest,
+    layout: ProgramLayout,
+    boundary_maps: coefficients::PreparedBoundaryMaps,
+}
+
+impl<'a> Verifier<'a> {
+    pub fn new(program: &'a Program, program_domain: Digest) -> Result<Self> {
+        Ok(Self {
+            program,
+            program_domain,
+            layout: ProgramLayout::new(program)?,
+            boundary_maps: coefficients::PreparedBoundaryMaps::new(program),
+        })
     }
-    let dense = jagged::verify(&mut transcript, program, statement, &layout, &claims)?;
-    pcs::verify(&mut transcript, statement, &layout, commitment, dense)?;
-    transcript.finish()?;
-    Ok(())
+
+    /// Validate statement metadata and derive its count-dependent layout.
+    pub fn layout(&self, statement: &Statement) -> Result<Layout> {
+        self.layout.layout(statement)
+    }
+
+    pub fn verify(&self, statement: &Statement, proof: &Proof) -> Result<()> {
+        let _span = profile::span!("Verify RCS");
+        let program = self.program;
+        let layout = {
+            let _span = profile::span!("Verify layout");
+            self.layout(statement)?
+        };
+        let statement_digest = {
+            let _span = profile::span!("Verify statement digest");
+            statement.digest()?
+        };
+        let mut transcript =
+            ProofTranscript::new(proof, self.program_domain, statement_digest, true);
+        let commitment = pcs::read_commitment(&mut transcript, layout.stack_log)?;
+        let boundary = {
+            let _span = profile::span!("Verify RAM boundary");
+            product::read_boundary(&mut transcript, statement)?
+        };
+        let permutation = product::verify(&mut transcript, program, statement, &layout, &boundary)?;
+        let lambda = transcript.sample();
+        let selection =
+            self.boundary_maps
+                .selection(&statement.counts, &layout, &permutation, lambda);
+        let mut claims = vec![selection];
+        claims.extend(gkr::reduce(
+            &mut transcript,
+            program,
+            statement,
+            &layout,
+            &self.boundary_maps,
+        )?);
+        let bits = multiclaim::reduce(&mut transcript, &claims, &layout)?;
+        let packed = ring_switch::verify(&mut transcript, &layout, &bits)?;
+        let dense = jagged::verify(&mut transcript, program, statement, &layout, &packed)?;
+        pcs::verify(&mut transcript, statement, &layout, commitment, dense)?;
+        transcript.finish()?;
+        Ok(())
+    }
 }

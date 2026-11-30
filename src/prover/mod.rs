@@ -1,16 +1,15 @@
 //! Generic provers over the imported field, transcript and reduction kernels.
 
+mod binding;
+mod bit_linear;
 pub mod gkr;
 mod jagged;
-mod linear;
 pub mod padded;
 mod product;
+mod ring_switch;
 pub mod sumcheck;
-#[cfg(feature = "validation")]
-pub mod validation;
 pub mod witness;
 
-use crate::claims::LinearClaim;
 use crate::{Program, Proof, Result, Statement};
 use primitives::field::{F64, F128};
 pub use primitives::transcript::ProverState;
@@ -33,17 +32,17 @@ pub(crate) fn eq_index(p: &[F128], i: usize) -> F128 {
 
 pub fn prove(program: &Program, statement: &Statement, execution: &mut Execution) -> Result<Proof> {
     let _span = tracing::info_span!("Prove RCS").entered();
-    let layout = program.layout(statement)?;
+    let layout = execution.compiled().layout(statement)?;
     execution.check_shape(program, statement)?;
     execution.prepare(program, &layout);
     let mut ps = tracing::info_span!("Bind statement").in_scope(|| {
         Ok::<_, crate::Error>(ProverState::new(
-            execution.compiled.digest().words(),
+            execution.compiled.domain().words(),
             statement.digest()?.words(),
         ))
     })?;
     let mut stack: Vec<F64> =
-        tracing::info_span!("Flatten witness").in_scope(|| execution.flatten());
+        tracing::info_span!("Flatten witness").in_scope(|| execution.flatten(&layout));
     let lane = 1usize << (layout.stack_log - leanvm_verifier::INITIAL_FOLDING_FACTOR);
     stack.resize(stack.len().next_multiple_of(lane), F64::ZERO);
     let (commitment, committed) = tracing::info_span!("Commitment").in_scope(|| {
@@ -60,26 +59,34 @@ pub fn prove(program: &Program, statement: &Statement, execution: &mut Execution
     let boundary = product::write_boundary(&mut ps, statement, execution)?;
     let permutation = tracing::info_span!("Grand product")
         .in_scope(|| product::prove(&mut ps, program, statement, &layout, execution, &boundary));
-    let selection = tracing::info_span!("Selection").in_scope(|| {
-        linear::prove_selection(
-            &mut ps,
+    let selection = tracing::info_span!("Tuple transpose").in_scope(|| {
+        let lambda = ps.sample();
+        let native = crate::verifier::product::SelectionClaims {
+            point: native_point(&permutation.point),
+            values: permutation.values.map(native),
+            gamma: native_point(&permutation.gamma),
+        };
+        crate::verifier::linear::selection_form(
             program,
-            statement,
+            &statement.counts,
             &layout,
-            execution,
-            &permutation,
+            &native,
+            lambda,
+            F128::ONE,
+            |v| F128::from(F64(v)),
         )
     });
-    let bits = tracing::info_span!("Boolean GKR")
-        .in_scope(|| gkr::prove(&mut ps, program, statement, &layout, execution));
-    let mut claims: Vec<LinearClaim> = vec![selection];
-    let ring_switch_span = tracing::info_span!("Ring switch").entered();
-    for bits in &bits {
-        claims.push(jagged::ring_switch(&mut ps, &layout, bits));
-    }
-    drop(ring_switch_span);
+    let mut claims = vec![binding::Pending::new(selection)];
+    claims.extend(
+        tracing::info_span!("Boolean GKR")
+            .in_scope(|| gkr::reduce(&mut ps, program, statement, &layout, execution)),
+    );
+    let bits = tracing::info_span!("Witness binding")
+        .in_scope(|| binding::prove(&mut ps, execution, claims, &layout));
+    let packed = tracing::info_span!("Witness ring switch")
+        .in_scope(|| ring_switch::prove(&mut ps, &layout, execution, &bits));
     let dense = tracing::info_span!("Jagged")
-        .in_scope(|| jagged::prove(&mut ps, program, statement, &layout, &stack, &claims));
+        .in_scope(|| jagged::prove(&mut ps, program, statement, &layout, &stack, &packed));
     let config =
         pcs::whir::config_for_rate(layout.stack_log, statement.log_inv_rate as usize).unwrap();
     tracing::info_span!("PCS opening").in_scope(|| {

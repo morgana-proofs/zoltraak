@@ -319,7 +319,7 @@ fn add_mapped(acc: &mut [V; RESIDUES], bytes: u64, maps: &Maps) {
 /// `output(i, values)` takes output `i` of every group. The nine vectors of four are made one at a
 /// time and passed straight to `output`, so nothing is stored.
 #[inline(always)]
-fn extend8<const F: usize>(v: &[[V; GROUP]; F], mut output: impl FnMut(usize, [V; F])) {
+fn extend_full<const F: usize>(v: &[[V; GROUP]; F], mut output: impl FnMut(usize, [V; F])) {
     for k in 0..9 {
         // Vector `k` of each group: one of its four, or a sum of them.
         let w: [[V; 4]; F] = std::array::from_fn(|f| {
@@ -355,14 +355,78 @@ fn extend8<const F: usize>(v: &[[V; GROUP]; F], mut output: impl FnMut(usize, [V
     }
 }
 
+// The same XOR extension on a short live prefix. The full16-pack case keeps
+// the donor's unrolled butterfly; shorter cases omit virtual-zero coordinates.
+#[inline(always)]
+fn extend8<const F: usize, const G: usize>(v: &[[V; G]; F], mut output: impl FnMut(usize, [V; F])) {
+    if G == GROUP {
+        let full = v.as_flattened().as_chunks::<GROUP>().0.try_into().unwrap();
+        extend_full(full, output);
+        return;
+    }
+    // The donor's two-variable XOR butterfly, restricted to the live arity.
+    let two = |w: [V; 4]| {
+        let low = [
+            xor(w[0], w[1]),
+            xor(w[2], w[3]),
+            xor(w[0], w[2]),
+            xor(w[1], w[3]),
+        ];
+        [low[0], low[1], low[2], low[3], xor(low[0], low[1])]
+    };
+    match G {
+        2 => output(0, std::array::from_fn(|f| xor(v[f][0], v[f][1]))),
+        4 => {
+            let mixed: [[V; 5]; F] = std::array::from_fn(|f| two(std::array::from_fn(|q| v[f][q])));
+            for i in 0..5 {
+                output(i, std::array::from_fn(|f| mixed[f][i]));
+            }
+        }
+        8 => {
+            for half in 0..2 {
+                let mixed: [[V; 5]; F] =
+                    std::array::from_fn(|f| two(std::array::from_fn(|q| v[f][4 * half + q])));
+                for i in 0..5 {
+                    output(5 * half + i, std::array::from_fn(|f| mixed[f][i]));
+                }
+            }
+            let w: [[V; 4]; F] =
+                std::array::from_fn(|f| std::array::from_fn(|q| xor(v[f][q], v[f][4 + q])));
+            let mixed = w.map(two);
+            for i in 0..9 {
+                output(
+                    10 + i,
+                    std::array::from_fn(|f| match i {
+                        0 => w[f][0],
+                        1 => w[f][1],
+                        2 => mixed[f][0],
+                        3 => w[f][2],
+                        4 => w[f][3],
+                        5 => mixed[f][1],
+                        6 => mixed[f][2],
+                        7 => mixed[f][3],
+                        _ => mixed[f][4],
+                    }),
+                );
+            }
+        }
+        _ => unreachable!("short skip arity"),
+    }
+}
+
+#[inline(always)]
+fn output_slot<const S: usize>(half: usize, i: usize) -> usize {
+    if S == SLOTS { slot(half, i) } else { i }
+}
+
 /// The donor's two-factor extension and residue kernels, applied to a generic factor graph.
 /// Each pivot multiplies the sum of its incident weighted neighbors. Affine masks are another
 /// shared factor, and need no mixed contribution on an entirely active or inactive half-block.
-pub struct SkipBlock<'a> {
+pub struct SkipBlock<'a, const G: usize = GROUP, const S: usize = SLOTS> {
     kernel: &'a SkipKernel,
-    acc: [[V; SLOTS]; RESIDUES],
-    sums: [[u64; WORDS]; SLOTS],
-    values: [[V; GROUP]; 8],
+    acc: [[V; S]; RESIDUES],
+    sums: [[u64; WORDS]; S],
+    values: [[V; G]; 8],
     cache: Vec<[u64; 32]>,
     operands: Vec<V>,
     cycle_bytes: [[u64; 32]; 8],
@@ -393,6 +457,12 @@ struct Cofactor {
     terms: Vec<Source>,
 }
 
+fn selected<'a, T>(values: &'a [T], offset: usize, work: &std::ops::Range<usize>) -> &'a [T] {
+    let start = work.start.saturating_sub(offset).min(values.len());
+    let end = work.end.saturating_sub(offset).min(values.len());
+    &values[start..end]
+}
+
 fn weight_residues(weights: [[u64; 2]; 8]) -> [V; RESIDUES] {
     let mut residues = [splat(0); RESIDUES];
     let bytes = transpose_bytes(weights.map(|w| [w[0], w[1], 0, 0]));
@@ -419,7 +489,7 @@ impl Source {
 }
 
 #[inline(always)]
-fn evaluate_bytes(bytes: &[u64; 32], m: usize) -> [V; GROUP] {
+fn evaluate_bytes<const G: usize>(bytes: &[u64; 32], m: usize) -> [V; G] {
     let maps = [0, 1].map(|h| load(&EVAL[h][m]));
     std::array::from_fn(|q| {
         let [low, high] = [0, 1].map(|h| map(splat(bytes[2 * q + h]), maps[h]));
@@ -428,9 +498,9 @@ fn evaluate_bytes(bytes: &[u64; 32], m: usize) -> [V; GROUP] {
 }
 
 #[inline(always)]
-fn run_cofactors<const F: usize>(
-    acc: &mut [[V; SLOTS]; RESIDUES],
-    values: &mut [[V; GROUP]; F],
+fn run_cofactors<const F: usize, const G: usize, const S: usize>(
+    acc: &mut [[V; S]; RESIDUES],
+    values: &mut [[V; G]; F],
     cache: &[[u64; 32]],
     operands: &mut [V],
     groups: &[Cofactor],
@@ -438,7 +508,7 @@ fn run_cofactors<const F: usize>(
 ) {
     for m in 0..RESIDUES {
         let maps = [0, 1].map(|h| load(&EVAL[h][m]));
-        for q in 0..GROUP {
+        for q in 0..G {
             for (out, bytes) in operands.iter_mut().zip(cache) {
                 let [lo, hi] = [0, 1].map(|h| map(splat(bytes[2 * q + h]), maps[h]));
                 *out = xor(lo, hi);
@@ -459,12 +529,13 @@ fn run_cofactors<const F: usize>(
                 for pair in factors.as_chunks::<2>().0 {
                     sum = xor(sum, mul(pair[0], pair[1]));
                 }
-                acc[m][slot(half, i)] = xor(acc[m][slot(half, i)], sum);
+                acc[m][output_slot::<S>(half, i)] = xor(acc[m][output_slot::<S>(half, i)], sum);
             });
         } else {
             for pair in values.as_chunks::<2>().0 {
                 extend8(pair, |i, [a, b]| {
-                    acc[m][slot(half, i)] = xor(acc[m][slot(half, i)], mul(a, b));
+                    acc[m][output_slot::<S>(half, i)] =
+                        xor(acc[m][output_slot::<S>(half, i)], mul(a, b));
                 });
             }
         }
@@ -474,9 +545,9 @@ fn run_cofactors<const F: usize>(
 // The donor's unrolled cofactor kernel on an arbitrary short path/cycle. Public IDs and
 // edge order have already been normalized; only the local arity is a specialization.
 #[inline(always)]
-fn run_cycle<const N: usize, const F: usize>(
-    acc: &mut [[V; SLOTS]; RESIDUES],
-    values: &mut [[V; GROUP]; F],
+fn run_cycle<const N: usize, const F: usize, const G: usize, const S: usize>(
+    acc: &mut [[V; S]; RESIDUES],
+    values: &mut [[V; G]; F],
     bytes: &[[u64; 32]; N],
     weights: &[[V; RESIDUES]; N],
     half: usize,
@@ -484,7 +555,7 @@ fn run_cycle<const N: usize, const F: usize>(
     for m in 0..RESIDUES {
         let maps = [0, 1].map(|h| load(&EVAL[h][m]));
         let w: [V; N] = std::array::from_fn(|j| weights[j][m]);
-        for q in 0..GROUP {
+        for q in 0..G {
             let e: [V; N] = std::array::from_fn(|j| {
                 let [lo, hi] = [0, 1].map(|h| map(splat(bytes[j][2 * q + h]), maps[h]));
                 xor(lo, hi)
@@ -507,12 +578,13 @@ fn run_cycle<const N: usize, const F: usize>(
                 for pair in factors.as_chunks::<2>().0 {
                     sum = xor(sum, mul(pair[0], pair[1]));
                 }
-                acc[m][slot(half, i)] = xor(acc[m][slot(half, i)], sum);
+                acc[m][output_slot::<S>(half, i)] = xor(acc[m][output_slot::<S>(half, i)], sum);
             });
         } else {
             for pair in values.as_chunks::<2>().0 {
                 extend8(pair, |i, [a, b]| {
-                    acc[m][slot(half, i)] = xor(acc[m][slot(half, i)], mul(a, b));
+                    acc[m][output_slot::<S>(half, i)] =
+                        xor(acc[m][output_slot::<S>(half, i)], mul(a, b));
                 });
             }
         }
@@ -520,15 +592,71 @@ fn run_cycle<const N: usize, const F: usize>(
 }
 
 impl SkipKernel {
+    /// Independent linear contributions to the residue accumulator.
+    pub fn work_items(&self) -> usize {
+        self.cycles.len() + self.batches.len() + self.masks.len()
+    }
+
+    /// Bound scratch by the small-batch worker fan-out. Merge residues first,
+    /// then use the unchanged CRT kernel once per original block.
+    pub fn partitioned_blocks(&self, pools: &[&[u64]], parts: usize) -> Vec<Box<SkipBlock<'_>>> {
+        let mut blocks = parallel::map_collect(pools.len() * parts, |task| {
+            let mut block = self.scratch();
+            block.accumulate_partition(pools[task / parts], task % parts, parts);
+            block
+        });
+        parallel::chunks_mut(&mut blocks, parts, |_, blocks| {
+            let (first, rest) = blocks.split_first_mut().unwrap();
+            for other in rest {
+                for (row, other) in first.acc.iter_mut().zip(&other.acc) {
+                    for (out, &value) in row.iter_mut().zip(other) {
+                        *out = xor(*out, value);
+                    }
+                }
+            }
+        });
+        let mut jobs = blocks
+            .chunks_mut(parts)
+            .flat_map(|block| {
+                let first = &mut block[0];
+                let acc = &first.acc;
+                first
+                    .sums
+                    .chunks_mut(8)
+                    .enumerate()
+                    .map(move |(group, out)| (acc, group, out))
+            })
+            .collect::<Vec<_>>();
+        parallel::chunks_mut(&mut jobs, 1, |_, job| {
+            let (acc, group, out) = &mut job[0];
+            reconstruct_group(acc, *group, out);
+        });
+        drop(jobs);
+        blocks
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, block)| (i % parts == 0).then_some(block))
+            .collect()
+    }
+
     pub fn new(
         weights: &[[u64; 2]],
         layout: &super::operands::OperandLayout,
         needs_mask: bool,
     ) -> Self {
-        let cycles = layout
-            .cycles
-            .iter()
-            .map(|cycle| Cycle {
+        Self::new_with(weights, layout, needs_mask, super::dispatch::Dispatch::Pool)
+    }
+
+    pub(super) fn new_with(
+        weights: &[[u64; 2]],
+        layout: &super::operands::OperandLayout,
+        needs_mask: bool,
+        dispatch: super::dispatch::Dispatch,
+    ) -> Self {
+        let _span = tracing::info_span!("Skip maps").entered();
+        let cycles = dispatch.map(layout.cycles.len(), |i| {
+            let cycle = &layout.cycles[i];
+            Cycle {
                 sources: cycle.sources.clone(),
                 weights: cycle
                     .weights
@@ -537,12 +665,11 @@ impl SkipKernel {
                         weight_residues(ws.map(|i| weights.get(i).copied().unwrap_or([0; 2])))
                     })
                     .collect(),
-            })
-            .collect();
-        let mut groups = layout
-            .cofactors
-            .iter()
-            .map(|tile| Cofactor {
+            }
+        });
+        let mut groups = dispatch.map(layout.cofactors.len(), |i| {
+            let tile = &layout.cofactors[i];
+            Some(Cofactor {
                 pivot: tile.pivot,
                 terms: tile
                     .terms
@@ -555,8 +682,7 @@ impl SkipKernel {
                     })
                     .collect(),
             })
-            .map(Some)
-            .collect::<Vec<_>>();
+        });
         let batches = layout
             .cofactor_batches
             .iter()
@@ -598,14 +724,17 @@ impl SkipKernel {
         } else {
             Vec::new()
         };
-        let masks = mask_weights
+        let mask_groups = mask_weights
             .as_chunks::<8>()
             .0
             .iter()
             .enumerate()
             .filter(|(_, w)| w.iter().any(|&w| w != [0; 2]))
-            .map(|(g, &weights)| Source::new(std::array::from_fn(|k| 8 * g + k), weights))
-            .collect();
+            .collect::<Vec<_>>();
+        let masks = dispatch.map(mask_groups.len(), |i| {
+            let (g, &weights) = mask_groups[i];
+            Source::new(std::array::from_fn(|k| 8 * g + k), weights)
+        });
         Self {
             cache_groups,
             cycles,
@@ -613,6 +742,19 @@ impl SkipKernel {
             masks,
         }
     }
+    pub fn compact_scratch<const G: usize, const S: usize>(&self) -> Box<SkipBlock<'_, G, S>> {
+        assert!(G.is_power_of_two() && G <= GROUP && S.is_multiple_of(8));
+        Box::new(SkipBlock {
+            kernel: self,
+            acc: [[splat(0); S]; RESIDUES],
+            sums: [[0; WORDS]; S],
+            values: [[splat(0); G]; 8],
+            cache: vec![[0; 32]; self.cache_groups],
+            operands: vec![splat(0); self.cache_groups],
+            cycle_bytes: [[0; 32]; 8],
+        })
+    }
+
     pub fn scratch(&self) -> Box<SkipBlock<'_>> {
         Box::new(SkipBlock {
             kernel: self,
@@ -625,149 +767,209 @@ impl SkipKernel {
         })
     }
 }
-impl SkipBlock<'_> {
+impl<const G: usize, const S: usize> SkipBlock<'_, G, S> {
     pub fn run(&mut self, pool: &[u64], _layout: &super::operands::OperandLayout) {
-        self.acc = [[splat(0); SLOTS]; RESIDUES];
-        for half in 0..2 {
-            for cycle in &self.kernel.cycles {
-                for (bytes, indices) in self.cycle_bytes.iter_mut().zip(&cycle.sources) {
-                    *bytes = transpose_bytes(std::array::from_fn(|k| {
-                        super::words(pool, indices[k])[4 * half..][..4]
-                            .try_into()
-                            .unwrap()
-                    }));
-                }
-                macro_rules! run {
-                    ($n:literal, $f:literal) => {
-                        run_cycle::<$n, $f>(
-                            &mut self.acc,
-                            (&mut self.values[..$f]).try_into().unwrap(),
-                            self.cycle_bytes[..$n].try_into().unwrap(),
-                            cycle.weights[..$n].try_into().unwrap(),
-                            half,
-                        )
-                    };
-                }
-                match cycle.sources.len() {
-                    1 => run!(1, 2),
-                    2 => run!(2, 2),
-                    3 => run!(3, 4),
-                    4 => run!(4, 4),
-                    5 => run!(5, 6),
-                    6 => run!(6, 6),
-                    7 => run!(7, 8),
-                    8 => run!(8, 8),
-                    _ => unreachable!("compiled short cycle"),
-                }
-            }
-            for batch in &self.kernel.batches {
-                for (local, indices) in batch.sources.iter().enumerate() {
-                    self.cache[local] = transpose_bytes(std::array::from_fn(|k| {
-                        super::words(pool, indices[k])[4 * half..][..4]
-                            .try_into()
-                            .unwrap()
-                    }));
-                }
-                let (groups, last) = batch.groups.as_chunks::<3>();
-                for groups in groups {
-                    run_cofactors::<6>(
-                        &mut self.acc,
-                        (&mut self.values[..6]).try_into().unwrap(),
-                        &self.cache[..batch.sources.len()],
-                        &mut self.operands[..batch.sources.len()],
-                        groups,
-                        half,
-                    );
-                }
-                match last.len() {
-                    1 => run_cofactors::<2>(
-                        &mut self.acc,
-                        (&mut self.values[..2]).try_into().unwrap(),
-                        &self.cache[..batch.sources.len()],
-                        &mut self.operands[..batch.sources.len()],
-                        last,
-                        half,
-                    ),
-                    2 => run_cofactors::<4>(
-                        &mut self.acc,
-                        (&mut self.values[..4]).try_into().unwrap(),
-                        &self.cache[..batch.sources.len()],
-                        &mut self.operands[..batch.sources.len()],
-                        last,
-                        half,
-                    ),
-                    _ => (),
-                }
-            }
+        self.run_partition(pool, 0, 1);
+    }
 
-            let mask: &[u64; 4] = pool[4 * half..][..4].try_into().unwrap();
-            if !mask.iter().all(|&w| w == u64::MAX) && !mask.iter().all(|&w| w == 0) {
-                for m in 0..RESIDUES {
-                    let maps = [0, 1].map(|h| load(&EVAL[h][m]));
-                    self.values[0] = std::array::from_fn(|q| {
-                        let pack = mask[q / 4] >> (16 * (q % 4));
-                        let [lo, hi] = [0, 1].map(|h| {
-                            map(
-                                splat(((pack >> (8 * h)) & 255) * 0x0101010101010101),
-                                maps[h],
-                            )
-                        });
-                        xor(lo, hi)
+    /// Partition the existing cycle, cofactor-batch and affine-mask lists.
+    /// Residue accumulation and CRT reconstruction are linear, so the caller
+    /// XORs these outputs with the same block weight as the unpartitioned path.
+    pub fn run_partition(&mut self, pool: &[u64], part: usize, parts: usize) {
+        self.accumulate_partition(pool, part, parts);
+        self.reconstruct();
+    }
+
+    fn accumulate_partition(&mut self, pool: &[u64], part: usize, parts: usize) {
+        let n = self.kernel.work_items();
+        let work = n * part / parts..n * (part + 1) / parts;
+        self.acc = [[splat(0); S]; RESIDUES];
+        for half in 0..2 {
+            self.accumulate(
+                half,
+                &|j| super::words(pool, j)[4 * half..][..4].try_into().unwrap(),
+                &work,
+            );
+        }
+    }
+
+    /// Read one group of G sixteen-instance packs, without materializing a512-instance pool.
+    pub fn run_compact(&mut self, read: impl Fn(usize) -> [u64; 4]) {
+        self.accumulate_compact(read, 0, 1);
+        self.reconstruct();
+    }
+
+    pub(super) fn accumulate_compact(
+        &mut self,
+        read: impl Fn(usize) -> [u64; 4],
+        part: usize,
+        parts: usize,
+    ) {
+        let n = self.kernel.work_items();
+        let work = n * part / parts..n * (part + 1) / parts;
+        self.acc = [[splat(0); S]; RESIDUES];
+        self.accumulate(0, &read, &work);
+    }
+
+    pub(super) fn merge(&mut self, other: &Self) {
+        for (row, other) in self.acc.iter_mut().zip(&other.acc) {
+            for (out, &v) in row.iter_mut().zip(other) {
+                *out = xor(*out, v);
+            }
+        }
+    }
+
+    fn accumulate(
+        &mut self,
+        half: usize,
+        read: &impl Fn(usize) -> [u64; 4],
+        work: &std::ops::Range<usize>,
+    ) {
+        let cycles = selected(&self.kernel.cycles, 0, work);
+        let batches = selected(&self.kernel.batches, self.kernel.cycles.len(), work);
+        let masks = selected(
+            &self.kernel.masks,
+            self.kernel.cycles.len() + self.kernel.batches.len(),
+            work,
+        );
+        for cycle in cycles {
+            for (bytes, indices) in self.cycle_bytes.iter_mut().zip(&cycle.sources) {
+                *bytes = transpose_bytes(std::array::from_fn(|k| read(indices[k])));
+            }
+            macro_rules! run {
+                ($n:literal, $f:literal) => {
+                    run_cycle::<$n, $f, G, S>(
+                        &mut self.acc,
+                        (&mut self.values[..$f]).try_into().unwrap(),
+                        self.cycle_bytes[..$n].try_into().unwrap(),
+                        cycle.weights[..$n].try_into().unwrap(),
+                        half,
+                    )
+                };
+            }
+            match cycle.sources.len() {
+                1 => run!(1, 2),
+                2 => run!(2, 2),
+                3 => run!(3, 4),
+                4 => run!(4, 4),
+                5 => run!(5, 6),
+                6 => run!(6, 6),
+                7 => run!(7, 8),
+                8 => run!(8, 8),
+                _ => unreachable!("compiled short cycle"),
+            }
+        }
+        for batch in batches {
+            for (local, indices) in batch.sources.iter().enumerate() {
+                self.cache[local] = transpose_bytes(std::array::from_fn(|k| read(indices[k])));
+            }
+            let (groups, last) = batch.groups.as_chunks::<3>();
+            for groups in groups {
+                run_cofactors::<6, G, S>(
+                    &mut self.acc,
+                    (&mut self.values[..6]).try_into().unwrap(),
+                    &self.cache[..batch.sources.len()],
+                    &mut self.operands[..batch.sources.len()],
+                    groups,
+                    half,
+                );
+            }
+            match last.len() {
+                1 => run_cofactors::<2, G, S>(
+                    &mut self.acc,
+                    (&mut self.values[..2]).try_into().unwrap(),
+                    &self.cache[..batch.sources.len()],
+                    &mut self.operands[..batch.sources.len()],
+                    last,
+                    half,
+                ),
+                2 => run_cofactors::<4, G, S>(
+                    &mut self.acc,
+                    (&mut self.values[..4]).try_into().unwrap(),
+                    &self.cache[..batch.sources.len()],
+                    &mut self.operands[..batch.sources.len()],
+                    last,
+                    half,
+                ),
+                _ => (),
+            }
+        }
+
+        let mask = read(0);
+        if !masks.is_empty()
+            && !(0..G).all(|q| (mask[q / 4] >> (16 * (q % 4))) as u16 == u16::MAX)
+            && !mask.iter().all(|&w| w == 0)
+        {
+            for m in 0..RESIDUES {
+                let maps = [0, 1].map(|h| load(&EVAL[h][m]));
+                self.values[0] = std::array::from_fn(|q| {
+                    let pack = mask[q / 4] >> (16 * (q % 4));
+                    let [lo, hi] = [0, 1].map(|h| {
+                        map(
+                            splat(((pack >> (8 * h)) & 255) * 0x0101010101010101),
+                            maps[h],
+                        )
                     });
-                    for source in &self.kernel.masks {
-                        let bytes = transpose_bytes(std::array::from_fn(|k| {
-                            super::words(pool, source.indices[k])[4 * half..][..4]
-                                .try_into()
-                                .unwrap()
-                        }));
-                        for (out, e) in self.values[1].iter_mut().zip(evaluate_bytes(&bytes, m)) {
-                            *out = mul(e, source.weights[m]);
-                        }
-                        let acc = &mut self.acc[m];
-                        extend8::<2>(self.values[..2].try_into().unwrap(), |i, [a, b]| {
-                            acc[slot(half, i)] = xor(acc[slot(half, i)], mul(a, b));
-                        });
+                    xor(lo, hi)
+                });
+                for source in masks {
+                    let bytes = transpose_bytes(std::array::from_fn(|k| read(source.indices[k])));
+                    for (out, e) in self.values[1]
+                        .iter_mut()
+                        .zip(evaluate_bytes::<G>(&bytes, m))
+                    {
+                        *out = mul(e, source.weights[m]);
                     }
+                    let acc = &mut self.acc[m];
+                    extend8::<2, G>(self.values[..2].try_into().unwrap(), |i, [a, b]| {
+                        acc[output_slot::<S>(half, i)] =
+                            xor(acc[output_slot::<S>(half, i)], mul(a, b));
+                    });
                 }
             }
         }
-        self.reconstruct();
     }
 
     /// The block's sums as polynomials, eight slots at a time: a slot's residues are summed over its
     /// slices into a byte per point, and the eight slots' bytes share a quadword for [`CRT`].
     #[inline(always)]
-    fn reconstruct(&mut self) {
-        for g in 0..SLOTS / 8 {
-            let mut points = [[0u64; LANES]; RESIDUES];
-            for (points, acc) in points.iter_mut().zip(&self.acc) {
-                let mut residues = splat(0);
-                for (i, &x) in acc[8 * g..][..8].iter().enumerate() {
-                    // Byte `i`: per quadword, the XOR of its eight bytes, the slices.
-                    let at = splat(0xff << (8 * i));
-                    residues = xor(residues, map(at, map(splat(COLUMNS), x)));
-                }
-                *points = store(residues);
-            }
-            let mut bytes = [splat(0); RESIDUES];
-            for (&point, maps) in points.as_flattened().iter().zip(&CRT) {
-                add_mapped(&mut bytes, point, maps);
-            }
-            // Byte `i` of quadword `b` is byte `b` of slot `i`'s polynomial: transposed, a
-            // quadword is a word of a slot's.
-            let bytes = bytes.map(store);
-            let bytes = bytes.as_flattened();
-            let words = transpose_bytes(std::array::from_fn(|z| {
-                [bytes[z], bytes[8 + z], bytes[16 + z], 0]
-            }));
-            for i in 0..8 {
-                self.sums[8 * g + i] = std::array::from_fn(|k| words[8 * k + i]);
-            }
+    pub(super) fn reconstruct(&mut self) {
+        for g in 0..S / 8 {
+            reconstruct_group(&self.acc, g, &mut self.sums[8 * g..8 * g + 8]);
         }
     }
 
     /// The sum at slot `i`.
     pub fn get(&self, i: usize) -> [u64; 3] {
         self.sums[i]
+    }
+}
+
+// The donor CRT body for eight slots, with only its outer scheduling separated.
+#[inline(always)]
+fn reconstruct_group<const S: usize>(acc: &[[V; S]; RESIDUES], g: usize, out: &mut [[u64; WORDS]]) {
+    let mut points = [[0u64; LANES]; RESIDUES];
+    for (points, acc) in points.iter_mut().zip(acc) {
+        let mut residues = splat(0);
+        for (i, &x) in acc[8 * g..][..8].iter().enumerate() {
+            // Byte `i`: per quadword, the XOR of its eight bytes, the slices.
+            let at = splat(0xff << (8 * i));
+            residues = xor(residues, map(at, map(splat(COLUMNS), x)));
+        }
+        *points = store(residues);
+    }
+    let mut bytes = [splat(0); RESIDUES];
+    for (&point, maps) in points.as_flattened().iter().zip(&CRT) {
+        add_mapped(&mut bytes, point, maps);
+    }
+    // Byte `i` of quadword `b` is byte `b` of slot `i`'s polynomial: transposed, a
+    // quadword is a word of a slot's.
+    let bytes = bytes.map(store);
+    let bytes = bytes.as_flattened();
+    let words = transpose_bytes(std::array::from_fn(|z| {
+        [bytes[z], bytes[8 + z], bytes[16 + z], 0]
+    }));
+    for i in 0..8 {
+        out[i] = std::array::from_fn(|k| words[8 * k + i]);
     }
 }

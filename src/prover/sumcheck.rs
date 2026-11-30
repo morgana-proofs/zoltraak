@@ -4,9 +4,14 @@ use super::{ProverState, padded::PaddedPolynomial};
 use crate::kernels::sumcheck::product_round;
 use primitives::field::F128;
 
-pub trait Weight {
+pub trait Weight: Sync {
     /// True partially bound multilinear, including values outside witness support.
     fn at(&self, index: usize) -> F128;
+    fn fill(&self, start: usize, out: &mut [F128]) {
+        for (i, out) in out.iter_mut().enumerate() {
+            *out = self.at(start + i);
+        }
+    }
     fn bind(&mut self, r: F128);
 }
 
@@ -19,21 +24,31 @@ pub fn prove_product(
 ) -> (Vec<F128>, F128) {
     let mut point = Vec::with_capacity(f.variables);
     while f.variables > 0 {
-        let mut coefficients = [F128::ZERO; 3];
-        for range in f.pairs() {
-            for start in (range.start..range.end).step_by(WINDOW / 2) {
-                let n = (range.end - start).min(WINDOW / 2);
-                let (mut a, mut b) = ([F128::ZERO; WINDOW], [F128::ZERO; WINDOW]);
-                for i in 0..2 * n {
-                    a[i] = f.value(2 * start + i);
-                    b[i] = weight.at(2 * start + i);
-                }
+        let tasks = f
+            .pairs()
+            .into_iter()
+            .flat_map(|range| {
+                (range.start..range.end)
+                    .step_by(WINDOW / 2)
+                    .map(move |start| (start, (range.end - start).min(WINDOW / 2)))
+            })
+            .collect::<Vec<_>>();
+        let coefficients = parallel::map_reduce_with_state(
+            tasks.len(),
+            || Box::new(([F128::ZERO; WINDOW], [F128::ZERO; WINDOW])),
+            || [F128::ZERO; 3],
+            |scratch, coefficients, task| {
+                let (a, b) = scratch.as_mut();
+                let (start, n) = tasks[task];
+                f.fill(2 * start, &mut a[..2 * n]);
+                weight.fill(2 * start, &mut b[..2 * n]);
                 let message = product_round(&a[..2 * n], &b[..2 * n]);
-                for i in 0..3 {
-                    coefficients[i] += message[i];
+                for (out, value) in coefficients.iter_mut().zip(message) {
+                    *out += value;
                 }
-            }
-        }
+            },
+            |a, b| std::array::from_fn(|i| a[i] + b[i]),
+        );
         ps.add_round_poly(&coefficients, false);
         let r = ps.sample();
         point.push(r);

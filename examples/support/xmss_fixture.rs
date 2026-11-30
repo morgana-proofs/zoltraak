@@ -50,7 +50,7 @@ pub fn fixture(name: &str) -> (Claim, LeanXmssSignature) {
 /// Distinct valid claims without expensive key generation. Changing the final
 /// top sibling defines a new public root; all lower paths and WOTS values stay
 /// the known-answer vector. Native verification checks every generated claim.
-pub fn batch(count: usize) -> Vec<(Claim, LeanXmssSignature)> {
+pub fn batch_from(start: usize, count: usize) -> Vec<(Claim, LeanXmssSignature)> {
     use lean_xmss::internals as native;
     let names = [
         "verify_valid_known_answer",
@@ -83,7 +83,7 @@ pub fn batch(count: usize) -> Vec<(Claim, LeanXmssSignature)> {
         (claim, signature, last)
     });
     let mut unique = std::collections::BTreeSet::new();
-    (0..count)
+    (start..start + count)
         .map(|i| {
             let (base, signature, children) = &bases[i % 3];
             let mut claim = base.clone();

@@ -1,5 +1,7 @@
 #![cfg(feature = "prover")]
 
+const DOMAIN: rcs::Digest = rcs::Digest([2; 32]);
+
 use rcs::compiler::{ComponentBuilder, Word};
 use rcs::prover::{Execution, witness::DenseWitness};
 use rcs::{Program, Statement};
@@ -17,7 +19,7 @@ fn read_once_inputs_non_power_of_two_counts_and_unknown_call_ids() {
     reader.read_once(address, &[value]);
     let reader = reader.finish();
     let p = Program {
-        version: 4,
+        version: rcs::PROTOCOL_VERSION,
         entry: 0,
         components: vec![entry.component, reader.component],
     };
@@ -29,7 +31,8 @@ fn read_once_inputs_non_power_of_two_counts_and_unknown_call_ids() {
         read_once: vec![vec![7], vec![11], vec![13]],
         log_inv_rate: 1,
     };
-    let mut execution = Execution::new(&rcs::prover::CompiledProgram::new(&p));
+    let verifier = rcs::Verifier::new(&p, DOMAIN).unwrap();
+    let mut execution = Execution::new(&rcs::prover::CompiledProgram::new(&p, DOMAIN));
     let mut args = entry.witness.allocate(&[]);
     entry.witness.complete(&mut args);
     execution.spawn(0, DenseWitness::new(args));
@@ -41,11 +44,16 @@ fn read_once_inputs_non_power_of_two_counts_and_unknown_call_ids() {
         execution.spawn(1, DenseWitness::new(words));
     }
     let proof = rcs::prover::prove(&p, &s, &mut execution).unwrap();
-    rcs::verify(&p, &s, &proof).unwrap();
+    verifier.verify(&s, &proof).unwrap();
     let mut missing = p.clone();
     missing.components[0].left[0][1] = rcs::description::WordSource::Constant(u64::MAX);
     let invalid = rcs::prover::prove(&missing, &s, &mut execution).unwrap();
-    assert!(rcs::verify(&missing, &s, &invalid).is_err());
+    assert!(
+        rcs::Verifier::new(&missing, DOMAIN)
+            .unwrap()
+            .verify(&s, &invalid)
+            .is_err()
+    );
     let words = execution
         .witness_mut::<DenseWitness>(rcs::prover::witness::Instance {
             component: 1,
@@ -55,10 +63,10 @@ fn read_once_inputs_non_power_of_two_counts_and_unknown_call_ids() {
     words[address.0 as usize].0 = 0;
     words[value.0 as usize].0 = 7;
     let duplicate = rcs::prover::prove(&p, &s, &mut execution).unwrap();
-    assert!(rcs::verify(&p, &s, &duplicate).is_err());
+    assert!(verifier.verify(&s, &duplicate).is_err());
     let mut changed = s.clone();
     changed.read_once[0][0] ^= 1;
-    assert!(rcs::verify(&p, &changed, &proof).is_err());
+    assert!(verifier.verify(&changed, &proof).is_err());
 }
 
 #[test]
@@ -75,7 +83,7 @@ fn spice_coupled_access_read_and_temporal_handoff() {
     }
     let compiled = builder.finish();
     let p = Program {
-        version: 4,
+        version: rcs::PROTOCOL_VERSION,
         entry: 0,
         components: vec![compiled.component],
     };
@@ -93,14 +101,15 @@ fn spice_coupled_access_read_and_temporal_handoff() {
     words[read.0 as usize] = 7;
     words[write.0 as usize] = 9;
     compiled.witness.complete(&mut words);
-    let mut execution = Execution::new(&rcs::prover::CompiledProgram::new(&p));
+    let verifier = rcs::Verifier::new(&p, DOMAIN).unwrap();
+    let mut execution = Execution::new(&rcs::prover::CompiledProgram::new(&p, DOMAIN));
     execution.final_times = vec![2];
     execution.spawn(0, DenseWitness::new(words));
     let proof = rcs::prover::prove(&p, &s, &mut execution).unwrap();
-    rcs::verify(&p, &s, &proof).unwrap();
+    verifier.verify(&s, &proof).unwrap();
     let mut wrong = s.clone();
     wrong.final_ram[0][0] = 8;
-    assert!(rcs::verify(&p, &wrong, &proof).is_err());
+    assert!(verifier.verify(&wrong, &proof).is_err());
 }
 
 #[test]
@@ -115,7 +124,7 @@ fn isolated_ram_cycle_balances_the_multiset_but_fails_strict_time() {
     }
     let compiled = builder.finish();
     let p = Program {
-        version: 4,
+        version: rcs::PROTOCOL_VERSION,
         entry: 0,
         components: vec![compiled.component],
     };
@@ -127,7 +136,8 @@ fn isolated_ram_cycle_balances_the_multiset_but_fails_strict_time() {
         read_once: vec![],
         log_inv_rate: 1,
     };
-    let mut execution = Execution::new(&rcs::prover::CompiledProgram::new(&p));
+    let verifier = rcs::Verifier::new(&p, DOMAIN).unwrap();
+    let mut execution = Execution::new(&rcs::prover::CompiledProgram::new(&p, DOMAIN));
     execution.final_times = vec![0];
     let mut words = compiled.witness.allocate(&s.public_input);
     address.write(&mut words, 0);
@@ -137,7 +147,7 @@ fn isolated_ram_cycle_balances_the_multiset_but_fails_strict_time() {
     execution.spawn(0, DenseWitness::new(words));
     let proof = rcs::prover::prove(&p, &s, &mut execution).unwrap();
     assert!(matches!(
-        rcs::verify(&p, &s, &proof),
+        verifier.verify(&s, &proof),
         Err(rcs::Error::Reduction("RMFE projection"))
     ));
 }

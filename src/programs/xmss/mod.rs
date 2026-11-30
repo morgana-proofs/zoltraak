@@ -9,6 +9,12 @@ mod witness;
 use crate::Program;
 use serde::{Deserialize, Serialize};
 
+/// Fixed Fiat-Shamir domain for this XMSS program, generated offline.
+pub const PROGRAM_DOMAIN: crate::Digest = crate::Digest([
+    166, 46, 144, 2, 245, 175, 139, 16, 194, 184, 58, 166, 84, 167, 248, 51, 174, 143, 33, 54, 199,
+    133, 219, 155, 209, 21, 213, 41, 224, 119, 101, 166,
+]);
+
 pub const COMPONENT_NAMES: [&str; 19] = [
     "verify_batch",
     "batch_next",
@@ -18,19 +24,19 @@ pub const COMPONENT_NAMES: [&str; 19] = [
     "chain_1",
     "chain_2",
     "chain_3",
-    "wots_bottom",
-    "wots_top",
+    "wots_root",
+    "wots_block",
+    "wots_done",
     "path_next",
     "path_done",
-    "hash_wots_leaf",
-    "hash_chain",
-    "hash_node",
-    "hash_message_bottom",
-    "hash_message_top",
-    "keccak_absorb",
-    "keccak_finish",
+    "leaf_first",
+    "leaf_carry",
+    "leaf_plain",
+    "leaf_finish",
+    "keccak_short",
+    "keccak_full",
 ];
-pub const KECCAK_COMPONENTS: std::ops::Range<usize> = 13..19;
+pub const KECCAK_COMPONENTS: std::ops::Range<usize> = 17..19;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -72,11 +78,16 @@ impl Default for XmssProgram {
 impl XmssProgram {
     pub fn new() -> Self {
         let (program, functions) = circuit::build();
-        let compiled = crate::prover::CompiledProgram::new(&program);
+        let compiled = crate::prover::CompiledProgram::new(&program, PROGRAM_DOMAIN);
         Self {
             program,
             compiled,
             functions,
         }
+    }
+
+    /// Precomputed domain of the fixed program.
+    pub fn domain(&self) -> crate::Digest {
+        self.compiled.domain()
     }
 }

@@ -5,60 +5,55 @@ mod eval {
 }
 
 use super::sumcheck;
-use crate::claims::{EvaluationClaim, LinearClaim};
-use crate::description::Layout;
+use crate::claims::EvaluationClaim;
+use crate::description::{Layout, instance_blocks};
 use crate::error::require;
-use crate::transcript::{ONE, ProofTranscript, ZERO, eq_index, grinding_bits};
+use crate::transcript::{ONE, ProofTranscript, ZERO, eq_index};
 use crate::{E, Program, Result, Statement};
 
-pub fn combine(claims: &[LinearClaim], lambda: E) -> LinearClaim {
-    let (mut scale, mut value) = (ONE, ZERO);
-    let mut terms = Vec::new();
-    for claim in claims {
-        value += scale * claim.value;
-        terms.extend(claim.terms.iter().map(|(c, p)| (scale * *c, p.clone())));
-        scale *= lambda;
-    }
-    LinearClaim { terms, value }
-}
-
-/// The imported four-state branching program, one live column per instance.
-/// Zero-height padding columns are omitted without changing their zero weight.
+/// One imported four-state branching program per dyadic instance block.
+/// Within a block, low instance bits precede word bits in the flat index.
 pub fn weight_at(
     program: &Program,
     statement: &Statement,
     layout: &Layout,
-    claim: &LinearClaim,
+    claim: &EvaluationClaim,
     dense: &[E],
 ) -> E {
-    E::sum(claim.terms.iter().map(|(scale, point)| {
-        let (row, col) = point.split_at(layout.x - 6);
-        let (y, z) = col.split_at(layout.y);
-        // The donor DP reads through its overflow bit m. Any still-higher row
-        // coordinates select zero and contribute their zero-coordinate weight.
-        let high = row
-            .iter()
-            .skip(layout.stack_log + 1)
-            .fold(ONE, |v, &r| v * (ONE + r));
-        let mut weight = ZERO;
-        for (c, component) in program.components.iter().enumerate() {
-            let width = component.witness_words as usize;
-            let component_weight = *scale * high * eq_index(z, c);
-            for instance in 0..statement.counts[c] as usize {
-                let start = layout.offsets[c] + instance * width;
-                weight += component_weight
-                    * eq_index(y, instance)
-                    * eval::g_hat_eval(
-                        row,
-                        dense,
-                        start as u64,
-                        (start + width) as u64,
-                        layout.stack_log,
-                    );
-            }
+    let _span = super::profile::span!("Verify jagged weight");
+    let (row, col) = claim.point.split_at(layout.x - 6);
+    let (y, z) = col.split_at(layout.y);
+    let mut coordinates = Vec::with_capacity(row.len() + y.len());
+    let mut weight = ZERO;
+    for (c, component) in program.components.iter().enumerate() {
+        let _span = super::profile::span!("Verify jagged component", component_id = c);
+        let width = component.witness_words as usize;
+        let component_weight = eq_index(z, c);
+        for block in instance_blocks(statement.counts[c] as usize) {
+            let _span = super::profile::span!("Verify jagged block");
+            coordinates.clear();
+            coordinates.extend_from_slice(&y[..block.variables]);
+            coordinates.extend_from_slice(row);
+            // The donor DP includes its overflow bit. Still-higher coordinates
+            // select zero and contribute their zero-coordinate weight.
+            let high = coordinates
+                .iter()
+                .skip(layout.stack_log + 1)
+                .fold(ONE, |v, &r| v * (ONE + r));
+            let start = layout.offsets[c] + block.start * width;
+            weight += component_weight
+                * eq_index(&y[block.variables..], block.start >> block.variables)
+                * high
+                * eval::g_hat_eval(
+                    &coordinates,
+                    dense,
+                    start as u64,
+                    (start + block.count() * width) as u64,
+                    layout.stack_log,
+                );
         }
-        weight
-    }))
+    }
+    weight
 }
 
 pub fn verify(
@@ -66,14 +61,13 @@ pub fn verify(
     program: &Program,
     statement: &Statement,
     layout: &Layout,
-    claims: &[LinearClaim],
+    claim: &EvaluationClaim,
 ) -> Result<EvaluationClaim> {
-    transcript.grind_check(grinding_bits(claims.len().saturating_sub(1) as u128))?;
-    let claim = combine(claims, transcript.sample());
+    let _span = super::profile::span!("Verify jagged");
     let terminal = sumcheck::verify(transcript, claim.value, layout.stack_log, 2)?;
     let value = transcript.next_scalar()?;
     require(
-        terminal.value == value * weight_at(program, statement, layout, &claim, &terminal.point),
+        terminal.value == value * weight_at(program, statement, layout, claim, &terminal.point),
         "jagged",
     )?;
     Ok(EvaluationClaim {
@@ -85,10 +79,10 @@ pub fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::description::{AffineBit, Component, Layer};
+    use crate::description::{AffineBit, Component, Layer, ceil_log};
 
     #[test]
-    fn jagged_branching_program_matches_dense_weights_including_high_rows() {
+    fn dyadic_block_weights_match_dense_matrix_including_padding_and_aligned_ends() {
         let component = |words| Component {
             witness_words: words,
             initial: (0..64 * words).map(AffineBit::wire).collect(),
@@ -101,62 +95,85 @@ mod tests {
             left: Vec::new(),
             right: Vec::new(),
         };
-        let p = Program {
-            version: 4,
-            entry: 0,
-            components: vec![component(1), component(3)],
-        };
-        let s = Statement {
-            counts: vec![1, 2],
-            public_input: Vec::new(),
-            initial_ram: Vec::new(),
-            final_ram: Vec::new(),
-            read_once: Vec::new(),
-            log_inv_rate: 1,
-        };
-        let dense = vec![E::new(3, 5), E::new(7, 11), E::new(13, 17)];
-        for row_vars in [2, 3, 4, 7] {
-            let layout = Layout {
-                x: row_vars + 6,
-                y: 1,
-                z: 1,
-                product: Default::default(),
-                depth: 1,
-                tuple_words: 2,
-                stack_log: 3,
-                words: 7,
-                offsets: vec![0, 1],
+        let cases: &[&[(u32, u32)]] = &[
+            &[(1, 1)],
+            &[(3, 2)],
+            &[(1, 2), (3, 2)], // The exclusive end equals the full flat domain.
+            &[(3, 1), (5, 13), (9, 0)],
+            &[(3, 3), (5, 17), (2, 31), (7, 33)],
+            &[(1, 1), (3, 511), (5, 512), (7, 513)],
+        ];
+        for &shapes in cases {
+            let p = Program {
+                version: crate::PROTOCOL_VERSION,
+                entry: 0,
+                components: shapes.iter().map(|&(w, _)| component(w)).collect(),
             };
-            let row = (0..row_vars)
-                .map(|i| E::new(i as u64 + 19, i as u64 + 23))
+            let s = Statement {
+                counts: shapes.iter().map(|&(_, n)| n).collect(),
+                public_input: Vec::new(),
+                initial_ram: Vec::new(),
+                final_ram: Vec::new(),
+                read_once: Vec::new(),
+                log_inv_rate: 1,
+            };
+            let mut words = 0;
+            let offsets = shapes
+                .iter()
+                .map(|&(w, n)| {
+                    let start = words;
+                    words += w as usize * n as usize;
+                    start
+                })
                 .collect::<Vec<_>>();
-            let y = vec![E::new(31, 37)];
-            let z = vec![E::new(41, 43)];
-            let point = [row.clone(), y.clone(), z.clone()].concat();
-            let scale = E::new(47, 53);
-            let claim = LinearClaim {
-                terms: vec![(scale, point)],
-                value: ZERO,
-            };
-            let mut expected = ZERO;
-            for c in 0..2 {
-                let width = p.components[c].witness_words as usize;
-                for instance in 0..s.counts[c] as usize {
-                    for word in 0..width {
-                        let index = layout.offsets[c] + instance * width + word;
-                        expected += scale
-                            * eq_index(&row, word)
-                            * eq_index(&y, instance)
-                            * eq_index(&z, c)
-                            * eq_index(&dense, index);
+            let row_bits = ceil_log(shapes.iter().map(|&(w, _)| w as usize).max().unwrap());
+            for row_vars in [row_bits, row_bits + 1, row_bits + 13] {
+                let layout = Layout {
+                    x: row_vars + 6,
+                    y: ceil_log(s.counts.iter().copied().max().unwrap() as usize),
+                    z: ceil_log(shapes.len()),
+                    product: Default::default(),
+                    depth: 1,
+                    tuple_words: 2,
+                    stack_log: ceil_log(words),
+                    words,
+                    offsets: offsets.clone(),
+                    keccak: vec![],
+                    gkr: Default::default(),
+                };
+                let field = |i: usize| E::new(17 * i as u64 + 3, 23 * i as u64 + 5);
+                let row = (0..row_vars).map(field).collect::<Vec<_>>();
+                let y = (0..layout.y).map(|i| field(31 + i)).collect::<Vec<_>>();
+                let z = (0..layout.z).map(|i| field(47 + i)).collect::<Vec<_>>();
+                let dense = (0..layout.stack_log)
+                    .map(|i| field(59 + i))
+                    .collect::<Vec<_>>();
+                let claim = EvaluationClaim {
+                    point: [row.clone(), y.clone(), z.clone()].concat(),
+                    value: ZERO,
+                };
+                let mut expected = ZERO;
+                for (c, &(w, n)) in shapes.iter().enumerate() {
+                    for instance in 0..n as usize {
+                        // Independent block lookup: the highest bit where i and n
+                        // differ identifies the dyadic interval containing i.
+                        let h = (instance ^ n as usize).ilog2() as usize;
+                        let b = instance >> h << h;
+                        for word in 0..w as usize {
+                            let index = offsets[c] + b * w as usize + (word << h) + (instance - b);
+                            expected += eq_index(&row, word)
+                                * eq_index(&y, instance)
+                                * eq_index(&z, c)
+                                * eq_index(&dense, index);
+                        }
                     }
                 }
+                assert_eq!(
+                    weight_at(&p, &s, &layout, &claim, &dense),
+                    expected,
+                    "shapes={shapes:?}, row variables {row_vars}"
+                );
             }
-            assert_eq!(
-                weight_at(&p, &s, &layout, &claim, &dense),
-                expected,
-                "row variables {row_vars}"
-            );
         }
     }
 }

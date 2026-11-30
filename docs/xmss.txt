@@ -1,24 +1,47 @@
-RCS batch leanXMSS verification, protocol v4
+RCS batch leanXMSS verification
+
+The XMSS program has nineteen components: seventeen single-layer Boolean R1CS
+components, keccak_short and keccak_full. Both Keccak components declare the
+standard 24 rounds. Their separate output claims feed one shared 23-round core.
+The committed frames contain eleven words for keccak_short and seventy for
+keccak_full. Expected outputs are checked by affine exit maps.
 
 Interface and statement
 
   let model = rcs::programs::xmss::XmssProgram::new();
+  let verifier = rcs::Verifier::new(&model.program, model.domain())?;
   let (statement, mut execution) = model.solve(&claims, &private_signatures)?;
   let proof = rcs::prover::prove(&model.program, &statement, &mut execution)?;
-  rcs::verify(&model.program, &statement, &proof)?;
+  verifier.verify(&statement, &proof)?;
+
+Verifier-only applications use programs::xmss::program() and PROGRAM_DOMAIN.
+The domain is a fixed constant generated offline. Construct the Verifier once
+and reuse it; static wiring and layout metadata are prepared at construction.
 
 Claim contains a 32-byte public key and a 32-byte message. Public input is the
-batch length. Read-once cell i contains exactly the eight little-endian words
-of (public_key,message). There is no RAM. The signature is a private prover
-witness: its leaf index, randomizers, chain values and authentication siblings
-are allocated in the functions that use them. It is absent from the entry
-arguments and read-once cells. The general RCS proof is not zero knowledge.
+batch length. Read-once cell i contains the eight little-endian words of
+(public_key,message). Signatures are private witnesses allocated in the
+components that use their leaf index, randomizers, chain values and siblings.
+The program has no RAM, instruction pointer or opcode table. The RCS proof is
+not zero knowledge.
 
-The scheme matches lean_xmss in the fork: two height-16 trees, 16-byte nodes,
-58 two-bit WOTS+C chains per layer, target digit sum 106, and six zero trailing
-digits. A valid signature uses 186 Keccak-f[1600] permutations. Native scheme
-verification is used as an independent test oracle, not as a condition the RCS
-prover trusts when deciding to accept an execution.
+Scheme and component reuse
+
+The scheme matches the pinned lean_xmss implementation: two height-16 trees,
+16-byte nodes, 58 two-bit WOTS+C chains per layer, target digit sum 106, and six
+zero trailing digits. A valid layer takes 58*3-106=68 chain permutations,
+independently of the signed message. Native verification is an independent test
+oracle; the prover does not trust it as a substitute for circuit constraints.
+
+Each valid signature uses 186 Keccak-f[1600] permutations:
+
+  keccak_short   170 calls: 136 chain, 2 message-digest and 32 path hashes.
+  keccak_full     16 calls: eight sponge rate blocks per WOTS leaf.
+
+Short hashes share one component. Leaf absorption and finalization share the
+other. No component embeds every chain or every sponge state. A wots_block
+handles one rate block's chain endpoints, giving sixteen reusable instances per
+signature. The rarely called controllers have small circuits or affine checks.
 
 Control flow
 
@@ -27,151 +50,83 @@ Control flow
     batch_done(address,0)
   verify_signature(address)
     read_once(address) -> public key and message
-    wots_bottom -> path_next -> bottom root
-    wots_top(bottom root) -> path_next -> public-key root
-  wots_bottom / wots_top
-    hash_message, codeword checks, 58 chain calls, hash_wots_leaf
-  chain_0 / chain_1 / chain_2 -> hash_chain, next chain position
-  chain_3 -> compare value with expected end
-  path_next -> order current/sibling, hash_node, next path level
-  path_done -> compare computed and expected root
-  hash_wots_leaf -> seven keccak_absorb calls and one keccak_finish call
+    wots_root(message) -> bottom authentication path
+    wots_root(bottom root) -> top authentication path -> public-key root
+  wots_root
+    keccak_short(message), wots_block(block=0,digest,checksum=0)
+  wots_block
+    up to nine chain calls, leaf formatter, next block or wots_done
+  chain_0 / chain_1 / chain_2
+    keccak_short, next chain position
+  chain_3
+    compare chain endpoint
+  path_next / path_done
+    order current/sibling, keccak_short, advance level or compare root
+  leaf_first / leaf_carry / leaf_plain / leaf_finish
+    format seventeen rate words for keccak_full
+  keccak_full
+    join control and prior-state ports, permute, forward state
+  wots_done
+    check checksum=106, exhausted digits and final leaf prefix
 
-There are 19 components. Each of the six Keccak components performs exactly one
-permutation; affine maps supply message formatting, domain addresses, padding
-and output truncation. The ordinary caller does path ordering and routing.
-The leaf sponge controller carries its fixed-size states in local witnesses.
-No component merges permutations or looks ahead across hash-chain steps.
-There is no instruction pointer, opcode table, interpreter, or fetched bytecode
-inside the RCS program. The host fills derived auxiliary bits with the existing
-flat-circuit WitnessPlan; this does not add an interpreted control-flow trace.
+Each leaf has 120 message words: public parameters, domain address and 58 chain
+endpoints. The eight rate blocks consume 7,8,9,8,9,8,9,0 new chains. A pending
+word connects blocks that split an endpoint. Fourteen unused chain slots per
+layer call chain_3 with equal endpoints, adding no permutations.
 
-Batch counters decrease without unsigned overflow. Chain positions increase
-from their codeword digit to three, and path levels increase to sixteen. Static
-calls and these bounded routes give ordinary functional control flow. Component
-IDs and read-once flags remain separate F64 tuple elements. Wrong IDs are
-unmatched tuple data, not host pointers.
+Control and state use ordinary call tuples with separate port arguments 0 and
+1. A token packs claim address, layer and block ordinal. The first formatter
+supplies the zero state; each full permutation supplies the next state port,
+and the last supplies wots_done. Control ports bind rate words, return IDs and
+successive tokens. Formatters do not copy the 25-word sponge state. The finite
+ordinal increases from zero to eight, so a disconnected state cycle cannot
+replace the initial zero state. Batch counters, chain positions and path levels
+have constrained bounds. Component IDs are tuple data, not host pointers.
 
-Prover changes
+Witness and prover
 
-Grand-product arithmetic comes from LeanVM's experimental implementation,
-including vertical vector kernels, deferred reductions and fused passes.
-Tuple constants are compiled once per fingerprint challenge and mixed products
-are accumulated before reduction. Aligned per-component blocks replace the
-old Cartesian padding. Fingerprint grinding counts actual factors, not padding;
-the degree argument and 125-bit rule are in docs/protocol.txt. These transcript
-and placement changes require v4; no v3 compatibility branch is retained.
+Independent signature jobs compute hashes natively and complete their small
+flat-circuit witnesses. Each returns Send frame lists. The caller merges them
+in signature order and attaches ordinary component provers. A fresh execution
+therefore preserves deterministic component instance order at every thread count.
 
-The Keccak witness path uses the donor's bit transpose, linear map and whole-lane
-chi kernels, with inactive-instance masking. The IOP still uses the generic
-three-operand layer interface. The compiled program caches its immutable digest.
-Identity extensions of zero-output constraints, final affine zero constraints,
-and empty components avoid arithmetic passes. Their claims still transpose to
-the original witness and are checked by its opening.
+Generic components use native 16-instance caches; the exact Keccak components
+use the donor's bit-sliced 512-instance caches and heavy kernels. Their entry
+maps are evaluated separately, then states are pooled at sixteen-instance
+alignment. One shared GKR reduction reconciles the separate final-round queries.
+The original entry maps and shifted instance weights bind the terminal claim
+to each component's original committed words. Custom component provers can
+select the ordinary component reduction instead of the shared cache.
 
-Shared product-round and prefix-fold arithmetic calls the experimental WHIR
-kernels directly. Input-opening bit-fold maps are constructed once per claim
-and shared across components. No new field, RMFE, transpose, FFT or sumcheck
-arithmetic kernel is introduced.
+The shared Keccak core, all built-in R1CS components, witness projections and
+committed-input openings expose common worker queues. Underfilled field-table
+passes partition by wire ranges. Opening folds use actual written pack counts
+and finish their low-instance contraction inside each job. These changes reuse
+the donor arithmetic, transposition and byte-map kernels.
 
-Validation
+For n signatures the witness contains 8,165*n+5 live F64 words. Keccak contributes
+2,990*n words. The common cache has ceil(170*n/16)+n sixteen-instance packs.
+At 16/32/64 signatures it occupies 6/12/24 physical 512-instance blocks. Unused
+instance coordinates remain implicit in the argument.
 
-The native suite includes full PCS proofs for upstream known-answer signatures,
-distinct tree indices and the last leaf, empty batches, and batches with distinct
-claims. Public-key/message changes, corrupted hash witnesses and invalid private
-signatures reject. The scalar control-predicate oracle checks all 40 upstream
-verification vectors: 36 complete signatures match native verification and four
-malformed lengths fail decoding. Additional tests cover compact product blocks,
-selection decomposition, all partial equality folds, odd-width/partial-block
-kernels, custom prover corruption, unknown call IDs, RAM and read-once semantics.
+Checks and benchmarks
 
-The pre-v4 arithmetic port was checked in 36 matched product runs, with identical
-proof bytes before/after and across one/eight threads. The zero-layer and cached
-digest changes also preserve the saved canonical v3 proof bytes. Those are
-historical optimization checks; v4 deliberately uses different transcripts.
+Tests prove valid signatures, distinct tree indices, empty and parallel batches;
+reject altered public claims, invalid private signatures, corrupted hashes and
+routing tokens; and exercise non-Send component overrides. The complete upstream
+verification-vector corpus also checks tuple balance, control constraints and
+all shared Keccak frames against native verification.
 
-Benchmark use and interpretation
+  RUSTFLAGS='-C target-cpu=native' cargo build --release --locked --all-features --example xmss --example verify_xmss
+  target/release/examples/xmss --count 16 --threads 8 --repeats 3
+  target/release/examples/xmss --backend leanvm --count 16 --threads 8 --repeats 3
+  target/release/examples/verify_xmss --count 8 --repeats 30
+  python3 scripts/bench_xmss.py --output .local/xmss-comparison --counts 16 32 64 --threads 1 8 --fixtures 30 --repeats 3
 
-  RUSTFLAGS='-C target-cpu=native' cargo build --release --features leanvm-comparison --example xmss
-  taskset -c 2 target/release/examples/xmss --count 8 --threads 1 --repeats 5 --profile
-  taskset -c 2 target/release/examples/xmss --backend leanvm --count 8 --threads 1 --repeats 5 --profile
-
-Both backends use the same allocator, native release flags, CPU affinity, and
-distinct verifier-valid fixtures. Fixture hashes include public keys, messages
-and private signatures. The fixtures derive distinct public roots from upstream
-vectors by changing the last top sibling and recomputing that root; every
-generated signature is natively verified. This avoids key-generation cost and
-prevents upstream aggregation from deduplicating repeated (public_key,message)
-pairs and silently proving a smaller batch. Signing is not benchmarked.
-
-Compilation and fixture loading are excluded and reported separately. RCS time
-includes witness construction and the complete proof, including commitment,
-permutation, selection, Boolean GKR, ring switching, jagged reconciliation and
-PCS opening. LeanVM time includes hints, execution and the complete aggregation
-proof. Verification is separate. The first proof is verified; every repetition
-must be byte-for-byte identical to it. Profiling uses tracing and Instant only.
-
-Keccak-associated attribution includes directly timed native hash evaluation,
-Keccak witness generation and Keccak layer kernels. Shared cell protocols are
-allocated by their stated work-unit model. All grand-product work is excluded
-in full, including Keccak calls. Common Boolean setup and unclassified work
-remain non-Keccak. These are estimates rather than hardware instruction counts;
-raw stage timings and the conservative commitment-padding variant are retained.
-
-The basic jagged verifier still scans live instances with the imported branching
-program. Its verification time is significant and is reported separately; the
-proving comparison does not claim a fast verifier. Jagged-assist is not enabled.
-ARM/NEON and AVX-512 execution need their own machines.
-
-Verification checkpoint, 2026-11-29
-
-Further development stopped after this verification run at the user's request.
-The complete native release suite passes: 30 tests, including the final affine
-root-comparison rejection case. Verifier-only builds pass six tests. Strict
-Clippy passes with all targets/all features and with no default features.
-Rustdoc with warnings denied, root formatting and donor workspace formatting
-all pass. Commands, exit codes and full logs are under:
-
-  .local/xmss/verification-wrapup/checks.json
-  .local/xmss/verification-wrapup/*.log
-
-The final eight-signature RCS proof verifies and has exactly the same proof-byte
-hash as .local/xmss/v4-n8-rcs.json, saved before the adjacent-pair kernel and
-opening-map changes. Each backend verifies its warmup proof, and all three
-measured repetitions must be byte-identical to that verified proof. Both
-backends' hashes of their public/private fixtures agree.
-
-Single-thread smoke comparison, count 8, three measured repetitions:
-
-  RCS witness generation + full proof, median: 221.24 ms
-  LeanVM execution + full proof, median:       165.76 ms
-  RCS / LeanVM:                               1.335
-  RCS proof bytes:                            202168
-  LeanVM proof bytes:                         210608
-  RCS verification once, excluded above:      11634.24 ms
-  LeanVM verification once, excluded above:   8.56 ms
-
-These use the same native release binary, Jemalloc, CPU affinity 2, one thread,
-and matching distinct fixtures. The host is an i9-13980HX exposed through KVM;
-other workloads and VM scheduling limit precision. This one small batch does
-not establish scaling or a performance win. Raw data and source/build metadata:
-
-  .local/xmss/verification-wrapup/n8-rcs.json
-  .local/xmss/verification-wrapup/n8-leanvm.json
-  .local/xmss/verification-wrapup/summary.json
-  .local/xmss/verification-wrapup/metadata.json
-
-In the profiled RCS repetition, grand product is 0.370 ms and is excluded from
-Keccak-associated work in full. Direct Keccak-associated work is 76.57 ms;
-shared cell protocols total 116.89 ms. Live-cell attribution gives 53.01%
-Keccak-associated work; accounting for the opening kernel's per-column/group
-work gives 49.24%. Conservative padding variants give 49.35% and 46.67%.
-The requested 50% threshold is therefore not established robustly at this batch
-size. Larger batch measurements and the attribution review remain outstanding.
-
-Pending work is deliberately left for the next task: batch scaling (for example
-1/8/32/128), current-v4 Haswell and portable execution/proof parity, and further
-performance decisions based on those measurements. Historical v3 cross-ISA
-checks are not evidence for the latest kernels. The slow basic jagged verifier
-is a separate known limitation. No benchmark or verification process remains
-running after this checkpoint.
+Use --profile on xmss for diagnostic phase spans. Concurrent worker spans sum
+overlapping work and can distort witness-generation wall time through tracing
+locks; use ordinary solve_ms/total_ms samples for throughput comparisons.
+Fixtures are derived from native-valid known answers with distinct public roots.
+Fixture creation, compilation, serialization and verification are outside the
+primary timings. Signing is not measured. docs/xmss-comparison-final.txt records
+the final matched comparison, including proof checks and raw-artifact locations.

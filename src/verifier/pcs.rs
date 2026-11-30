@@ -9,6 +9,7 @@ pub struct Commitment {
 }
 
 pub fn read_commitment(transcript: &mut ProofTranscript, log: usize) -> Result<Commitment> {
+    let _span = super::profile::span!("Verify commitment");
     let halves = transcript.next_scalars(2)?;
     let root = Digest::from_halves(halves[0], halves[1]);
     let ood = leanvm_verifier::read_ood(transcript, log, leanvm_verifier::OOD_GRINDING_BITS)?;
@@ -22,6 +23,7 @@ pub fn verify(
     commitment: Commitment,
     dense: EvaluationClaim,
 ) -> Result<()> {
+    let _span = super::profile::span!("Verify PCS");
     // The upstream mixed opener samples its map even with no ring claims.
     transcript.grind_check(leanvm_verifier::BATCH_GRINDING_BITS)?;
     let _: Vec<E> = transcript.samples(16);

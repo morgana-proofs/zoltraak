@@ -1,4 +1,4 @@
-//! Version 4: quadratic Boolean layers, affine boundaries, and word selection maps.
+//! Version 10: shared Keccak cores, adaptive native heights and dyadic witness blocks.
 //! JSON is the interchange format; serializing this structure is canonical.
 
 use crate::{Digest, Error, Result};
@@ -19,11 +19,37 @@ pub struct Layer {
     pub add: Vec<AffineBit>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WordSource {
     Witness(u32),
     Constant(u64),
+    /// Little-endian output bits. Omitted high bits are zero.
+    Affine(Vec<AffineBit>),
+}
+
+impl WordSource {
+    pub fn bit(&self, bit: usize) -> AffineBit {
+        match self {
+            Self::Witness(word) => AffineBit::wire(64 * word + bit as u32),
+            Self::Constant(value) => AffineBit::constant(value >> bit & 1 != 0),
+            Self::Affine(rows) => rows.get(bit).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// Evaluate the public map, useful to construct tuple arguments in a host program.
+    pub fn evaluate(&self, words: &[u64]) -> u64 {
+        match self {
+            Self::Witness(word) => words[*word as usize],
+            Self::Constant(value) => *value,
+            Self::Affine(rows) => rows.iter().enumerate().fold(0, |out, (b, row)| {
+                let value = row.terms.iter().fold(row.constant, |value, &i| {
+                    value ^ (words[i as usize / 64] >> (i % 64) & 1 != 0)
+                });
+                out | (u64::from(value) << b)
+            }),
+        }
+    }
 }
 
 /// Tuple words are combined with independently sampled challenges.
@@ -76,6 +102,29 @@ pub struct Layout {
     pub stack_log: usize,
     pub words: usize,
     pub offsets: Vec<usize>,
+    /// Exact standard Keccak prefixes, checked once during program preparation.
+    pub keccak: Vec<bool>,
+    pub gkr: crate::gkr_layout::GkrLayout,
+}
+
+/// Statement-independent dimensions of a validated program.
+#[derive(Clone, Debug)]
+pub(crate) struct ProgramLayout {
+    entry: usize,
+    x: usize,
+    z: usize,
+    tuple_words: usize,
+    components: Vec<ComponentLayout>,
+    gkr: crate::gkr_layout::PreparedGkr,
+}
+
+#[derive(Clone, Debug)]
+struct ComponentLayout {
+    witness_words: usize,
+    left: usize,
+    right: usize,
+    port_vars: usize,
+    keccak: bool,
 }
 
 /// LeanVM's aligned largest-first block stacking, specialized to component ports.
@@ -91,21 +140,47 @@ pub struct OperationBlock {
     pub port_vars: usize,
     pub instance_vars: usize,
 }
+
+/// One aligned interval in the largest-first dyadic partition of live instances.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InstanceBlock {
+    pub start: usize,
+    pub variables: usize,
+}
+impl InstanceBlock {
+    pub fn count(self) -> usize {
+        1 << self.variables
+    }
+}
+
+pub(crate) fn instance_blocks(count: usize) -> impl Iterator<Item = InstanceBlock> {
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        let remaining = count - start;
+        if remaining == 0 {
+            return None;
+        }
+        let variables = remaining.ilog2() as usize;
+        let block = InstanceBlock { start, variables };
+        start += block.count();
+        Some(block)
+    })
+}
 impl OperationBlock {
     pub fn variables(self) -> usize {
         self.port_vars + self.instance_vars
     }
 }
 
-fn product_layout(program: &Program, counts: &[u32]) -> Result<ProductLayout> {
+fn product_layout(program: &ProgramLayout, counts: &[u32]) -> Result<ProductLayout> {
     let active = program
         .components
         .iter()
         .zip(counts)
         .enumerate()
         .filter_map(|(c, (component, &count))| {
-            let ports = component.left.len().max(component.right.len());
-            (count != 0 && ports != 0).then(|| (c, ceil_log(ports), ceil_log(count as usize)))
+            let ports = component.left.max(component.right);
+            (count != 0 && ports != 0).then(|| (c, component.port_vars, ceil_log(count as usize)))
         })
         .collect::<Vec<_>>();
     let sizes = active.iter().map(|&(_, p, y)| p + y).collect::<Vec<_>>();
@@ -143,8 +218,10 @@ impl Program {
         p.validate()?;
         Ok(p)
     }
+    /// Optional content-derived program domain for offline tooling.
+    /// Proving and verification take an explicit precomputed domain instead.
     pub fn digest(&self) -> Result<Digest> {
-        let mut bytes = b"rcs/program/v4\0".to_vec();
+        let mut bytes = b"rcs/program/v10\0".to_vec();
         bytes.extend(self.to_json()?.bytes());
         Ok(Digest(keccak256::hash(&bytes)))
     }
@@ -196,9 +273,16 @@ impl Program {
             }
             for port in c.left.iter().chain(&c.right) {
                 if port.is_empty()
-                    || port
-                        .iter()
-                        .any(|s| matches!(s, WordSource::Witness(i) if *i >= c.witness_words))
+                    || port.iter().any(|s| match s {
+                        WordSource::Witness(i) => *i >= c.witness_words,
+                        WordSource::Constant(_) => false,
+                        WordSource::Affine(rows) => {
+                            rows.len() > 64
+                                || rows.iter().any(|row| {
+                                    row.terms.iter().any(|&i| i as usize >= witness_bits)
+                                })
+                        }
+                    })
                 {
                     return Err(bad("selection matrix index"));
                 }
@@ -206,13 +290,46 @@ impl Program {
         }
         Ok(())
     }
+}
 
-    pub fn layout(&self, statement: &Statement) -> Result<Layout> {
-        self.validate()?;
+impl ProgramLayout {
+    pub(crate) fn new(program: &Program) -> Result<Self> {
+        program.validate()?;
+        let max_bits = program
+            .components
+            .iter()
+            .map(|c| c.witness_words as usize * 64)
+            .max()
+            .unwrap();
+        Ok(Self {
+            gkr: crate::gkr_layout::PreparedGkr::new(program),
+            entry: program.entry as usize,
+            x: ceil_log(max_bits).max(6),
+            z: ceil_log(program.components.len()),
+            tuple_words: program
+                .components
+                .iter()
+                .flat_map(|c| c.left.iter().chain(&c.right))
+                .map(Vec::len)
+                .max()
+                .unwrap_or(0),
+            components: program
+                .components
+                .iter()
+                .map(|c| ComponentLayout {
+                    witness_words: c.witness_words as usize,
+                    left: c.left.len(),
+                    right: c.right.len(),
+                    port_vars: ceil_log(c.left.len().max(c.right.len())),
+                    keccak: crate::programs::keccak::has_standard_prefix(c),
+                })
+                .collect(),
+        })
+    }
+
+    pub(crate) fn layout(&self, statement: &Statement) -> Result<Layout> {
         let fail = |s| Error::Statement(s);
-        if statement.counts.len() != self.components.len()
-            || statement.counts[self.entry as usize] == 0
-        {
+        if statement.counts.len() != self.components.len() || statement.counts[self.entry] == 0 {
             return Err(fail("component counts"));
         }
         if !(1..=4).contains(&statement.log_inv_rate) {
@@ -235,34 +352,20 @@ impl Program {
             .components
             .iter()
             .zip(&statement.counts)
-            .map(|(c, &n)| c.left.len() as u128 * n as u128)
+            .map(|(c, &n)| c.left as u128 * n as u128)
             .sum();
         let right: u128 = self
             .components
             .iter()
             .zip(&statement.counts)
-            .map(|(c, &n)| c.right.len() as u128 * n as u128)
+            .map(|(c, &n)| c.right as u128 * n as u128)
             .sum();
         if left + 1 + statement.read_once.len() as u128 != right {
             return Err(fail("tuple cardinalities"));
         }
-        let max_bits = self
-            .components
-            .iter()
-            .flat_map(|c| {
-                [
-                    c.witness_words as usize * 64,
-                    c.initial.len(),
-                    c.residual.len(),
-                ]
-                .into_iter()
-                .chain(c.layers.iter().map(|l| l.left.len()))
-            })
-            .max()
-            .unwrap();
-        let x = ceil_log(max_bits).max(6);
+        let x = self.x;
         let y = ceil_log(statement.counts.iter().copied().max().unwrap() as usize);
-        let z = ceil_log(self.components.len());
+        let z = self.z;
         let product = product_layout(self, &statement.counts)?;
         if x + y + z >= 63 {
             return Err(fail("oracle dimension"));
@@ -273,7 +376,7 @@ impl Program {
             offsets.push(words);
             words = words
                 .checked_add(
-                    (c.witness_words as usize)
+                    c.witness_words
                         .checked_mul(count as usize)
                         .ok_or(fail("witness size"))?,
                 )
@@ -283,11 +386,7 @@ impl Program {
         if stack_log > leanvm_verifier::MAX_STACKED_LOG {
             return Err(fail("commitment size"));
         }
-        let tuple_words = self
-            .components
-            .iter()
-            .flat_map(|c| c.left.iter().chain(&c.right))
-            .map(Vec::len)
+        let tuple_words = std::iter::once(self.tuple_words)
             .chain(std::iter::once(statement.public_input.len() + 2))
             .chain(
                 statement
@@ -298,28 +397,31 @@ impl Program {
             )
             .max()
             .unwrap();
+        let gkr = self.gkr.layout(&statement.counts);
+        if gkr.layers.iter().any(|s| s.x + s.y + s.z >= 63)
+            || gkr.outputs.iter().flatten().any(|s| s.x + y + s.z >= 63)
+        {
+            return Err(fail("GKR dimension"));
+        }
         Ok(Layout {
             x,
             y,
             z,
             product,
-            depth: self
-                .components
-                .iter()
-                .map(|c| c.layers.len())
-                .max()
-                .unwrap(),
+            depth: gkr.layers.len(),
             tuple_words,
             stack_log,
             words,
             offsets,
+            keccak: self.components.iter().map(|c| c.keccak).collect(),
+            gkr,
         })
     }
 }
 
 impl Statement {
     pub fn digest(&self) -> Result<Digest> {
-        let mut bytes = b"rcs/statement/v4\0".to_vec();
+        let mut bytes = b"rcs/statement/v10\0".to_vec();
         bytes.extend(serde_json::to_vec(self)?);
         Ok(Digest(keccak256::hash(&bytes)))
     }

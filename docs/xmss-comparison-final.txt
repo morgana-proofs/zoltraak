@@ -1,0 +1,85 @@
+RCS v10 versus experimental LeanVM XMSS
+=====================================
+
+RCS uses the compact 24-round construction: two Keccak components with their
+shared core, within-block field-table jobs, parallel signature computation and
+parallel witness binding. LeanVM uses ExperimentalProver and OutputClaims::All.
+
+Full witness generation/execution plus proof, in milliseconds.
+Each cell is the mean across fixture medians; compilation, fixture
+creation, the final to_bytes call and verification are excluded.
+
+signatures threads   RCS ms   LeanVM ms   RCS speedup   RCS scaling   LeanVM scaling
+        16       1   118.52      204.14         1.72x         1.00x            1.00x
+        16       8    41.30       59.69         1.45x         2.87x            3.42x
+        32       1   170.40      309.32         1.82x         1.00x            1.00x
+        32       8    53.86       82.79         1.54x         3.16x            3.74x
+        64       1   268.06      418.78         1.56x         1.00x            1.00x
+        64       8    80.61      103.97         1.29x         3.33x            4.03x
+
+RCS speedup = LeanVM time / RCS time. Scaling uses the same backend
+and signature count at one thread as its baseline.
+
+Verification medians and proof-size ranges (single-thread verification):
+signatures   RCS verify ms   LeanVM verify ms   RCS proof bytes   LeanVM proof bytes
+        16            8.82               8.93     219836-225340        225112-229208
+        32            8.78               8.82     230432-236128        212844-215348
+        64            9.17               8.88     240176-244784        241476-245636
+
+Method
+------
+Fixture offsets: [0, 17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255, 272, 289, 306, 323, 340, 357, 374, 391, 408, 425, 442, 459, 476, 493].
+One warmup and 3 measured proofs per fixture/backend/thread count.
+Pairs run sequentially in a shuffled order; each configuration has balanced
+backend order across fixtures. There are no concurrent benchmark processes.
+The warmup proof is fully verified. Every timed proof must be byte-identical
+to it. Each backend's proof hashes also match across all thread counts.
+Both backends have identical hashes of public keys, messages and private
+signatures. All input claims are distinct, so LeanVM cannot deduplicate them.
+The fixtures alter the final top sibling of native-verifier-valid known-answer
+signatures and recompute the public root. Signing is not benchmarked.
+
+Both backends use one native release binary, LeanVM Jemalloc, 125-bit
+security parameters and log_inv_rate=1. LeanVM uses ExperimentalProver
+and OutputClaims::All. RCS includes solve, commitment, product, GKR, joint
+binding, ring switching, packed jagging and PCS. LeanVM includes hints,
+guest execution and its complete aggregation proof.
+
+Affinity policy: none. Eligible CPU masks: pool 1: CPUs 0-27; pool 8: CPUs 0-27.
+Worker counts include the dispatcher.
+Machine: 13th Gen Intel(R) Core(TM) i9-13980HX; 28 guest CPUs; hypervisor KVM.
+Guest CPU affinity does not identify host physical cores or exclude host
+interference. Multithread scaling is specific to this VM and workload.
+Independent fixtures vary Fiat-Shamir grinding searches; rerunning a fixed
+fixture repeats its nonces. Raw per-fixture results retain that variation.
+All clocks are std::time::Instant; primary runs have tracing disabled.
+
+Validation and paired comparison
+-------------------------------
+The run completed 360 processes, each with one verified warmup and three
+measured proofs: 1,080 measured proofs in total and 180 unique verified proofs.
+Source hashes and the benchmark-script hash match the frozen metadata.
+
+Paired fixture bootstrap 95% intervals for LeanVM time / RCS time:
+signatures threads   ratio interval   fixtures where RCS is faster
+        16       1      1.60-1.85                 30/30
+        16       8      1.38-1.51                 30/30
+        32       1      1.70-1.94                 30/30
+        32       8      1.46-1.62                 30/30
+        64       1      1.51-1.63                 30/30
+        64       8      1.23-1.35                 28/30
+
+These intervals resample the thirty matched fixtures 10,000 times, seed 57,
+and use the ratio of mean fixture medians. They describe variation within
+this run; they do not measure uncertainty from a different host or VM load.
+Exact statistics are in runs/paired-analysis.json below. The parent output
+directory also contains validation.json, the benchmark script and source.tar.
+
+Reproduction
+------------
+RUSTFLAGS='-C target-cpu=native' cargo build --release --offline --locked --all-features --example xmss -j 2
+python3 scripts/bench_xmss.py --binary target/release/examples/xmss --output .local/final-vs-leanvm-16-32-64/runs --report docs/xmss-comparison-final.txt --counts 16 32 64 --threads 1 8 --fixtures 30 --repeats 3 --affinity none --build-features prover,bench,leanvm-comparison,profile-verifier
+
+Donor revision: 43728bca6cfc589cff7c400f05775891d84f6ad0.
+Frozen binary SHA256: 91cfc7286fe4276674337dc8e53bb54f4bb984e17d2b39ab9c60185189fc0936.
+Raw JSON, commands, machine and source metadata: /home/user/Programming/rcs/.local/final-vs-leanvm-16-32-64/runs

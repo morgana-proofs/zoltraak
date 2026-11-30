@@ -126,7 +126,7 @@ fn component(height: usize) -> Component {
 pub fn program(height: usize) -> Program {
     assert!(height < 32);
     Program {
-        version: 4,
+        version: crate::PROTOCOL_VERSION,
         entry: height as u32,
         components: (0..=height).map(component).collect(),
     }
@@ -142,7 +142,9 @@ pub fn solve(leaves: &[[u8; 32]]) -> (Program, Statement, crate::prover::Executi
     assert!(leaves.len().is_power_of_two());
     let height = leaves.len().ilog2() as usize;
     let p = program(height);
-    let mut execution = Execution::new(&crate::prover::CompiledProgram::new(&p));
+    // This program family depends on tree height; choose its domain once at construction.
+    let domain = p.digest().expect("serializable public program");
+    let mut execution = Execution::new(&crate::prover::CompiledProgram::new(&p, domain));
     fn subtree(
         leaves: &[[u8; 32]],
         base: usize,

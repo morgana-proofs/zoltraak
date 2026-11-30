@@ -19,10 +19,11 @@ pub struct Tile {
     pub terms: Vec<[Edge; 8]>,
 }
 
+// Only the GFNI skip path reads these tiles; other kernels use the edge cofactors.
+#[cfg_attr(not(target_feature = "gfni"), allow(dead_code))]
 pub struct CycleTile {
     pub sources: Vec<[usize; 8]>,
     pub weights: Vec<[usize; 8]>,
-    pub live: usize,
 }
 
 // A path is a cycle with a zero closing edge. Normalize short degree-two components so
@@ -103,7 +104,6 @@ fn short_cycles(
                 weights: (0..n)
                     .map(|j| std::array::from_fn(|k| chunk.get(k).map_or(usize::MAX, |c| c.1[j])))
                     .collect(),
-                live: chunk.len(),
             });
         }
     }

@@ -12,6 +12,27 @@ type Pair = (usize, usize);
 type Shape = (usize, Vec<Vec<usize>>);
 pub(super) type PlanCache = HashMap<Shape, Arc<LinearPlan>>;
 
+pub(super) trait Bits: Copy {
+    fn zero() -> Self;
+    fn xor(self, other: Self) -> Self;
+}
+impl Bits for u16 {
+    fn zero() -> Self {
+        0
+    }
+    fn xor(self, other: Self) -> Self {
+        self ^ other
+    }
+}
+impl Bits for [u64; 8] {
+    fn zero() -> Self {
+        [0; 8]
+    }
+    fn xor(self, other: Self) -> Self {
+        xor8(self, other)
+    }
+}
+
 pub(super) struct LinearPlan {
     inputs: usize,
     nodes: Vec<Vec<usize>>,
@@ -223,25 +244,25 @@ impl AffinePlan {
             self.linear.inputs,
         )
     }
-    pub fn node(&self, workspace: &[[u64; 8]], node: usize) -> [u64; 8] {
+    pub fn node<T: Bits>(&self, workspace: &[T], node: usize) -> T {
         workspace[node]
     }
-    pub fn evaluate(&self, workspace: &mut [[u64; 8]]) {
+    pub fn evaluate<T: Bits>(&self, workspace: &mut [T]) {
         let plan = &self.linear;
-        workspace[plan.inputs] = [0; 8];
+        workspace[plan.inputs] = T::zero();
         for (i, terms) in plan.nodes.iter().enumerate() {
             let mut value = workspace[terms[0]];
             for &v in &terms[1..] {
-                value = xor8(value, workspace[v]);
+                value = value.xor(workspace[v]);
             }
             workspace[plan.inputs + 1 + i] = value;
         }
     }
     #[inline(always)]
-    pub fn output(&self, workspace: &[[u64; 8]], r: usize, mask: [u64; 8]) -> [u64; 8] {
+    pub fn output<T: Bits>(&self, workspace: &[T], r: usize, mask: T) -> T {
         let value = workspace[self.linear.outputs[r]];
         if self.constants[r] {
-            xor8(value, mask)
+            value.xor(mask)
         } else {
             value
         }

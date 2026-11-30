@@ -1,5 +1,7 @@
 #![cfg(feature = "prover")]
 
+const DOMAIN: rcs::Digest = rcs::Digest([3; 32]);
+
 use primitives::{field::F128, multilinear::eq_table};
 use rcs::description::{AffineBit, Layer, Layout};
 use rcs::prover::{Execution, ProverState, witness::DenseWitness};
@@ -154,7 +156,7 @@ fn generic_paths_cycles_and_fanout_bind_arbitrary_affine_operands() {
         .right
         .push(vec![rcs::description::WordSource::Constant(0); 2]);
     let program = Program {
-        version: 4,
+        version: rcs::PROTOCOL_VERSION,
         entry: 0,
         components,
     };
@@ -166,7 +168,8 @@ fn generic_paths_cycles_and_fanout_bind_arbitrary_affine_operands() {
         read_once: Vec::new(),
         log_inv_rate: 1,
     };
-    let compiled = rcs::prover::CompiledProgram::new(&program);
+    let compiled = rcs::prover::CompiledProgram::new(&program, DOMAIN);
+    let verifier = rcs::Verifier::new(&program, DOMAIN).unwrap();
     let mut execution = Execution::new(&compiled);
     let mut last = None;
     for (c, component) in program.components.iter().enumerate() {
@@ -194,13 +197,13 @@ fn generic_paths_cycles_and_fanout_bind_arbitrary_affine_operands() {
         }
     }
     let proof = rcs::prover::prove(&program, &statement, &mut execution).unwrap();
-    rcs::verify(&program, &statement, &proof).unwrap();
+    verifier.verify(&statement, &proof).unwrap();
     execution
         .witness_mut::<DenseWitness>(last.unwrap())
         .words_mut()[1]
         .0 ^= 1;
     let proof = rcs::prover::prove(&program, &statement, &mut execution).unwrap();
-    assert!(rcs::verify(&program, &statement, &proof).is_err());
+    assert!(verifier.verify(&statement, &proof).is_err());
 }
 
 fn ceil_log(n: usize) -> usize {
@@ -258,7 +261,7 @@ fn component(words: u32, width: usize, depth: usize) -> Component {
 fn partial_blocks_empty_components_and_fused_tail_match_the_input_oracle() {
     parallel::set_num_threads(1);
     let program = Program {
-        version: 4,
+        version: rcs::PROTOCOL_VERSION,
         entry: 0,
         components: vec![
             component(1, 17, 1),
@@ -269,7 +272,7 @@ fn partial_blocks_empty_components_and_fused_tail_match_the_input_oracle() {
     program.validate().unwrap();
     // Odd wire widths, unequal depths, zero components, and both parities of the fused tail.
     for counts in [[0, 0, 0], [0, 1, 17], [31, 65, 513], [1025, 0, 2049]] {
-        let mut execution = Execution::new(&rcs::prover::CompiledProgram::new(&program));
+        let mut execution = Execution::new(&rcs::prover::CompiledProgram::new(&program, DOMAIN));
         let mut data = Vec::new();
         let mut offsets = Vec::new();
         let mut words = 0;
@@ -302,6 +305,8 @@ fn partial_blocks_empty_components_and_fused_tail_match_the_input_oracle() {
                 tuple_words: 2,
                 words,
                 offsets: offsets.clone(),
+                keccak: vec![],
+                gkr: rcs::gkr_layout::GkrLayout::new(&program, &counts),
                 stack_log: ceil_log(words).max(leanvm_verifier::MIN_STACKED_LOG),
             };
             let statement = Statement {
@@ -323,15 +328,17 @@ fn partial_blocks_empty_components_and_fused_tail_match_the_input_oracle() {
                 Digest([0; 32]),
                 true,
             );
-            let claim =
-                rcs::verifier::gkr::verify(&mut reader, &program, &statement, &layout).unwrap();
+            let claim = rcs::verifier::gkr::verify(
+                &mut reader,
+                &program,
+                &statement,
+                &layout,
+                &rcs::verifier::coefficients::PreparedBoundaryMaps::new(&program),
+            )
+            .unwrap();
             reader.finish().unwrap();
-            assert_eq!(claim.len(), expected.len());
-            for (a, b) in claim.iter().zip(&expected) {
-                assert_eq!(a.point, b.point);
-                assert_eq!(a.values, b.values);
-            }
-            let claim = &claim[0];
+            assert_eq!(claim.point, expected.point);
+            assert_eq!(claim.values, expected.values);
 
             // Authenticate against the original instance-major words, independently of packed storage.
             let point = claim
@@ -340,7 +347,7 @@ fn partial_blocks_empty_components_and_fused_tail_match_the_input_oracle() {
                 .map(|x| F128::new(x.c0, x.c1))
                 .collect::<Vec<_>>();
             let word_vars = layout.x - 6;
-            let instance_vars = rcs::verifier::gkr::instance_vars(&layout);
+            let instance_vars = layout.y;
             let x = eq_table(&point[..word_vars]);
             let y = eq_table(&point[word_vars..word_vars + instance_vars]);
             let z = eq_table(&point[word_vars + instance_vars..]);
@@ -397,13 +404,13 @@ fn affine_boundaries_and_linear_only_layers_share_the_committed_witness() {
         });
     }
     let mut program = Program {
-        version: 4,
+        version: rcs::PROTOCOL_VERSION,
         entry: 0,
         components,
     };
     program.validate().unwrap();
     let counts = vec![0, 1, 513];
-    let mut execution = Execution::new(&rcs::prover::CompiledProgram::new(&program));
+    let mut execution = Execution::new(&rcs::prover::CompiledProgram::new(&program, DOMAIN));
     for (c, &count) in counts.iter().enumerate() {
         for i in 0..count {
             execution.spawn(
@@ -437,13 +444,15 @@ fn affine_boundaries_and_linear_only_layers_share_the_committed_witness() {
         tuple_words: 2,
         words: 1541,
         offsets: vec![0, 0, 2],
+        keccak: vec![],
+        gkr: rcs::gkr_layout::GkrLayout::new(&program, &statement.counts),
         stack_log: 14,
     };
     for valid in [true, false] {
         let mut writer = ProverState::from_label(b"affine-boundaries");
-        let openings =
+        let opening =
             rcs::prover::gkr::prove(&mut writer, &program, &statement, &layout, &mut execution);
-        assert_eq!(openings.len(), 2);
+        assert_eq!(opening.point.len(), layout.word_vars());
         let proof = writer.into_proof();
         let mut reader = ProofTranscript::new(
             &proof,
@@ -451,7 +460,13 @@ fn affine_boundaries_and_linear_only_layers_share_the_committed_witness() {
             Digest([0; 32]),
             true,
         );
-        let verified = rcs::verifier::gkr::verify(&mut reader, &program, &statement, &layout);
+        let verified = rcs::verifier::gkr::verify(
+            &mut reader,
+            &program,
+            &statement,
+            &layout,
+            &rcs::verifier::coefficients::PreparedBoundaryMaps::new(&program),
+        );
         if valid {
             verified.unwrap();
             reader.finish().unwrap();

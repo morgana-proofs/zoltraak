@@ -438,3 +438,15 @@ impl Layout {
         self.product.variables
     }
 }
+
+/// Bind the checks backend while keeping the shared program description format.
+pub(crate) fn proof_domain(digest: Digest) -> Digest {
+    #[cfg(feature = "flock")]
+    {
+        let mut domain = b"rcs/proof/v4/flock\0".to_vec();
+        domain.extend(digest.0);
+        Digest(keccak256::hash(&domain))
+    }
+    #[cfg(not(feature = "flock"))]
+    digest
+}

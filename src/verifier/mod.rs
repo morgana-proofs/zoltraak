@@ -66,6 +66,7 @@ impl<'a> Verifier<'a> {
             self.boundary_maps
                 .selection(&statement.counts, &layout, &permutation, lambda);
         let mut claims = vec![selection];
+        #[cfg(not(feature = "flock"))]
         claims.extend(gkr::reduce(
             &mut transcript,
             program,
@@ -73,6 +74,8 @@ impl<'a> Verifier<'a> {
             &layout,
             &self.boundary_maps,
         )?);
+        #[cfg(feature = "flock")]
+        claims.extend(crate::flock::verify(&mut transcript, program, statement, &layout)?);
         let bits = multiclaim::reduce(&mut transcript, &claims, &layout)?;
         let packed = ring_switch::verify(&mut transcript, &layout, &bits)?;
         let dense = jagged::verify(&mut transcript, program, statement, &layout, &packed)?;

@@ -1,6 +1,9 @@
 use fiat_shamir::{ProverState, Sequential};
+#[cfg(not(feature = "flock"))]
 use rcs::boolean::BooleanClaim;
-use rcs::transcript::{ONE, ProofTranscript, ZERO, dot, eq_kernel, grinding_bits, poly_eval};
+#[cfg(not(feature = "flock"))]
+use rcs::transcript::{ONE, dot, eq_kernel};
+use rcs::transcript::{ProofTranscript, ZERO, grinding_bits, poly_eval};
 use rcs::{E, Proof};
 
 #[test]
@@ -39,6 +42,7 @@ fn sumcheck_uses_characteristic_two_and_binds_every_message() {
 }
 
 #[test]
+#[cfg(not(feature = "flock"))]
 fn rmfe_quadratic_reduction_checks_three_independent_operands() {
     use leanvm_verifier::keccak::{PRODUCT_BITS, RMFE_EMBED};
     let (a, b, c) = (0x9a57u16, 0x5ce3u16, 0x197bu16);

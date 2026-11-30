@@ -6,6 +6,8 @@
 
 pub mod boolean;
 pub mod claims;
+#[cfg(feature = "flock")]
+mod flock;
 pub mod compiler;
 pub mod description;
 pub mod error;

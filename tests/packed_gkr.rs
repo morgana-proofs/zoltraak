@@ -1,4 +1,4 @@
-#![cfg(feature = "prover")]
+#![cfg(all(feature = "prover", not(feature = "flock")))]
 
 const DOMAIN: rcs::Digest = rcs::Digest([3; 32]);
 

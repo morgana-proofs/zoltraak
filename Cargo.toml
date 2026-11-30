@@ -8,6 +8,7 @@ description = "Recursive constraint systems over Boolean component circuits"
 
 [features]
 default = ["prover"]
+flock = []
 prover = ["dep:primitives", "dep:pcs", "dep:parallel", "dep:donor", "dep:tracing", "dep:lean_xmss"]
 bench = ["prover", "dep:allocator"]
 leanvm-comparison = ["bench", "dep:leanvm_aggregation", "dep:leanvm_experimental_core"]

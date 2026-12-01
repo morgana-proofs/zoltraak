@@ -1,14 +1,15 @@
 //! Optimized Flock checks sharing A with the native RCS and PCS reductions.
 
+#[cfg(feature = "prover")]
+mod packed;
 mod witness;
 
 use bincode::Options;
 use flock_core::challenger::{Challenger, FsChallenger};
 use flock_core::field::F128;
 use flock_core::lincheck::{
-    self, LincheckGrinding, LincheckProof, QuirkyPoint, SkipPoint, SparseMatrixCircuit,
+    self, LincheckCircuit, LincheckGrinding, LincheckProof, QuirkyPoint, SkipPoint,
 };
-use flock_core::r1cs::SparseBinaryMatrix;
 use flock_core::zerocheck::{self, ZerocheckGrinding, ZerocheckProof};
 use serde::{Deserialize, Serialize};
 
@@ -16,22 +17,42 @@ use crate::description::{AffineBit, Component, Layout};
 use crate::witness_claim::WitnessClaim;
 use crate::{E, Error, Program, Result, Statement};
 
-struct Matrices {
-    a: SparseBinaryMatrix,
-    b: SparseBinaryMatrix,
+struct Checks {
     constant: usize,
     k_log: usize,
-    m: usize,
+}
+
+/// Count-independent dimensions and constant-wire locations, prepared once per program.
+pub(crate) struct PreparedChecks {
+    checks: Vec<std::result::Result<Checks, &'static str>>,
+}
+
+impl PreparedChecks {
+    pub(crate) fn new(program: &Program) -> Self {
+        Self {
+            checks: program.components.iter().map(Checks::new).collect(),
+        }
+    }
+
+    fn component(&self, index: usize) -> Result<&Checks> {
+        self.checks[index]
+            .as_ref()
+            .map_err(|&name| Error::Reduction(name))
+    }
+}
+
+fn require(ok: bool, name: &'static str) -> std::result::Result<(), &'static str> {
+    if ok { Ok(()) } else { Err(name) }
 }
 
 fn identity(row: &AffineBit, index: usize) -> bool {
     !row.constant && row.terms == [index as u32]
 }
 
-impl Matrices {
-    fn new(component: &Component, count: usize) -> Result<Self> {
+impl Checks {
+    fn new(component: &Component) -> std::result::Result<Self, &'static str> {
         let bits = component.witness_words as usize * 64;
-        crate::error::require(
+        require(
             component.initial.len() == bits
                 && component
                     .initial
@@ -42,7 +63,7 @@ impl Matrices {
             "Flock flat component",
         )?;
         let layer = &component.layers[0];
-        crate::error::require(
+        require(
             layer.left.len() == bits
                 && layer
                     .add
@@ -62,36 +83,18 @@ impl Matrices {
             .iter()
             .zip(&layer.right)
             .position(|(a, b)| a.constant && a.terms.is_empty() && b.constant && b.terms.is_empty())
-            .ok_or(Error::Reduction("Flock constant-one wire"))?;
+            .ok_or("Flock constant-one wire")?;
         let k = bits.next_power_of_two().max(128);
         let k_log = k.ilog2() as usize;
-        let n_log = count.next_power_of_two().ilog2() as usize;
-        let m = (k_log + n_log.max(3)).max(zerocheck::K_SKIP + 7);
-        let matrix = |rows: &[AffineBit]| {
-            let mut indices = rows
-                .iter()
-                .map(|row| {
-                    let mut terms = row.terms.iter().map(|&i| i as usize).collect::<Vec<_>>();
-                    if row.constant {
-                        terms.push(constant);
-                    }
-                    terms
-                })
-                .collect::<Vec<_>>();
-            indices.resize_with(k, Vec::new);
-            SparseBinaryMatrix::new(k, k, indices)
-        };
-        Ok(Self {
-            a: matrix(&layer.left),
-            b: matrix(&layer.right),
-            constant,
-            k_log,
-            m,
-        })
+        Ok(Self { constant, k_log })
     }
 
-    fn circuit(&self) -> SparseMatrixCircuit<'_> {
-        SparseMatrixCircuit::new(&self.a, &self.b).with_const_pin(Some(self.constant))
+    fn circuit<'a>(&self, component: &'a Component) -> ComponentCircuit<'a> {
+        ComponentCircuit {
+            layer: &component.layers[0],
+            constant: self.constant,
+            k: 1 << self.k_log,
+        }
     }
 
     fn point(&self, skip: SkipPoint, rest: &[F128]) -> QuirkyPoint {
@@ -103,9 +106,64 @@ impl Matrices {
         }
     }
 
-    fn proof_limit(&self) -> u64 {
+    fn m(&self, count: usize) -> usize {
+        let n_log = count.next_power_of_two().ilog2() as usize;
+        (self.k_log + n_log.max(3)).max(zerocheck::K_SKIP + 7)
+    }
+
+    fn proof_limit(&self, m: usize) -> u64 {
         // The two proofs contain O(log(domain)) scalars and a 64-scalar skip vector.
-        4096 + 1024 * self.m as u64
+        4096 + 1024 * m as u64
+    }
+}
+
+/// Lincheck reads the component's existing wiring, with no copied matrices.
+struct ComponentCircuit<'a> {
+    layer: &'a crate::description::Layer,
+    constant: usize,
+    k: usize,
+}
+
+impl ComponentCircuit<'_> {
+    fn scatter(&self, rows: &[AffineBit], weights: &[F128], scale: F128, out: &mut [F128]) {
+        for (row, &weight) in rows.iter().zip(weights) {
+            if weight == F128::ZERO {
+                continue;
+            }
+            let weight = if scale == F128::ONE {
+                weight
+            } else {
+                scale * weight
+            };
+            for &column in &row.terms {
+                out[column as usize] += weight;
+            }
+            if row.constant {
+                out[self.constant] += weight;
+            }
+        }
+    }
+}
+
+impl LincheckCircuit for ComponentCircuit<'_> {
+    fn n_cols(&self) -> usize {
+        self.k
+    }
+    fn fold_alpha_batched(&self, alpha: F128, weights: &[F128]) -> Vec<F128> {
+        let mut out = vec![F128::ZERO; self.k];
+        self.scatter(&self.layer.left, weights, alpha, &mut out);
+        self.scatter(&self.layer.right, weights, F128::ONE, &mut out);
+        out
+    }
+    fn fold_split(&self, weights: &[F128]) -> (Vec<F128>, Vec<F128>) {
+        let mut a = vec![F128::ZERO; self.k];
+        let mut b = vec![F128::ZERO; self.k];
+        self.scatter(&self.layer.left, weights, F128::ONE, &mut a);
+        self.scatter(&self.layer.right, weights, F128::ONE, &mut b);
+        (a, b)
+    }
+    fn const_pin_col(&self) -> Option<usize> {
+        Some(self.constant)
     }
 }
 
@@ -174,70 +232,31 @@ pub(crate) fn prove(
 ) -> Result<Vec<WitnessClaim<primitives::field::F128>>> {
     let _span = tracing::info_span!("Flock checks").entered();
     let mut claims = Vec::new();
-    for (index, (component, &count)) in program.components.iter().zip(&statement.counts).enumerate()
-    {
+    for (index, &count) in statement.counts.iter().enumerate() {
         if count == 0 {
             continue;
         }
-        let matrices = Matrices::new(component, count as usize)?;
-        let k = 1usize << matrices.k_log;
-        let mut packed = vec![F128::ZERO; 1usize << (matrices.m - 7)];
+        let checks = execution.compiled().flock_checks().component(index)?;
+        let m = checks.m(count as usize);
         let witnesses = &execution.components[index].instances;
-        for (instance, witness) in witnesses.iter().enumerate() {
-            for (word, value) in witness.words().iter().enumerate() {
-                let slot = instance * (k / 128) + word / 2;
-                if word % 2 == 0 {
-                    packed[slot].lo = value.0;
-                } else {
-                    packed[slot].hi = value.0;
-                }
-            }
-        }
-        for instance in witnesses.len()..(1usize << (matrices.m - matrices.k_log)) {
-            let (head, tail) = packed.split_at_mut(instance * (k / 128));
-            tail[..k / 128].copy_from_slice(&head[..k / 128]);
-        }
-        let bytes = |values: &[F128]| {
-            values
-                .iter()
-                .flat_map(|value| {
-                    value
-                        .lo
-                        .to_le_bytes()
-                        .into_iter()
-                        .chain(value.hi.to_le_bytes())
-                })
-                .collect::<Vec<_>>()
-        };
-        let z = bytes(&packed);
-        let a = bytes(&flock_core::r1cs::apply_block_diag_packed(
-            &matrices.a,
-            &packed,
-            matrices.m,
-            matrices.k_log,
-        ));
-        let b = bytes(&flock_core::r1cs::apply_block_diag_packed(
-            &matrices.b,
-            &packed,
-            matrices.m,
-            matrices.k_log,
-        ));
+        let packed::Inputs { a, b, z, linear } =
+            packed::generate(&program.components[index], checks, m, witnesses);
         let mut challenger = challenger(crate::prover::scalar(transcript.sample()), index);
         let (zero, zero_claim) = zerocheck::prove_packed_with_grinding(
             &a,
             &b,
             &z,
-            matrices.m,
+            m,
             ZerocheckGrinding::per_challenge_128(),
             &mut challenger,
         );
-        let ab_point = matrices.point(SkipPoint::Phi8(zero_claim.z), &zero_claim.mlv_challenges);
+        let ab_point = checks.point(SkipPoint::Phi8(zero_claim.z), &zero_claim.mlv_challenges);
         let (linear, linear_claim) = lincheck::prove_with_grinding(
-            &lincheck::pack_z_lincheck_from_packed(&packed, matrices.m, matrices.k_log),
-            matrices.m,
-            matrices.k_log,
+            &linear,
+            m,
+            checks.k_log,
             6,
-            &matrices.circuit(),
+            &checks.circuit(&program.components[index]),
             &ab_point,
             LincheckGrinding::per_challenge_128(),
             &mut challenger,
@@ -256,7 +275,7 @@ pub(crate) fn prove(
             linear_claim.w,
             witnesses,
         )?);
-        let point = matrices.point(SkipPoint::Phi8(zero_claim.z), &zero_claim.r_rest);
+        let point = checks.point(SkipPoint::Phi8(zero_claim.z), &zero_claim.r_rest);
         claims.extend(witness::prove(
             transcript,
             layout,
@@ -278,6 +297,7 @@ pub(crate) fn verify(
     program: &Program,
     statement: &Statement,
     layout: &Layout,
+    prepared: &PreparedChecks,
 ) -> Result<Vec<WitnessClaim<E>>> {
     let mut claims = Vec::new();
     for (index, (component, &count)) in program.components.iter().zip(&statement.counts).enumerate()
@@ -285,22 +305,23 @@ pub(crate) fn verify(
         if count == 0 {
             continue;
         }
-        let matrices = Matrices::new(component, count as usize)?;
+        let checks = prepared.component(index)?;
+        let m = checks.m(count as usize);
         let mut challenger = challenger(transcript.sample(), index);
-        let proof = read_proof(transcript, matrices.proof_limit())?;
+        let proof = read_proof(transcript, checks.proof_limit(m))?;
         let zero = zerocheck::verify_with_grinding(
-            matrices.m,
+            m,
             &proof.zero,
             ZerocheckGrinding::per_challenge_128(),
             &mut challenger,
         )
         .map_err(|_| Error::Reduction("Flock zerocheck"))?;
-        let ab_point = matrices.point(SkipPoint::Phi8(zero.z), &zero.mlv_challenges);
+        let ab_point = checks.point(SkipPoint::Phi8(zero.z), &zero.mlv_challenges);
         let linear = lincheck::verify_with_grinding(
-            matrices.m,
-            matrices.k_log,
+            m,
+            checks.k_log,
             6,
-            &matrices.circuit(),
+            &checks.circuit(component),
             &ab_point,
             zero.a_eval,
             zero.b_eval,
@@ -323,7 +344,7 @@ pub(crate) fn verify(
             &point,
             linear.w,
         )?);
-        let point = matrices.point(SkipPoint::Phi8(zero.z), &zero.r_rest);
+        let point = checks.point(SkipPoint::Phi8(zero.z), &zero.r_rest);
         claims.extend(witness::verify(
             transcript,
             layout,

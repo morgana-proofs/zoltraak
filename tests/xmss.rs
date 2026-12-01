@@ -18,6 +18,15 @@ fn xmss_private_signatures_bind_read_once_claims_and_reject_forged_witnesses() {
             std::slice::from_ref(&signature),
         )
         .unwrap();
+    #[cfg(feature = "flock")]
+    for (id, state) in execution.components.iter().enumerate() {
+        for witness in &state.instances {
+            assert!(
+                witness.check_operands().is_some(),
+                "component {id} must retain its operands"
+            );
+        }
+    }
     assert_eq!(statement.public_input, vec![1]);
     assert_eq!(statement.read_once, vec![claim.words()]);
     assert!(statement.initial_ram.is_empty() && statement.final_ram.is_empty());

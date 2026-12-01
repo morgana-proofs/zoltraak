@@ -82,6 +82,29 @@ fn set(words: &mut [u64], index: u32, bit: u64) {
     *word = (*word & !(1u64 << (index % 64))) | (bit << (index % 64));
 }
 
+/// Operands retained while generating a witness; absent on the native backend.
+#[derive(Default)]
+pub struct WitnessAux {
+    #[cfg(feature = "flock")]
+    pub(crate) operands: Option<[Vec<u64>; 2]>,
+}
+
+impl WitnessAux {
+    /// Packed A*w and B*w captured during witness generation.
+    #[cfg(feature = "flock")]
+    pub fn operands(&self) -> Option<[&[u64]; 2]> {
+        self.operands
+            .as_ref()
+            .map(|ab| ab.each_ref().map(Vec::as_slice))
+    }
+}
+
+#[cfg(feature = "flock")]
+enum CheckEmission {
+    Linear(u32, AffineBit),
+    Fixed(u32, bool),
+}
+
 enum Recipe {
     Product(u32, AffineBit, AffineBit),
     Linear(u32, AffineBit),
@@ -101,6 +124,10 @@ pub struct WitnessPlan {
     pub words: usize,
     pub input_words: usize,
     recipes: Vec<Recipe>,
+    #[cfg(feature = "flock")]
+    passthrough: Vec<u64>,
+    #[cfg(feature = "flock")]
+    emissions: Vec<CheckEmission>,
 }
 impl WitnessPlan {
     pub fn allocate(&self, arguments: &[u64]) -> Vec<u64> {
@@ -110,11 +137,38 @@ impl WitnessPlan {
         words
     }
     pub fn complete(&self, words: &mut [u64]) {
+        self.complete_inner(words, None);
+    }
+
+    /// Generate derived wires and retain the operands as they are evaluated.
+    pub fn complete_retained(&self, words: &mut [u64]) -> WitnessAux {
+        #[cfg(feature = "flock")]
+        {
+            let mut operands = [vec![0; self.words], vec![0; self.words]];
+            self.complete_inner(words, Some(&mut operands));
+            self.finish_operands(words, &mut operands);
+            WitnessAux {
+                operands: Some(operands),
+            }
+        }
+        #[cfg(not(feature = "flock"))]
+        {
+            self.complete(words);
+            WitnessAux::default()
+        }
+    }
+
+    fn complete_inner(&self, words: &mut [u64], mut operands: Option<&mut [Vec<u64>; 2]>) {
         for recipe in &self.recipes {
             match recipe {
                 Recipe::Product(out, a, b) => {
-                    let v = eval(a, words) & eval(b, words);
-                    set(words, *out, v);
+                    let a = eval(a, words);
+                    let b = eval(b, words);
+                    set(words, *out, a & b);
+                    if let Some(operands) = operands.as_deref_mut() {
+                        set(&mut operands[0], *out, a);
+                        set(&mut operands[1], *out, b);
+                    }
                 }
                 Recipe::Linear(out, a) => {
                     let v = eval(a, words);
@@ -130,6 +184,27 @@ impl WitnessPlan {
                 Recipe::Increment { out, input } => {
                     let v = input.read(words).wrapping_add(1);
                     out.write(words, v);
+                }
+            }
+        }
+    }
+    #[cfg(feature = "flock")]
+    pub(crate) fn finish_operands(&self, words: &[u64], operands: &mut [Vec<u64>; 2]) {
+        for (i, &mask) in self.passthrough.iter().enumerate() {
+            operands[0][i] |= words[i] & mask;
+            operands[1][i] |= mask;
+        }
+        for emission in &self.emissions {
+            match emission {
+                CheckEmission::Linear(row, expression) => {
+                    let tmp = (words[*row as usize / 64] >> (*row % 64)) & 1;
+                    let value = eval(expression, words);
+                    set(&mut operands[0], *row, value ^ tmp);
+                    set(&mut operands[1], *row, 1);
+                }
+                CheckEmission::Fixed(row, value) => {
+                    set(&mut operands[0], *row, u64::from(*value));
+                    set(&mut operands[1], *row, u64::from(*value));
                 }
             }
         }
@@ -371,6 +446,19 @@ impl ComponentBuilder {
             .push(Recipe::Linear(one, AffineBit::constant(true)));
         let mut rows = vec![None; self.bits as usize];
         rows[one as usize] = Some((AffineBit::constant(true), AffineBit::constant(true)));
+        let generated_linear = self
+            .recipes
+            .iter()
+            .filter_map(|recipe| {
+                if let Recipe::Linear(out, expression) = recipe {
+                    let e = expression.clone().xor(AffineBit::wire(*out));
+                    Some((e.constant, e.terms))
+                } else {
+                    None
+                }
+            })
+            .collect::<std::collections::HashSet<_>>();
+        let mut emissions = vec![CheckEmission::Fixed(one, true)];
         let checks = std::mem::take(&mut self.checks);
         let mut linear = Vec::new();
         for (a, b, c) in checks {
@@ -383,6 +471,7 @@ impl ComponentBuilder {
                 rows[output] = Some((a, b));
             }
         }
+        let mut retained_identity = Vec::new();
         for expression in linear {
             if expression.terms.is_empty() && !expression.constant {
                 continue;
@@ -393,19 +482,32 @@ impl ComponentBuilder {
                 let output = expression.terms[0] as usize;
                 if rows[output].is_none() {
                     let value = AffineBit::constant(expression.constant);
+                    emissions.push(CheckEmission::Fixed(output as u32, expression.constant));
                     rows[output] = Some((value.clone(), value));
                     continue;
                 }
             }
             let temporary = self.allocate_bits(1).start;
+            if generated_linear.contains(&(expression.constant, expression.terms.clone())) {
+                // Its recipe established expression = 0. Emit (tmp, 1)
+                // through the whole-word masks rather than visiting each bit.
+                retained_identity.push(temporary);
+            } else {
+                emissions.push(CheckEmission::Linear(temporary, expression.clone()));
+            }
             rows.push(Some((
                 expression.xor(AffineBit::wire(temporary)),
                 AffineBit::wire(one),
             )));
         }
+        let mut passthrough = vec![0u64; self.bits.div_ceil(64) as usize];
+        for row in retained_identity {
+            passthrough[row as usize / 64] |= 1 << (row % 64);
+        }
         // Every unused witness coordinate has a tautological identity-C row.
         for (index, row) in rows.iter_mut().enumerate() {
             if row.is_none() {
+                passthrough[index / 64] |= 1 << (index % 64);
                 *row = Some((AffineBit::wire(index as u32), AffineBit::wire(one)));
             }
         }
@@ -432,6 +534,8 @@ impl ComponentBuilder {
                 words: bits / 64,
                 input_words: self.inputs,
                 recipes: self.recipes,
+                passthrough,
+                emissions,
             },
         }
     }

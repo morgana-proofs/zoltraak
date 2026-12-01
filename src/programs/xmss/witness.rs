@@ -47,8 +47,8 @@ impl Solver<'_> {
                 .collect(),
         }
     }
-    fn push(&mut self, id: usize, frame: Vec<u64>) {
-        self.frames[id].push(Box::new(DenseWitness::new(frame)));
+    fn push(&mut self, id: usize, witness: DenseWitness) {
+        self.frames[id].push(Box::new(witness));
     }
     fn frame(&self, id: usize, args: &[u64]) -> Vec<u64> {
         match &self.model.functions[id].plan {
@@ -60,6 +60,14 @@ impl Solver<'_> {
         if let Some(plan) = &self.model.functions[id].plan {
             plan.complete(frame);
         }
+    }
+    fn complete_retained(&self, id: usize, frame: &mut [u64]) -> crate::compiler::WitnessAux {
+        self.model.functions[id]
+            .plan
+            .as_ref()
+            .map_or_else(crate::compiler::WitnessAux::default, |plan| {
+                plan.complete_retained(frame)
+            })
     }
     fn calls(&self, id: usize, frame: &[u64]) -> Vec<(usize, Vec<u64>)> {
         let read = |source: &WordSource| source.evaluate(frame);
@@ -76,7 +84,7 @@ impl Solver<'_> {
             .collect()
     }
     fn add(&mut self, id: usize, mut frame: Vec<u64>) {
-        self.complete(id, &mut frame);
+        let aux = self.complete_retained(id, &mut frame);
         // The controller already holds the native hash result. Materialize its
         // common short-permutation frame from the actual circuit call, avoiding
         // a second implementation of the address and padding conventions.
@@ -85,7 +93,7 @@ impl Solver<'_> {
                 self.permutation(target, args);
             }
         }
-        self.push(id, frame);
+        self.push(id, DenseWitness::completed(frame, aux));
     }
 
     fn permutation(&mut self, id: usize, arguments: Vec<u64>) {
@@ -98,14 +106,14 @@ impl Solver<'_> {
         let mut state_out = state_in;
         keccak256::keccak_f(&mut state_out);
         set(&mut frame, output, &state_out);
-        self.complete(id, &mut frame);
+        let aux = self.complete_retained(id, &mut frame);
         self.push(
             c::PERMUTATION,
             super::super::keccak::permutation_witness(
                 state_out.into_iter().chain(state_in).collect(),
             ),
         );
-        self.push(id, frame);
+        self.push(id, DenseWitness::completed(frame, aux));
     }
 
     fn wots(

@@ -145,6 +145,17 @@ fn extracted_components_have_flat_checks_and_valid_witnesses() {
             assert_eq!(row.terms, vec![index as u32]);
         }
         for witness in &state.instances {
+            let ab = witness
+                .check_operands()
+                .expect("built-in witness retains operands");
+            for (side, rows) in [&layer.left, &layer.right].into_iter().enumerate() {
+                for (bit, row) in rows.iter().enumerate() {
+                    assert_eq!(
+                        (ab[side][bit / 64] >> (bit % 64)) & 1 != 0,
+                        eval(row, witness.words())
+                    );
+                }
+            }
             assert_eq!(witness.words().len(), component.witness_words as usize);
             for j in 0..layer.left.len() {
                 assert_eq!(

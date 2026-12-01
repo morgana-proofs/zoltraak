@@ -223,13 +223,11 @@ pub fn solve(leaves: &[[u8; 32]]) -> (Program, Statement, crate::prover::Executi
         for i in 0..25 {
             frame[indices[i]] = output[i];
         }
-        built.witness.complete(&mut frame);
-        execution.spawn(height, DenseWitness::new(frame));
+        let aux = built.witness.complete_retained(&mut frame);
+        execution.spawn(height, DenseWitness::completed(frame, aux));
         execution.spawn(
             permutation_id,
-            DenseWitness::new(super::keccak::permutation_witness(
-                output.into_iter().chain(input).collect(),
-            )),
+            super::keccak::permutation_witness(output.into_iter().chain(input).collect()),
         );
     }
     let root = subtree(leaves, 0, height, &mut execution, height + 1);

@@ -31,9 +31,10 @@ pub(super) fn compile() -> &'static CompiledComponent {
 /// The compiler records the destinations, so this does not depend on fixed
 /// witness offsets or change the circuit's constraints and auxiliary wires.
 #[cfg(feature = "prover")]
-pub(super) fn witness(arguments: &[u64]) -> Vec<u64> {
+pub(super) fn witness(arguments: &[u64]) -> crate::prover::witness::DenseWitness {
     let plan = compiled();
     let mut witness = plan.compiled.witness.allocate(arguments);
+    let mut operands = [vec![0; witness.len()], vec![0; witness.len()]];
     let mut state: [u64; 25] = arguments[25..].try_into().unwrap();
     for (round, layout) in plan.rounds.iter().enumerate() {
         let columns: [u64; 5] = std::array::from_fn(|x| {
@@ -48,7 +49,11 @@ pub(super) fn witness(arguments: &[u64]) -> Vec<u64> {
         }
         for lane in 0..25 {
             let row = lane / 5 * 5;
-            let product = !mapped[row + (lane + 1) % 5] & mapped[row + (lane + 2) % 5];
+            let a = !mapped[row + (lane + 1) % 5];
+            let b = mapped[row + (lane + 2) % 5];
+            operands[0][layout.products[lane].0 as usize] = a;
+            operands[1][layout.products[lane].0 as usize] = b;
+            let product = a & b;
             witness[layout.products[lane].0 as usize] = product;
             state[lane] = mapped[lane] ^ product;
         }
@@ -60,7 +65,15 @@ pub(super) fn witness(arguments: &[u64]) -> Vec<u64> {
     // Linear-check auxiliaries are zero in the allocated witness. The only
     // additional recipe needed here is the compiler's constant-one wire.
     witness[plan.constant_one / 64] |= 1 << (plan.constant_one % 64);
-    witness
+    plan.compiled
+        .witness
+        .finish_operands(&witness, &mut operands);
+    crate::prover::witness::DenseWitness::completed(
+        witness,
+        crate::compiler::WitnessAux {
+            operands: Some(operands),
+        },
+    )
 }
 
 fn build() -> Keccak {
@@ -148,6 +161,7 @@ fn build() -> Keccak {
 #[cfg(all(test, feature = "prover"))]
 mod tests {
     use super::*;
+    use crate::prover::ComponentWitness;
 
     #[test]
     fn lane_witness_matches_every_word_of_the_generic_recipe_witness() {
@@ -177,7 +191,32 @@ mod tests {
                 }
                 let mut generic = plan.compiled.witness.allocate(&arguments);
                 plan.compiled.witness.complete(&mut generic);
-                let actual = witness(&arguments);
+                let retained = witness(&arguments);
+                let actual = retained.words().iter().map(|w| w.0).collect::<Vec<_>>();
+                let reference = plan.compiled.witness.complete_retained(&mut generic);
+                assert_eq!(
+                    retained.check_operands().unwrap(),
+                    reference
+                        .operands
+                        .as_ref()
+                        .unwrap()
+                        .each_ref()
+                        .map(Vec::as_slice)
+                );
+                let ab = retained.check_operands().unwrap();
+                let layer = &plan.compiled.component.layers[0];
+                for (side, rows) in [&layer.left, &layer.right].into_iter().enumerate() {
+                    for (bit, row) in rows.iter().enumerate() {
+                        let expected = row.terms.iter().fold(u64::from(row.constant), |v, &i| {
+                            v ^ ((actual[i as usize / 64] >> (i % 64)) & 1)
+                        });
+                        assert_eq!(
+                            (ab[side][bit / 64] >> (bit % 64)) & 1,
+                            expected,
+                            "side={side}, bit={bit}"
+                        );
+                    }
+                }
                 assert_eq!(actual, generic);
                 assert_eq!(&actual[..50], &arguments);
                 let last = &plan.rounds[23].state;

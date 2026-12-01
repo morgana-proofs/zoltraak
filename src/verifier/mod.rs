@@ -25,6 +25,8 @@ pub struct Verifier<'a> {
     program_domain: Digest,
     layout: ProgramLayout,
     boundary_maps: coefficients::PreparedBoundaryMaps,
+    #[cfg(feature = "flock")]
+    flock: crate::flock::PreparedChecks,
 }
 
 impl<'a> Verifier<'a> {
@@ -32,6 +34,8 @@ impl<'a> Verifier<'a> {
         Ok(Self {
             program,
             program_domain,
+            #[cfg(feature = "flock")]
+            flock: crate::flock::PreparedChecks::new(program),
             layout: ProgramLayout::new(program)?,
             boundary_maps: coefficients::PreparedBoundaryMaps::new(program),
         })
@@ -80,7 +84,7 @@ impl<'a> Verifier<'a> {
         )?);
         #[cfg(feature = "flock")]
         claims.extend(
-            crate::flock::verify(&mut transcript, program, statement, &layout)?
+            crate::flock::verify(&mut transcript, program, statement, &layout, &self.flock)?
                 .into_iter()
                 .map(multiclaim::OpeningClaim::witness),
         );

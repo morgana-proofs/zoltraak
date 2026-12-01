@@ -9,6 +9,10 @@ use std::{any::Any, cell::RefCell, rc::Rc, sync::Arc};
 
 pub trait ComponentWitness: Any {
     fn words(&self) -> &[F64];
+    #[cfg(feature = "flock")]
+    fn check_operands(&self) -> Option<[&[u64]; 2]> {
+        None
+    }
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
 
@@ -140,18 +144,40 @@ impl ComponentProver for GenericComponentProver {
 
 pub struct DenseWitness {
     words: Vec<F64>,
+    #[cfg(feature = "flock")]
+    operands: Option<[Vec<u64>; 2]>,
 }
 impl DenseWitness {
     pub fn new(words: Vec<u64>) -> Self {
         Self {
             words: words.into_iter().map(F64).collect(),
+            #[cfg(feature = "flock")]
+            operands: None,
         }
     }
+    pub fn completed(words: Vec<u64>, _aux: crate::compiler::WitnessAux) -> Self {
+        Self {
+            words: words.into_iter().map(F64).collect(),
+            #[cfg(feature = "flock")]
+            operands: _aux.operands,
+        }
+    }
+
     pub fn words_mut(&mut self) -> &mut [F64] {
+        #[cfg(feature = "flock")]
+        {
+            self.operands = None;
+        }
         &mut self.words
     }
 }
 impl ComponentWitness for DenseWitness {
+    #[cfg(feature = "flock")]
+    fn check_operands(&self) -> Option<[&[u64]; 2]> {
+        self.operands
+            .as_ref()
+            .map(|ab| ab.each_ref().map(Vec::as_slice))
+    }
     fn words(&self) -> &[F64] {
         &self.words
     }
@@ -177,6 +203,8 @@ pub struct CompiledProgram {
     components: Arc<Vec<Arc<CompiledCircuit>>>,
     domain: crate::Digest,
     layout: Arc<ProgramLayout>,
+    #[cfg(feature = "flock")]
+    flock: Arc<crate::flock::PreparedChecks>,
 }
 impl CompiledProgram {
     pub fn new(program: &Program, domain: crate::Digest) -> Self {
@@ -190,6 +218,8 @@ impl CompiledProgram {
         }
         Self {
             domain,
+            #[cfg(feature = "flock")]
+            flock: Arc::new(crate::flock::PreparedChecks::new(program)),
             layout: Arc::new(ProgramLayout::new(program).expect("valid RCS program")),
             components: Arc::new(
                 program
@@ -200,6 +230,11 @@ impl CompiledProgram {
             ),
         }
     }
+    #[cfg(feature = "flock")]
+    pub(crate) fn flock_checks(&self) -> &crate::flock::PreparedChecks {
+        &self.flock
+    }
+
     pub fn component(&self, index: usize) -> Arc<CompiledCircuit> {
         self.components[index].clone()
     }

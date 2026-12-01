@@ -124,11 +124,11 @@ pub fn permutation_component() -> Component {
 }
 
 #[cfg(feature = "prover")]
-pub(crate) fn permutation_witness(words: Vec<u64>) -> Vec<u64> {
+pub(crate) fn permutation_witness(words: Vec<u64>) -> crate::prover::witness::DenseWitness {
     #[cfg(feature = "flock")]
     {
         super::keccak_flock::witness(&words)
     }
     #[cfg(not(feature = "flock"))]
-    words
+    crate::prover::witness::DenseWitness::new(words)
 }

@@ -320,6 +320,16 @@ basis explicitly; raw GHASH limbs are used for challenge transport only.
 The extended K encoding uses the quadratic basis [1, A::generator()] and
 explicit coefficient extraction instead of casting GHASH limbs to K words.
 
+Witness generation retains A*w and B*w while computing product operands.
+Generated linear equalities emit their known-zero residual; other checks
+emit their actual residual. Keccak captures whole-lane operands directly.
+The master's transpose64 kernel produces byte-striped lincheck inputs in
+64-instance batches. Lincheck walks the existing component wiring directly;
+no additional sparse A/B matrices are constructed or retained. Only dimensions
+and the constant-wire location are prepared per program. Raw/custom witnesses
+and witnesses changed through words_mut recompute operands from the wiring;
+mutation discards retained operands.
+
 Flock's quirky terminal claims become ordinary A-valued Boolean witness
 functionals. Original instances and the duplicated padding-instance-zero
 functional are both authenticated by the common witness binding. It combines
@@ -331,4 +341,4 @@ vendor/leanvm; README.txt there records provenance and changes. The A backend
 currently uses scalar Flock arithmetic around the portable lane kernels. The
 native B SIMD kernels remain active without flock. This implementation changes
 the challenge field and checks backend, not the PCS protocol or its security
-parameters. Performance of the new backend has not yet been benchmarked.
+parameters.

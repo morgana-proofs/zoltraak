@@ -127,10 +127,7 @@ pub fn permutation_component() -> Component {
 pub(crate) fn permutation_witness(words: Vec<u64>) -> Vec<u64> {
     #[cfg(feature = "flock")]
     {
-        let compiled = super::keccak_flock::compile();
-        let mut witness = compiled.witness.allocate(&words);
-        compiled.witness.complete(&mut witness);
-        witness
+        super::keccak_flock::witness(&words)
     }
     #[cfg(not(feature = "flock"))]
     words

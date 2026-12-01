@@ -17,8 +17,13 @@ struct RingWeight {
     bound: usize,
 }
 impl RingWeight {
+    #[cfg(any(not(feature = "flock"), test))]
     fn new(point: Vec<F128>, challenges: &[F128; 16]) -> Self {
-        let images = std::array::from_fn(|b| apply_map(coordinate_basis(b), challenges));
+        Self::scaled(point, F128::ONE, challenges)
+    }
+
+    fn scaled(point: Vec<F128>, factor: F128, challenges: &[F128; 16]) -> Self {
+        let images = std::array::from_fn(|b| apply_map(factor * coordinate_basis(b), challenges));
         let low = eq_table(&point[..point.len().min(8)]);
         Self {
             fold: RingFold::new(&images),
@@ -68,6 +73,7 @@ impl Weight for RingWeight {
     }
 }
 
+#[cfg(not(feature = "flock"))]
 pub(crate) fn prove(
     ps: &mut ProverState,
     layout: &Layout,
@@ -132,10 +138,15 @@ mod tests {
                         }
                     })
                     .collect::<Vec<_>>();
-                let mut weight = RingWeight::new(point.clone(), &challenges);
+                let factor = if special {
+                    F128::new(71, 73)
+                } else {
+                    F128::ONE
+                };
+                let mut weight = RingWeight::scaled(point.clone(), factor, &challenges);
                 let mut dense = (0..1 << variables)
                     .map(|i| {
-                        let mut power = eq_index(&point, i);
+                        let mut power = factor * eq_index(&point, i);
                         coefficients
                             .iter()
                             .map(|&c| {
@@ -182,4 +193,87 @@ mod tests {
         weight.fill((1usize << 40) + 253, &mut out);
         assert!(out.iter().any(|&v| v != F128::ZERO));
     }
+}
+
+#[cfg(feature = "flock")]
+struct BatchWeight(Vec<(F128, RingWeight)>);
+
+#[cfg(feature = "flock")]
+impl Weight for BatchWeight {
+    fn at(&self, index: usize) -> F128 {
+        self.0
+            .iter()
+            .map(|(scale, weight)| *scale * weight.at(index))
+            .sum()
+    }
+    fn fill(&self, start: usize, out: &mut [F128]) {
+        out.fill(F128::ZERO);
+        let mut scratch = vec![F128::ZERO; out.len()];
+        for (scale, weight) in &self.0 {
+            scratch.fill(F128::ZERO);
+            weight.fill(start, &mut scratch);
+            for (out, value) in out.iter_mut().zip(&scratch) {
+                *out += *scale * *value;
+            }
+        }
+    }
+    fn bind(&mut self, r: F128) {
+        for (_, weight) in &mut self.0 {
+            weight.bind(r);
+        }
+    }
+}
+
+/// Batch native and cross-field slice claims before the single packed sumcheck.
+#[cfg(feature = "flock")]
+pub(crate) fn prove_batch(
+    ps: &mut ProverState,
+    layout: &Layout,
+    execution: &Execution,
+    native: &SliceClaim,
+    flock: &[crate::flock::ring_switch::Claim],
+) -> crate::Result<EvaluationClaim> {
+    let mut claims = crate::flock::ring_switch::prove(ps, layout, execution, flock)?;
+    claims.push(crate::claims::RingClaim {
+        values: native.values,
+        terms: vec![(crate::transcript::ONE, native.point.clone())],
+    });
+    ps.grind(
+        leanvm_verifier::BATCH_GRINDING_BITS.max(crate::transcript::grinding_bits(
+            claims.len().saturating_sub(1) as u128,
+        )),
+    );
+    let challenges = std::array::from_fn(|_| ps.sample());
+    let lambda = ps.sample();
+    let mut scale = F128::ONE;
+    let mut weights = Vec::new();
+    for claim in claims {
+        for (factor, point) in claim.terms {
+            let factor = super::native(factor);
+            if factor == F128::ZERO {
+                continue;
+            }
+            let weight = RingWeight::scaled(native_point(&point), factor, &challenges);
+            weights.push((scale, weight));
+        }
+        scale *= lambda;
+    }
+    let word_vars = layout.x - 6;
+    let pieces =
+        execution
+            .components
+            .iter()
+            .enumerate()
+            .flat_map(|(c, state)| {
+                state.instances.iter().enumerate().map(move |(i, witness)| {
+                    ((((c << layout.y) + i) << word_vars), witness.words())
+                })
+            });
+    let mut witness = PaddedPolynomial::from_words(layout.word_vars(), pieces);
+    let (point, value) = prove_product(ps, &mut witness, &mut BatchWeight(weights));
+    ps.add_scalar(value);
+    Ok(EvaluationClaim {
+        point: point.into_iter().map(scalar).collect(),
+        value: scalar(value),
+    })
 }

@@ -303,3 +303,30 @@ reconstruction remains an extension point. No Lean soundness proof or external
 security audit is claimed.
 
 The description and proof protocol version is 10. Only this version is accepted.
+
+Experimental Flock joint ring switch
+
+With --features flock, the proof domain is rcs/proof/v5/flock-joint-ring.
+The RCS tuple claim goes through native witness binding. Flock's two terminal
+claims per active component stay in its own field until the ring-switch input.
+
+For each Flock terminal claim, the prover supplies 64 source-field bit-slice
+values s[k]. The verifier checks sum_k skip_weight[k] * s[k] equals Flock's
+terminal value. The slices refer to equality weights on word and instance
+coordinates. Duplicated padding instances contribute an additional functional
+on instance zero; they are not treated as zero witness rows.
+
+Inside ring switch, the source-field basis is identified with the native
+challenge field using the existing field isomorphism. This implementation
+still uses that isomorphism internally; it removes the standalone fieldswitch
+claim path, not all cross-basis arithmetic. No Flock per-bit WitnessClaim tables
+are constructed and Flock does not enter the native witness binding.
+
+After every slice value is transcript-bound, one ring map and a random batching
+scalar reduce all native and Flock slice relations in a single sumcheck against
+the same rectangular packed-word witness. Source functional scales enter inside
+the ring map; batching scales multiply its outputs. There is one terminal packed
+evaluation, followed by the existing jagged reduction and PCS opening.
+
+The 64 additional field elements per Flock terminal claim are part of this
+experimental construction. The default backend and its proof format are unchanged.

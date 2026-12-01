@@ -245,6 +245,7 @@ pub(crate) fn prove_batch(
     );
     let challenges = std::array::from_fn(|_| ps.sample());
     let lambda = ps.sample();
+    let preparation = tracing::info_span!("Ring switch weights").entered();
     let mut scale = F128::ONE;
     let mut weights = Vec::new();
     for claim in claims {
@@ -258,6 +259,7 @@ pub(crate) fn prove_batch(
         }
         scale *= lambda;
     }
+    drop(preparation);
     let word_vars = layout.x - 6;
     let pieces =
         execution
@@ -270,7 +272,8 @@ pub(crate) fn prove_batch(
                 })
             });
     let mut witness = PaddedPolynomial::from_words(layout.word_vars(), pieces);
-    let (point, value) = prove_product(ps, &mut witness, &mut BatchWeight(weights));
+    let (point, value) = tracing::info_span!("Ring switch sumcheck")
+        .in_scope(|| prove_product(ps, &mut witness, &mut BatchWeight(weights)));
     ps.add_scalar(value);
     Ok(EvaluationClaim {
         point: point.into_iter().map(scalar).collect(),

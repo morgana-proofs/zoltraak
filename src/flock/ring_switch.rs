@@ -108,6 +108,7 @@ pub(crate) fn prove(
     execution: &crate::prover::Execution,
     claims: &[Claim],
 ) -> Result<Vec<RingClaim>> {
+    let _span = tracing::info_span!("Flock witness slices").entered();
     claims
         .iter()
         .map(|claim| {

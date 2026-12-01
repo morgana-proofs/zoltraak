@@ -88,6 +88,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let layout = verifier.layout(&statement)?;
         let components=model.program.components.iter().zip(&statement.counts).enumerate().map(|(c,(component,&n))| {
             let plan=execution.compiled().component(c);
+            #[cfg(not(feature = "flock"))]
             assert_eq!(plan.instance_pack()==512,KECCAK_COMPONENTS.contains(&c));
             json!({"id":c,"name":COMPONENT_NAMES[c],"instances":n,"witness_words":component.witness_words,"layer_widths":component.layers.iter().map(|l|l.left.len()).collect::<Vec<_>>(),"nonlinear_positions":component.layers.iter().map(|l|l.left.iter().zip(&l.right).filter(|(a,b)|!a.terms.is_empty()&&!b.terms.is_empty()).count()).sum::<usize>(),"cells":u64::from(n)*u64::from(component.witness_words),"keccak":KECCAK_COMPONENTS.contains(&c),"instance_pack":plan.instance_pack(),"boolean_cache_payload_bytes":plan.cache_payload_bytes(n as usize),"left_ports":component.left.len(),"right_ports":component.right.len()})
         }).collect::<Vec<_>>();

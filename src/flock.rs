@@ -172,6 +172,7 @@ pub(crate) fn prove(
     statement: &Statement,
     execution: &crate::prover::Execution,
 ) -> Result<Vec<ring_switch::Claim>> {
+    let _span = tracing::info_span!("Flock checks").entered();
     let mut claims = Vec::new();
     for (index, (component, &count)) in program.components.iter().zip(&statement.counts).enumerate()
     {

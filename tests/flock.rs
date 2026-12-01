@@ -170,3 +170,86 @@ fn extracted_components_have_flat_checks_and_valid_witnesses() {
     let xmss = rcs::programs::xmss::program();
     assert!(xmss.components.iter().all(|c| c.layers.len() == 1));
 }
+
+#[test]
+fn flock_field_rcs_binds_ram_boundaries_and_high_word_bits() {
+    let mut builder = ComponentBuilder::new(0, 2);
+    let address = builder.allocate_bits(32);
+    let previous = builder.allocate_bits(32);
+    let read = builder.allocate_word();
+    let write = builder.allocate_word();
+    let t1 = builder.ram_access(Word(0).low32(), previous, address, &[read], &[write]);
+    let t2 = builder.ram_read(t1, t1, address, &[write]);
+    for i in 0..32 {
+        builder.assert_zero(t2.bit(i).xor(Word(1).low32().bit(i)));
+    }
+    let compiled = builder.finish();
+    let program = Program {
+        version: rcs::PROTOCOL_VERSION,
+        entry: 0,
+        components: vec![compiled.component],
+    };
+    let statement = Statement {
+        counts: vec![1],
+        public_input: vec![0, 2],
+        initial_ram: vec![vec![0x8000000000000007]],
+        final_ram: vec![vec![0xfedcba9876543210]],
+        read_once: vec![],
+        log_inv_rate: 1,
+    };
+    let mut words = compiled.witness.allocate(&statement.public_input);
+    address.write(&mut words, 0);
+    previous.write(&mut words, 0);
+    words[read.0 as usize] = statement.initial_ram[0][0];
+    words[write.0 as usize] = statement.final_ram[0][0];
+    compiled.witness.complete(&mut words);
+    let domain = program.digest().unwrap();
+    let mut execution = Execution::new(&CompiledProgram::new(&program, domain));
+    execution.final_times = vec![2];
+    execution.spawn(0, DenseWitness::new(words));
+    let proof = rcs::prover::prove(&program, &statement, &mut execution).unwrap();
+    let verifier = rcs::Verifier::new(&program, domain).unwrap();
+    verifier.verify(&statement, &proof).unwrap();
+    for initial in [true, false] {
+        let mut wrong = statement.clone();
+        if initial {
+            wrong.initial_ram[0][0] ^= 1 << 63;
+        } else {
+            wrong.final_ram[0][0] ^= 1 << 63;
+        }
+        assert!(verifier.verify(&wrong, &proof).is_err());
+    }
+}
+
+#[test]
+fn rcs_challenge_arithmetic_is_exactly_flocks_ghash_field() {
+    use flock_core::field::F128 as A;
+    for i in 0..32u64 {
+        let a = A::new(
+            i.wrapping_mul(0xfedcba987654321),
+            i.wrapping_mul(0x123456789abcdef),
+        );
+        let b = A::new(
+            i.wrapping_mul(0xcafebabe) + 3,
+            i.wrapping_mul(0xdeadbeef) + 7,
+        );
+        let ea = rcs::E::new(a.lo, a.hi);
+        let eb = rcs::E::new(b.lo, b.hi);
+        let pa = primitives::field::F128::new(a.lo, a.hi);
+        let pb = primitives::field::F128::new(b.lo, b.hi);
+        let product = a * b;
+        assert_eq!(ea * eb, rcs::E::new(product.lo, product.hi));
+        assert_eq!((pa * pb).to_limbs(), [product.lo, product.hi]);
+        let square = a.square();
+        assert_eq!(ea.square(), rcs::E::new(square.lo, square.hi));
+        let inverse = a.inv();
+        assert_eq!(ea.inv(), rcs::E::new(inverse.lo, inverse.hi));
+        for word in [0, 1, 1 << 63, u64::MAX] {
+            let packed = primitives::field::F128::from(primitives::field::F64(word));
+            assert_eq!(
+                rcs::E::from(rcs::K(word)),
+                rcs::E::new(packed.c0, packed.c1)
+            );
+        }
+    }
+}

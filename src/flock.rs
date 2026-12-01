@@ -1,7 +1,6 @@
-//! Optimized Flock checks with terminal claims consumed by the joint ring switch.
+//! Optimized Flock checks sharing A with the native RCS and PCS reductions.
 
-mod basis;
-pub(crate) mod ring_switch;
+mod witness;
 
 use bincode::Options;
 use flock_core::challenger::{Challenger, FsChallenger};
@@ -13,8 +12,8 @@ use flock_core::r1cs::SparseBinaryMatrix;
 use flock_core::zerocheck::{self, ZerocheckGrinding, ZerocheckProof};
 use serde::{Deserialize, Serialize};
 
-use crate::description::{AffineBit, Component};
-
+use crate::description::{AffineBit, Component, Layout};
+use crate::witness_claim::WitnessClaim;
 use crate::{E, Error, Program, Result, Statement};
 
 struct Matrices {
@@ -170,8 +169,9 @@ pub(crate) fn prove(
     transcript: &mut crate::prover::ProverState,
     program: &Program,
     statement: &Statement,
+    layout: &Layout,
     execution: &crate::prover::Execution,
-) -> Result<Vec<ring_switch::Claim>> {
+) -> Result<Vec<WitnessClaim<primitives::field::F128>>> {
     let _span = tracing::info_span!("Flock checks").entered();
     let mut claims = Vec::new();
     for (index, (component, &count)) in program.components.iter().zip(&statement.counts).enumerate()
@@ -248,19 +248,27 @@ pub(crate) fn prove(
             x_inner_rest: linear_claim.r_inner_rest,
             x_outer: ab_point.x_outer,
         };
-        claims.push(ring_switch::Claim::new(
+        claims.extend(witness::prove(
+            transcript,
+            layout,
             index,
-            witnesses.len(),
-            point,
+            &point,
             linear_claim.w,
-        ));
+            witnesses,
+        )?);
         let point = matrices.point(SkipPoint::Phi8(zero_claim.z), &zero_claim.r_rest);
-        claims.push(ring_switch::Claim::new(
+        claims.extend(witness::prove(
+            transcript,
+            layout,
             index,
-            witnesses.len(),
-            point,
+            &point,
             zero_claim.c_eval,
-        ));
+            witnesses,
+        )?);
+    }
+    for claim in &mut claims {
+        claim.weights.truncate(program.components.len());
+        claim.instances.truncate(program.components.len());
     }
     Ok(claims)
 }
@@ -269,7 +277,8 @@ pub(crate) fn verify(
     transcript: &mut crate::transcript::ProofTranscript,
     program: &Program,
     statement: &Statement,
-) -> Result<Vec<ring_switch::Claim>> {
+    layout: &Layout,
+) -> Result<Vec<WitnessClaim<E>>> {
     let mut claims = Vec::new();
     for (index, (component, &count)) in program.components.iter().zip(&statement.counts).enumerate()
     {
@@ -305,19 +314,29 @@ pub(crate) fn verify(
             x_inner_rest: linear.r_inner_rest,
             x_outer: ab_point.x_outer,
         };
-        claims.push(ring_switch::Claim::new(
+        claims.extend(witness::verify(
+            transcript,
+            layout,
             index,
             count as usize,
-            point,
+            component.witness_words as usize,
+            &point,
             linear.w,
-        ));
+        )?);
         let point = matrices.point(SkipPoint::Phi8(zero.z), &zero.r_rest);
-        claims.push(ring_switch::Claim::new(
+        claims.extend(witness::verify(
+            transcript,
+            layout,
             index,
             count as usize,
-            point,
+            component.witness_words as usize,
+            &point,
             zero.c_eval,
-        ));
+        )?);
+    }
+    for claim in &mut claims {
+        claim.weights.truncate(program.components.len());
+        claim.instances.truncate(program.components.len());
     }
     Ok(claims)
 }

@@ -304,29 +304,31 @@ security audit is claimed.
 
 The description and proof protocol version is 10. Only this version is accepted.
 
-Experimental Flock joint ring switch
+Experimental field-A backend
 
-With --features flock, the proof domain is rcs/proof/v5/flock-joint-ring.
-The RCS tuple claim goes through native witness binding. Flock's two terminal
-claims per active component stay in its own field until the ring-switch input.
+With --features flock, the proof domain is rcs/proof/v7/flock-master-a.
+The protocol follows the native master's reductions: tuple/RAM permutation,
+common witness binding, one ring switch, jagged reduction, and the existing
+WHIR PCS. Flock replaces Boolean LeanVM local checks. All challenge-field
+arithmetic, including jagged and WHIR, uses Flock's GHASH-basis F_2^128 (A).
+There is no intermediate field conversion or A-to-B claim adapter.
 
-For each Flock terminal claim, the prover supplies 64 source-field bit-slice
-values s[k]. The verifier checks sum_k skip_weight[k] * s[k] equals Flock's
-terminal value. The slices refer to equality weights on word and instance
-coordinates. Duplicated padding instances contribute an additional functional
-on instance zero; they are not treated as zero witness rows.
+Witness bits remain F_2 and committed words remain K = F_2^64 with the original
+packing polynomial x^64+x^4+x^3+x+1. K's generator is embedded in A as
+(lo=0x51d038012f17b033, hi=0x006c21cb00c0dc58). Packed-word embeddings use this
+basis explicitly; raw GHASH limbs are used for challenge transport only.
+The extended K encoding uses the quadratic basis [1, A::generator()] and
+explicit coefficient extraction instead of casting GHASH limbs to K words.
 
-Inside ring switch, the source-field basis is identified with the native
-challenge field using the existing field isomorphism. This implementation
-still uses that isomorphism internally; it removes the standalone fieldswitch
-claim path, not all cross-basis arithmetic. No Flock per-bit WitnessClaim tables
-are constructed and Flock does not enter the native witness binding.
+Flock's quirky terminal claims become ordinary A-valued Boolean witness
+functionals. Original instances and the duplicated padding-instance-zero
+functional are both authenticated by the common witness binding. It combines
+these with the RCS functional before the single bit-to-packed ring switch.
+No 64-element slice vector is transmitted separately for each Flock claim.
 
-After every slice value is transcript-bound, one ring map and a random batching
-scalar reduce all native and Flock slice relations in a single sumcheck against
-the same rectangular packed-word witness. Source functional scales enter inside
-the ring map; batching scales multiply its outputs. There is one terminal packed
-evaluation, followed by the existing jagged reduction and PCS opening.
-
-The 64 additional field elements per Flock terminal claim are part of this
-experimental construction. The default backend and its proof format are unchanged.
+The three field-sensitive LeanVM crates are pinned and feature-gated in
+vendor/leanvm; README.txt there records provenance and changes. The A backend
+currently uses scalar Flock arithmetic around the portable lane kernels. The
+native B SIMD kernels remain active without flock. This implementation changes
+the challenge field and checks backend, not the PCS protocol or its security
+parameters. Performance of the new backend has not yet been benchmarked.

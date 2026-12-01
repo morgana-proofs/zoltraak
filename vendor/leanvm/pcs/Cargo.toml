@@ -1,0 +1,20 @@
+[package]
+name = "experimental_pcs"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+parallel = { package = "experimental_parallel", git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0" }
+primitives = { package = "experimental_primitives", path = "../primitives" }
+fiat_shamir = { package = "fiat_shamir_prover", git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0" }
+tracing = "0.1"
+verifier = { path = "../verifier" }
+
+[features]
+flock-field = ["primitives/flock-field", "verifier/flock-field"]
+
+[dev-dependencies]
+primitives = { package = "experimental_primitives", path = "../primitives", features = ["test-util"] }
+isa = { git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0" }

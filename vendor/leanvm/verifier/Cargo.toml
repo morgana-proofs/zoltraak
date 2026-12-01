@@ -1,0 +1,12 @@
+[package]
+name = "verifier"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+flock-field = { git = "https://github.com/succinctlabs/flock", rev = "d5050a6baaccec3270c0609dd74c9f8d75dd5f24", optional = true }
+
+[features]
+flock-field = ["dep:flock-field"]

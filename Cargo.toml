@@ -8,7 +8,7 @@ description = "Recursive constraint systems over Boolean component circuits"
 
 [features]
 default = ["prover"]
-flock = ["dep:flock-core", "dep:bincode"]
+flock = ["dep:flock-core", "dep:bincode", "leanvm_verifier/flock-field", "primitives?/flock-field", "pcs?/flock-field"]
 prover = ["dep:primitives", "dep:pcs", "dep:parallel", "dep:donor", "dep:tracing", "dep:lean_xmss"]
 bench = ["prover", "dep:allocator"]
 leanvm-comparison = ["bench", "dep:leanvm_aggregation", "dep:leanvm_experimental_core"]
@@ -49,3 +49,13 @@ required-features = ["bench", "profile-verifier"]
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+[patch."https://github.com/morgana-proofs/leanVM"]
+verifier = { path = "vendor/leanvm/verifier" }
+experimental_primitives = { path = "vendor/leanvm/primitives" }
+experimental_pcs = { path = "vendor/leanvm/pcs" }
+
+[workspace]
+members = ["vendor/leanvm/verifier", "vendor/leanvm/primitives", "vendor/leanvm/pcs"]
+default-members = ["."]
+resolver = "3"

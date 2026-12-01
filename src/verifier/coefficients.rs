@@ -203,7 +203,7 @@ impl TupleMap {
         let constant = E::sum(
             self.constants
                 .iter()
-                .map(|w| ports[w.port] * gamma[w.word] * E::new(w.value, 0)),
+                .map(|w| ports[w.port] * gamma[w.word] * E::from(crate::K(w.value))),
         );
         let mut source = Vec::new();
         for word in &self.affine_words {
@@ -211,7 +211,7 @@ impl TupleMap {
             let mut bits = word.bits;
             while bits != 0 {
                 let b = bits.trailing_zeros();
-                source.push(scale * E::new(1u64 << b, 0));
+                source.push(scale * E::from(crate::K(1u64 << b)));
                 bits &= bits - 1;
             }
         }
@@ -229,6 +229,8 @@ impl TupleMap {
 
 /// No committed-input-width array is stored in a verifier claim.
 pub(crate) enum Coefficients<'a> {
+    #[cfg(feature = "flock")]
+    Bits(Vec<E>),
     Rows {
         map: &'a Columns,
         source: Arc<Vec<E>>,
@@ -251,6 +253,15 @@ impl Coefficients<'_> {
         packed: &mut E,
     ) {
         match self {
+            #[cfg(feature = "flock")]
+            Self::Bits(weights) => {
+                for (word, bits) in weights.chunks(64).enumerate() {
+                    let scale = scale * query.at(word);
+                    for (bit, &value) in bits.iter().enumerate() {
+                        out[bit] += scale * value;
+                    }
+                }
+            }
             Self::Rows {
                 map,
                 source,
@@ -667,7 +678,7 @@ mod tests {
                 &claims,
                 field(401),
                 ONE,
-                |v| E::new(v, 0),
+                |v| E::from(crate::K(v)),
             );
             assert_eq!(actual.value, expected.value);
             let point = (0..layout.x - 6 + 3)
@@ -688,7 +699,7 @@ mod tests {
                     );
                 }
                 for (b, value) in result.iter_mut().enumerate() {
-                    *value += packed * E::new(1 << b, 0);
+                    *value += packed * E::from(crate::K(1 << b));
                 }
                 let mut oracle = [ZERO; 64];
                 for (j, &coefficient) in row.iter().enumerate() {

@@ -51,12 +51,14 @@ pub(crate) fn products_into<'o>(
     // The kernels below write `out` by its own length, which `assume_init_mut` then trusts.
     assert_eq!(out.len(), current.len() / 4, "a product per four-tuple");
     #[cfg(all(
+        not(feature = "flock"),
         target_arch = "x86_64",
         target_feature = "avx2",
         target_feature = "vpclmulqdq"
     ))]
     let done = vertical::products_into(current, out);
     #[cfg(not(all(
+        not(feature = "flock"),
         target_arch = "x86_64",
         target_feature = "avx2",
         target_feature = "vpclmulqdq"
@@ -192,6 +194,7 @@ struct SplitEq {
     upper: Vec<F128>,
     /// `lo` eight entries at a time, for the vertical kernels.
     #[cfg(all(
+        not(feature = "flock"),
         target_arch = "x86_64",
         target_feature = "avx2",
         target_feature = "vpclmulqdq"
@@ -206,6 +209,7 @@ impl SplitEq {
         let lo = eq_table(low);
         Self {
             #[cfg(all(
+                not(feature = "flock"),
                 target_arch = "x86_64",
                 target_feature = "avx2",
                 target_feature = "vpclmulqdq"
@@ -325,6 +329,7 @@ pub(crate) const SKIP_IDENTITY: bool = cfg!(target_arch = "x86_64");
 
 /// Below this logical height a layer runs the scalar kernels.
 #[cfg(all(
+    not(feature = "flock"),
     target_arch = "x86_64",
     target_feature = "avx2",
     target_feature = "vpclmulqdq"
@@ -341,18 +346,21 @@ struct QuaternaryLayerState {
     logical_rows: usize,
     /// Once folded by the vertical kernels, the rows live here instead of in `values`.
     #[cfg(all(
+        not(feature = "flock"),
         target_arch = "x86_64",
         target_feature = "avx2",
         target_feature = "vpclmulqdq"
     ))]
     groups: Vec<MaybeUninit<vertical::Group>>,
     #[cfg(all(
+        not(feature = "flock"),
         target_arch = "x86_64",
         target_feature = "avx2",
         target_feature = "vpclmulqdq"
     ))]
     group_live: usize,
     #[cfg(all(
+        not(feature = "flock"),
         target_arch = "x86_64",
         target_feature = "avx2",
         target_feature = "vpclmulqdq"
@@ -374,18 +382,21 @@ impl QuaternaryLayerState {
             values,
             logical_rows: width,
             #[cfg(all(
+                not(feature = "flock"),
                 target_arch = "x86_64",
                 target_feature = "avx2",
                 target_feature = "vpclmulqdq"
             ))]
             groups: Vec::new(),
             #[cfg(all(
+                not(feature = "flock"),
                 target_arch = "x86_64",
                 target_feature = "avx2",
                 target_feature = "vpclmulqdq"
             ))]
             group_live: 0,
             #[cfg(all(
+                not(feature = "flock"),
                 target_arch = "x86_64",
                 target_feature = "avx2",
                 target_feature = "vpclmulqdq"
@@ -398,6 +409,7 @@ impl QuaternaryLayerState {
     /// `(q(0)+q(1), [X²]q, [X³]q, [X⁴]q)`.
     fn round_message(&self, eq: &SplitEq) -> [F128; 4] {
         #[cfg(all(
+            not(feature = "flock"),
             target_arch = "x86_64",
             target_feature = "avx2",
             target_feature = "vpclmulqdq"
@@ -410,6 +422,7 @@ impl QuaternaryLayerState {
 
     fn fold(&mut self, challenge: F128) {
         #[cfg(all(
+            not(feature = "flock"),
             target_arch = "x86_64",
             target_feature = "avx2",
             target_feature = "vpclmulqdq"
@@ -420,6 +433,7 @@ impl QuaternaryLayerState {
 
     /// The vertical kernels' view of the rows, and the buffer the fold writes.
     #[cfg(all(
+        not(feature = "flock"),
         target_arch = "x86_64",
         target_feature = "avx2",
         target_feature = "vpclmulqdq"
@@ -441,6 +455,7 @@ impl QuaternaryLayerState {
 
     /// Move the rows back into `values` for the scalar kernels.
     #[cfg(all(
+        not(feature = "flock"),
         target_arch = "x86_64",
         target_feature = "avx2",
         target_feature = "vpclmulqdq"
@@ -646,6 +661,7 @@ fn fold_and_message(
     eq: &SplitEq,
 ) -> [[F128; 4]; N_BUS_TREES] {
     #[cfg(all(
+        not(feature = "flock"),
         target_arch = "x86_64",
         target_feature = "avx2",
         target_feature = "vpclmulqdq"
@@ -682,6 +698,7 @@ fn fold_and_message(
 /// of `x4` lanes on AVX2). After its first fold a layer keeps its rows transposed,
 /// in [`Group`]s, until it is small enough for the scalar kernels.
 #[cfg(all(
+    not(feature = "flock"),
     target_arch = "x86_64",
     target_feature = "avx2",
     target_feature = "vpclmulqdq"

@@ -159,7 +159,7 @@ mod tests {
                         let index =
                             layout.offsets[c] + b * witness.words().len() + (w << h) + (i - b);
                         assert_eq!(stack[index], word);
-                        value += scale * eq_index(x, w) * E::new(word.0, 0);
+                        value += scale * eq_index(x, w) * E::from(crate::K(word.0));
                     }
                 }
             }
@@ -180,7 +180,7 @@ mod tests {
             assert_eq!(dense.point, checked.point);
             assert_eq!(dense.value, checked.value);
             let expected = stack.iter().enumerate().fold(ZERO, |v, (i, w)| {
-                v + eq_index(&dense.point, i) * E::new(w.0, 0)
+                v + eq_index(&dense.point, i) * E::from(crate::K(w.0))
             });
             assert_eq!(dense.value, expected);
             let mut forged = proof;

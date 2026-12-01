@@ -16,6 +16,21 @@ pub struct OpeningClaim<'a> {
     pub(crate) instances: Vec<InstanceWeight<E>>,
 }
 
+#[cfg(feature = "flock")]
+impl<'a> OpeningClaim<'a> {
+    pub(crate) fn witness(claim: crate::witness_claim::WitnessClaim<E>) -> Self {
+        Self {
+            value: claim.value,
+            coefficients: claim
+                .weights
+                .into_iter()
+                .map(|weights| (!weights.is_empty()).then_some(Coefficients::Bits(weights)))
+                .collect(),
+            instances: claim.instances,
+        }
+    }
+}
+
 impl OpeningClaim<'_> {
     pub fn has_component(&self, component: usize) -> bool {
         self.coefficients[component].is_some()
@@ -66,7 +81,7 @@ pub fn reduce(
         }
     }
     for (b, out) in weights.iter_mut().enumerate() {
-        *out += packed * E::new(1u64 << b, 0);
+        *out += packed * E::from(crate::K(1u64 << b));
     }
     require(
         terminal.value == dot(&values, &weights),

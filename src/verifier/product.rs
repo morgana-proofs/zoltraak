@@ -50,7 +50,7 @@ pub fn fingerprint(words: &[u64], gamma: &[E], beta: E) -> E {
     words
         .iter()
         .zip(gamma)
-        .fold(beta, |v, (&word, &g)| v + g * E::new(word, 0))
+        .fold(beta, |v, (&word, &g)| v + g * E::from(crate::K(word)))
 }
 
 pub fn boundary_products(

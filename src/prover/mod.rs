@@ -77,24 +77,22 @@ pub fn prove(program: &Program, statement: &Statement, execution: &mut Execution
             |v| F128::from(F64(v)),
         )
     });
-    let claims = vec![binding::Pending::new(selection)];
-    #[cfg(not(feature = "flock"))]
-    let mut claims = claims;
+    let mut claims = vec![binding::Pending::new(selection)];
     #[cfg(not(feature = "flock"))]
     claims.extend(
         tracing::info_span!("Boolean GKR")
             .in_scope(|| gkr::reduce(&mut ps, program, statement, &layout, execution)),
     );
     #[cfg(feature = "flock")]
-    let flock_claims = crate::flock::prove(&mut ps, program, statement, execution)?;
+    claims.extend(
+        crate::flock::prove(&mut ps, program, statement, &layout, execution)?
+            .into_iter()
+            .map(binding::Pending::new),
+    );
     let bits = tracing::info_span!("Witness binding")
         .in_scope(|| binding::prove(&mut ps, execution, claims, &layout));
-    #[cfg(not(feature = "flock"))]
     let packed = tracing::info_span!("Witness ring switch")
         .in_scope(|| ring_switch::prove(&mut ps, &layout, execution, &bits));
-    #[cfg(feature = "flock")]
-    let packed = tracing::info_span!("Witness ring switch")
-        .in_scope(|| ring_switch::prove_batch(&mut ps, &layout, execution, &bits, &flock_claims))?;
     let dense = tracing::info_span!("Jagged")
         .in_scope(|| jagged::prove(&mut ps, program, statement, &layout, &stack, &packed));
     let config =

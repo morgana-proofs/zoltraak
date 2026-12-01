@@ -1,0 +1,19 @@
+[package]
+name = "experimental_primitives"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+keccak256 = { git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0" }
+parallel = { package = "experimental_parallel", git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0" }
+fiat_shamir_prover = { git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0" }
+flock-field = { git = "https://github.com/succinctlabs/flock", rev = "d5050a6baaccec3270c0609dd74c9f8d75dd5f24", optional = true }
+rand = { version = "0.9", optional = true }
+
+verifier = { path = "../verifier", optional = true }
+
+[features]
+flock-field = ["dep:flock-field", "dep:verifier", "verifier/flock-field"]
+test-util = ["dep:rand"]

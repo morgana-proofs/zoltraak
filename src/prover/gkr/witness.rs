@@ -792,7 +792,7 @@ impl PackedCircuit {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "flock")))]
 mod tests {
     use super::*;
     use crate::description::AffineBit;

@@ -101,7 +101,9 @@ impl Solver<'_> {
         self.complete(id, &mut frame);
         self.push(
             c::PERMUTATION,
-            state_out.into_iter().chain(state_in).collect(),
+            super::super::keccak::permutation_witness(
+                state_out.into_iter().chain(state_in).collect(),
+            ),
         );
         self.push(id, frame);
     }

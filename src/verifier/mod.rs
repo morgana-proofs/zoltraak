@@ -79,12 +79,11 @@ impl<'a> Verifier<'a> {
             &self.boundary_maps,
         )?);
         #[cfg(feature = "flock")]
-        claims.extend(crate::flock::verify(
-            &mut transcript,
-            program,
-            statement,
-            &layout,
-        )?);
+        claims.extend(
+            crate::flock::verify(&mut transcript, program, statement, &layout)?
+                .into_iter()
+                .map(multiclaim::OpeningClaim::witness),
+        );
         let bits = multiclaim::reduce(&mut transcript, &claims, &layout)?;
         let packed = ring_switch::verify(&mut transcript, &layout, &bits)?;
         let dense = jagged::verify(&mut transcript, program, statement, &layout, &packed)?;

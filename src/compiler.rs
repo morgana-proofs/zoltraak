@@ -336,24 +336,100 @@ impl ComponentBuilder {
         if self.checks.is_empty() {
             self.assert_zero(AffineBit::constant(false));
         }
-        let input = self.bits as usize;
-        let n = self.checks.len();
-        let layer = Layer {
-            left: self.checks.iter().map(|(a, _, _)| a.clone()).collect(),
-            right: self.checks.iter().map(|(_, b, _)| b.clone()).collect(),
-            add: self.checks.iter().map(|(_, _, c)| c.clone()).collect(),
-        };
+        #[cfg(feature = "flock")]
+        return self.finish_flock();
+        #[cfg(not(feature = "flock"))]
+        {
+            let input = self.bits as usize;
+            let n = self.checks.len();
+            let layer = Layer {
+                left: self.checks.iter().map(|(a, _, _)| a.clone()).collect(),
+                right: self.checks.iter().map(|(_, b, _)| b.clone()).collect(),
+                add: self.checks.iter().map(|(_, _, c)| c.clone()).collect(),
+            };
+            CompiledComponent {
+                component: Component {
+                    witness_words: self.bits / 64,
+                    initial: (0..input).map(|i| AffineBit::wire(i as u32)).collect(),
+                    layers: vec![layer],
+                    residual: (0..n).map(|i| AffineBit::wire(i as u32)).collect(),
+                    left: self.left,
+                    right: self.right,
+                },
+                witness: WitnessPlan {
+                    words: input / 64,
+                    input_words: self.inputs,
+                    recipes: self.recipes,
+                },
+            }
+        }
+    }
+    #[cfg(feature = "flock")]
+    fn finish_flock(mut self) -> CompiledComponent {
+        let one = self.allocate_bits(1).start;
+        self.recipes
+            .push(Recipe::Linear(one, AffineBit::constant(true)));
+        let mut rows = vec![None; self.bits as usize];
+        rows[one as usize] = Some((AffineBit::constant(true), AffineBit::constant(true)));
+        let checks = std::mem::take(&mut self.checks);
+        let mut linear = Vec::new();
+        for (a, b, c) in checks {
+            if !a.constant && a.terms.is_empty() && !b.constant && b.terms.is_empty() {
+                linear.push(c);
+            } else {
+                assert!(!c.constant && c.terms.len() == 1);
+                let output = c.terms[0] as usize;
+                assert!(rows[output].is_none());
+                rows[output] = Some((a, b));
+            }
+        }
+        for expression in linear {
+            if expression.terms.is_empty() && !expression.constant {
+                continue;
+            }
+            // A single bit can use its own identity-C row, unless a product
+            // constraint already occupies that output coordinate.
+            if expression.terms.len() == 1 {
+                let output = expression.terms[0] as usize;
+                if rows[output].is_none() {
+                    let value = AffineBit::constant(expression.constant);
+                    rows[output] = Some((value.clone(), value));
+                    continue;
+                }
+            }
+            let temporary = self.allocate_bits(1).start;
+            rows.push(Some((
+                expression.xor(AffineBit::wire(temporary)),
+                AffineBit::wire(one),
+            )));
+        }
+        // Every unused witness coordinate has a tautological identity-C row.
+        for (index, row) in rows.iter_mut().enumerate() {
+            if row.is_none() {
+                *row = Some((AffineBit::wire(index as u32), AffineBit::wire(one)));
+            }
+        }
+        while !self.bits.is_multiple_of(64) {
+            self.allocate_bits(1);
+            rows.push(Some((AffineBit::default(), AffineBit::default())));
+        }
+        let bits = self.bits as usize;
+        let (left, right) = rows.into_iter().map(Option::unwrap).unzip();
         CompiledComponent {
             component: Component {
                 witness_words: self.bits / 64,
-                initial: (0..input).map(|i| AffineBit::wire(i as u32)).collect(),
-                layers: vec![layer],
-                residual: (0..n).map(|i| AffineBit::wire(i as u32)).collect(),
+                initial: (0..bits).map(|i| AffineBit::wire(i as u32)).collect(),
+                layers: vec![Layer {
+                    left,
+                    right,
+                    add: (0..bits).map(|i| AffineBit::wire(i as u32)).collect(),
+                }],
+                residual: (0..bits).map(|i| AffineBit::wire(i as u32)).collect(),
                 left: self.left,
                 right: self.right,
             },
             witness: WitnessPlan {
-                words: input / 64,
+                words: bits / 64,
                 input_words: self.inputs,
                 recipes: self.recipes,
             },

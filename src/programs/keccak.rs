@@ -22,7 +22,7 @@ pub(super) fn empty() -> Layer {
 }
 
 /// The Boolean matrix of theta, rho and pi, using the donor's lane conventions.
-fn linear_map() -> Vec<AffineBit> {
+pub(super) fn linear_map() -> Vec<AffineBit> {
     let mut rows = vec![AffineBit::default(); 1600];
     for lane in 0..25 {
         let x = lane % 5;
@@ -65,6 +65,7 @@ pub(crate) fn has_standard_prefix(component: &Component) -> bool {
         })
 }
 
+#[cfg(not(feature = "flock"))]
 pub(super) fn append_rounds(layers: &mut Vec<Layer>, carry_bits: usize) {
     let linear = linear_map();
     for round in 0..24 {
@@ -88,6 +89,7 @@ pub(super) fn append_rounds(layers: &mut Vec<Layer>, carry_bits: usize) {
 }
 
 /// Committed words are the expected 25 output lanes followed by the 25 input lanes.
+#[cfg(not(feature = "flock"))]
 pub fn permutation_component() -> Component {
     let mut layers = Vec::new();
     append_rounds(&mut layers, 0);
@@ -114,4 +116,22 @@ pub fn callable_component(id: u32) -> Component {
         .collect(),
     );
     component
+}
+
+#[cfg(feature = "flock")]
+pub fn permutation_component() -> Component {
+    super::keccak_flock::compile().component.clone()
+}
+
+#[cfg(feature = "prover")]
+pub(crate) fn permutation_witness(words: Vec<u64>) -> Vec<u64> {
+    #[cfg(feature = "flock")]
+    {
+        let compiled = super::keccak_flock::compile();
+        let mut witness = compiled.witness.allocate(&words);
+        compiled.witness.complete(&mut witness);
+        witness
+    }
+    #[cfg(not(feature = "flock"))]
+    words
 }

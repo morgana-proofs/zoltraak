@@ -1,4 +1,4 @@
-#![cfg(all(feature = "prover", not(feature = "flock")))]
+#![cfg(feature = "prover")]
 
 mod support;
 use rcs::compiler::{ComponentBuilder, Word};

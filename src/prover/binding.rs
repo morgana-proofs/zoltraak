@@ -159,12 +159,36 @@ pub(crate) fn prove(
         }
     }
     drop(join);
+    #[cfg(not(feature = "flock"))]
     let inputs = execution
         .components
         .iter()
         .map(|s| s.prover.inputs())
         .collect::<Vec<_>>();
+    #[cfg(not(feature = "flock"))]
     let at_instance = super::gkr::open::at_instance(&inputs, &instance);
+    #[cfg(feature = "flock")]
+    let at_instance = execution
+        .components
+        .iter()
+        .enumerate()
+        .map(|(component, state)| {
+            let mut bits = vec![F128::ZERO; weights[component].len()];
+            for (index, witness) in state.instances.iter().enumerate() {
+                let scale = super::eq_index(&instance, index);
+                for (word, value) in witness.words().iter().enumerate() {
+                    let mut remaining = value.0;
+                    while remaining != 0 {
+                        let bit = remaining.trailing_zeros() as usize;
+                        bits[64 * word + bit] += scale;
+                        remaining &= remaining - 1;
+                    }
+                }
+            }
+            bits
+        })
+        .collect();
+
     let (local, values) = super::gkr::open::prove_local(ps, at_instance, weights, layout, value);
     let word_vars = layout.x - 6;
     SliceClaim {

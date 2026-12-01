@@ -34,6 +34,7 @@ pub fn prove(program: &Program, statement: &Statement, execution: &mut Execution
     let _span = tracing::info_span!("Prove RCS").entered();
     let layout = execution.compiled().layout(statement)?;
     execution.check_shape(program, statement)?;
+    #[cfg(not(feature = "flock"))]
     execution.prepare(program, &layout);
     let mut ps = tracing::info_span!("Bind statement").in_scope(|| {
         Ok::<_, crate::Error>(ProverState::new(

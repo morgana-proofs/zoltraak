@@ -229,6 +229,8 @@ impl TupleMap {
 
 /// No committed-input-width array is stored in a verifier claim.
 pub(crate) enum Coefficients<'a> {
+    #[cfg(feature = "flock")]
+    Bits(Vec<E>),
     Rows {
         map: &'a Columns,
         source: Arc<Vec<E>>,
@@ -251,6 +253,15 @@ impl Coefficients<'_> {
         packed: &mut E,
     ) {
         match self {
+            #[cfg(feature = "flock")]
+            Self::Bits(weights) => {
+                for (word, bits) in weights.chunks(64).enumerate() {
+                    let scale = scale * query.at(word);
+                    for (bit, &value) in bits.iter().enumerate() {
+                        out[bit] += scale * value;
+                    }
+                }
+            }
             Self::Rows {
                 map,
                 source,

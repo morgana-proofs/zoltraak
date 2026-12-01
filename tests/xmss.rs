@@ -1,4 +1,4 @@
-#![cfg(all(feature = "prover", not(feature = "flock")))]
+#![cfg(feature = "prover")]
 
 #[path = "../examples/support/xmss_fixture.rs"]
 mod fixture;
@@ -72,7 +72,10 @@ fn xmss_private_signatures_bind_read_once_claims_and_reject_forged_witnesses() {
         .0 ^= 1;
     execution
         .witness_mut::<DenseWitness>(Instance {
-            component: COMPONENT_NAMES.iter().position(|&name| name == "keccak_full").unwrap(),
+            component: COMPONENT_NAMES
+                .iter()
+                .position(|&name| name == "keccak_full")
+                .unwrap(),
             index: 0,
         })
         .words_mut()[2]

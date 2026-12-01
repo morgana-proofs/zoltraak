@@ -10,9 +10,16 @@ use crate::Program;
 use serde::{Deserialize, Serialize};
 
 /// Fixed Fiat-Shamir domain for this XMSS program, generated offline.
+#[cfg(not(feature = "flock"))]
 pub const PROGRAM_DOMAIN: crate::Digest = crate::Digest([
     53, 147, 29, 33, 226, 147, 197, 122, 198, 241, 110, 141, 153, 63, 35, 98, 30, 243, 232, 238,
     94, 200, 58, 79, 237, 137, 105, 19, 7, 21, 50, 93,
+]);
+
+#[cfg(feature = "flock")]
+pub const PROGRAM_DOMAIN: crate::Digest = crate::Digest([
+    129, 180, 196, 158, 49, 214, 214, 104, 101, 111, 46, 136, 116, 97, 83, 141, 103, 78, 22, 13,
+    194, 203, 225, 61, 188, 0, 76, 191, 221, 218, 30, 5,
 ]);
 
 pub const COMPONENT_NAMES: [&str; 20] = [

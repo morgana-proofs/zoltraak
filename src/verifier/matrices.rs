@@ -137,6 +137,7 @@ pub(crate) fn transpose(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(feature = "flock"))]
     use crate::description::{AffineBit, ProductLayout, WordSource};
 
     fn field(i: usize) -> E {
@@ -173,6 +174,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "flock"))]
     #[test]
     fn donor_factored_keccak_adjoint_matches_every_expanded_round_and_affine_constant() {
         let program = Program {
@@ -242,6 +244,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "flock"))]
     #[test]
     fn prepared_kernel_recognition_rejects_a_changed_keccak_map() {
         let mut component = crate::programs::keccak::permutation_component();

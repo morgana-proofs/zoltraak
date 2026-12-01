@@ -1,4 +1,4 @@
-#![cfg(feature = "prover")]
+#![cfg(all(feature = "prover", not(feature = "flock")))]
 
 use rcs::description::{AffineBit, WordSource};
 use rcs::prover::gkr::{QuadraticLayerProver, witness::PackedInputs};

@@ -1,5 +1,6 @@
-#![cfg(all(feature = "prover", not(feature = "flock")))]
+#![cfg(feature = "prover")]
 
+#[cfg(not(feature = "flock"))]
 mod support;
 
 #[test]
@@ -30,6 +31,7 @@ fn four_leaf_keccak_tree_public_inputs_and_description_round_trip() {
     assert!(verifier.verify(&wrong, &forged).is_err());
 }
 
+#[cfg(not(feature = "flock"))]
 #[test]
 fn raw_keccak_component_checks_every_output_lane() {
     use rcs::prover::witness::DenseWitness;

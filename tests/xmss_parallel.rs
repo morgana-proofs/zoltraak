@@ -1,4 +1,4 @@
-#![cfg(feature = "prover")]
+#![cfg(all(feature = "prover", not(feature = "flock")))]
 
 #[path = "../examples/support/xmss_fixture.rs"]
 mod fixture;

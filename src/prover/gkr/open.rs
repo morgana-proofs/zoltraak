@@ -1,3 +1,5 @@
+#![cfg_attr(feature = "flock", allow(dead_code))]
+
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! LeanVM experimental open.rs, on component input views rather than Keccak round states.
 use super::BLOCK_WORDS;

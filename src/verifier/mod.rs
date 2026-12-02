@@ -73,6 +73,7 @@ impl<'a> Verifier<'a> {
         let selection =
             self.boundary_maps
                 .selection(&statement.counts, &layout, &permutation, lambda);
+        #[allow(unused_mut)]
         let mut claims = vec![selection];
         #[cfg(not(feature = "flock"))]
         claims.extend(gkr::reduce(
@@ -82,15 +83,30 @@ impl<'a> Verifier<'a> {
             &layout,
             &self.boundary_maps,
         )?);
+        #[cfg(not(feature = "flock"))]
+        let dense = {
+            let bits = multiclaim::reduce(&mut transcript, &claims, &layout)?;
+            let packed = ring_switch::verify(&mut transcript, &layout, &bits)?;
+            jagged::verify(&mut transcript, program, statement, &layout, &packed)?
+        };
         #[cfg(feature = "flock")]
-        claims.extend(
-            crate::flock::verify(&mut transcript, program, statement, &layout, &self.flock)?
-                .into_iter()
-                .map(multiclaim::OpeningClaim::witness),
-        );
-        let bits = multiclaim::reduce(&mut transcript, &claims, &layout)?;
-        let packed = ring_switch::verify(&mut transcript, &layout, &bits)?;
-        let dense = jagged::verify(&mut transcript, program, statement, &layout, &packed)?;
+        let dense = {
+            let mut flock_claims =
+                crate::flock::verify(&mut transcript, program, statement, &self.flock)?;
+            let ports = crate::flock::reduction::PortLayout::new(program, &layout);
+            let bits = multiclaim::reduce_ports(&mut transcript, &claims, &ports)?;
+            flock_claims.insert(
+                0,
+                crate::flock::reduction::rcs_claim(program, statement, &ports, bits),
+            );
+            crate::flock::reduction::verify(
+                &mut transcript,
+                program,
+                statement,
+                &layout,
+                flock_claims,
+            )?
+        };
         pcs::verify(&mut transcript, statement, &layout, commitment, dense)?;
         transcript.finish()?;
         Ok(())

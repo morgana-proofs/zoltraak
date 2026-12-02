@@ -103,6 +103,7 @@ impl Mul for K {
 
 /// K\[y\]/(y^2 + x y + 1): the challenge field, a degree-2 extension of K.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "flock-field", repr(C, align(16)))]
 pub struct E {
     pub c0: u64,
     pub c1: u64,

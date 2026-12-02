@@ -1,0 +1,99 @@
+Flock performance expectations: initial engineering budget
+========================================================
+
+Scope
+-----
+16 XMSS signatures; 16 fixtures x 3 repetitions, measured sequentially on the
+current 8-CPU VM. Times below are milliseconds. Baseline means come from:
+.local/ram-restored-20261202-run1/our-final/summary.json
+Master: a4c7280. Flock: current exp/flock working tree, not HEAD alone.
+The eight-thread measurements have substantial variation; their budgets must
+not be treated as precise predictions.
+
+These are explicit planning assumptions, not established performance bounds.
+Separate size-based estimates, parity targets, and measured allowances.
+Do not assume that all stages scale with the number of witness words.
+
+Size model
+----------
+                         Master          Flock
+Actual witness words       130645        2085335
+Stack variables                17             21
+Padded stack words         131072        2097152
+Initial lane variables         11             15
+
+Actual word ratio = 15.9618; padded word ratio = 16.
+Initial folding factor is 6 in both versions. At fixed initial code rate,
+the lane transform length increases from 2^11 to 2^15.
+
+Stage model
+-----------
+Witness generation: target master parity. Both prove the same hash/signature
+relation, but Flock retains a much larger local-check witness. Parity is an
+optimization target, not a consequence of equal asymptotic work.
+
+Commitment: a linear hashing/copying term plus an NTT term proportional to
+N*log2(L), at fixed code rate. A first planning band is 16 to 16*(15/11)
+times master's commitment time, i.e. 16 to 21.82 times. This is a simplified
+same-throughput model, not a rigorous lower/upper bound; padding, allocation,
+cache behavior and parallel scaling can move the measured time outside it.
+
+Local checks: no master-derived time target. LeanVM and Flock are independent
+backends; their measured difference is an outcome of the comparison. Record
+their actual times and compare matched workloads, including constraint count,
+padding and batching. Do not assume parity or count the difference from master
+as removable adapter overhead. Pure-backend benchmarks are separate evidence;
+their full proving times must not be substituted for this local-check stage.
+
+RCS + binding: target no slower than master. Keep the already achieved faster
+single-thread implementation as the budget; do not spend that gain elsewhere.
+The stage includes flattening and initial OOD, as in the measured table.
+
+Ringswitch + jagged: use master_ring + 16*master_jagged as the initial target.
+This assumes ring work can remain near master while jagged's scalable work
+has the same cost per word. It is an optimistic engineering target, not a
+complexity theorem. In particular, a ringswitch prover still processes data
+for its sumcheck even when it switches one claim.
+Compare the combined stage: current Flock's Jagged span prepares the combined
+weight, and its Ringswitch span includes the combined sumcheck. Master's
+separate spans do not have identical boundaries. Do not assign a measured
+slowdown to either individual argument from those labels alone.
+For a fixed number of claims and fixed field degree, jagged work is O(N):
+the fold lengths sum geometrically. The constants differ between backends.
+
+PCS opening: no size-only prediction yet. It contains fixed/grinding work,
+size-dependent work and parameter/level changes. Keep the measured Flock time
+as a provisional allowance until these pieces are profiled separately.
+Do not multiply the whole master opening time by 16.
+
+Verifier: no master-parity prediction yet. Different local-check/reduction
+verifiers perform different work. Keep the measured Flock time as a provisional
+allowance; this is not a claim that its overhead is necessary.
+
+One-thread budget
+-----------------
+Stage                 Master    Flock now   Initial Flock budget   Basis
+Witness generation      9.69        18.93                 9.69     parity target
+Commitment              1.64        37.96          26.24-35.78     size/NTT model
+Local checks           32.05       112.34          not assigned     backend comparison
+RCS + binding           8.74         5.88                 5.88     retain current gain
+Ringswitch + jagged    19.30        64.97                41.80     conditional target
+PCS opening            28.14        69.97                69.97     measured allowance
+Verifier                8.05        15.75                15.75     measured allowance
+
+Eight-thread budget
+-------------------
+Stage                 Master    Flock now   Initial Flock budget   Basis
+Witness generation      4.84         7.41                 4.84     parity target
+Commitment              0.55        21.25           8.80-12.00     size/NTT model
+Local checks           29.15        89.25          not assigned     backend comparison
+RCS + binding           6.99        10.33                 6.99     parity target
+Ringswitch + jagged     6.76        56.84                23.11     conditional target
+PCS opening            27.05        53.78                53.78     measured allowance
+Verifier               12.89        20.92                20.92     measured allowance
+
+Do not present the sum as a predicted total: opening/verifier are measured
+allowances, local checks have no assigned target, and several other rows are
+targets rather than derived costs.
+Next accounting step: split scalable versus fixed work and align reduction
+stage boundaries before replacing these assumptions with measured models.

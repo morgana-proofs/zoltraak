@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare full RCS and experimental LeanVM XMSS proving on matched fixtures."""
+"""Compare RCS, experimental LeanVM and pure Flock Keccak XMSS on matched fixtures."""
 
 import argparse
 import csv
@@ -14,6 +14,7 @@ import statistics
 import subprocess
 import sys
 import time
+from bench_monitor import run_monitored
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,12 +42,12 @@ def measurement(row):
     return data, verify_ms
 
 
-def summarize(rows, counts, threads):
+def summarize(rows, counts, threads, backends=("rcs", "leanvm", "flock")):
     result = []
     for count in counts:
         for workers in threads:
             entry = {"count": count, "threads": workers}
-            for backend in ("rcs", "leanvm"):
+            for backend in backends:
                 selected = [r for r in rows if r["count"] == count
                             and r["threads"] == workers and r["backend"] == backend]
                 medians = [statistics.median(s["total_ms"] for s in r["samples"])
@@ -63,11 +64,12 @@ def summarize(rows, counts, threads):
                     "proof_bytes": sorted({measurement(r)[0]["proof_bytes"] for r in selected}),
                     "signatures_per_second": 1000 * count / statistics.mean(medians),
                 }
-            entry["rcs_speedup"] = (entry["leanvm"]["mean_fixture_median_ms"]
-                                    / entry["rcs"]["mean_fixture_median_ms"])
+            if "rcs" in backends and "leanvm" in backends:
+                entry["rcs_speedup"] = (entry["leanvm"]["mean_fixture_median_ms"]
+                                        / entry["rcs"]["mean_fixture_median_ms"])
             result.append(entry)
     for entry in result:
-        for backend in ("rcs", "leanvm"):
+        for backend in backends:
             serial = next(r for r in result if r["count"] == entry["count"] and r["threads"] == 1)
             entry[backend]["speedup_from_one_thread"] = (
                 serial[backend]["mean_fixture_median_ms"]
@@ -79,17 +81,16 @@ def summarize(rows, counts, threads):
     return result
 
 
-def write_csv(path, summary):
+def write_csv(path, summary, backends):
     with path.open("w", newline="") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["signatures", "threads", "rcs_ms", "leanvm_ms", "rcs_speedup",
-                         "rcs_scaling", "leanvm_scaling"])
+        writer.writerow(["signatures", "threads", "backend", "mean_ms", "stdev_ms", "verify_ms", "scaling"])
         for row in summary:
-            writer.writerow([row["count"], row["threads"],
-                             row["rcs"]["mean_fixture_median_ms"],
-                             row["leanvm"]["mean_fixture_median_ms"], row["rcs_speedup"],
-                             row["rcs"]["speedup_from_one_thread"],
-                             row["leanvm"]["speedup_from_one_thread"]])
+            for backend in backends:
+                data = row[backend]
+                writer.writerow([row["count"], row["threads"], backend,
+                                 data["mean_fixture_median_ms"], data["fixture_stdev_ms"],
+                                 data["median_verify_ms"], data["speedup_from_one_thread"]])
 
 
 def cpu_list(cpus):
@@ -99,83 +100,31 @@ def cpu_list(cpus):
 
 
 def report_text(summary, metadata):
-    lines = [
-        f"RCS v{metadata['rcs_protocol_version']} versus experimental LeanVM XMSS",
-        "=====================================",
-        "",
-        "Full witness generation/execution plus proof, in milliseconds.",
-        "Each cell is the mean across fixture medians; compilation, fixture",
-        "creation, the final to_bytes call and verification are excluded.",
-        "",
-        "signatures threads   RCS ms   LeanVM ms   RCS speedup   RCS scaling   LeanVM scaling",
-    ]
+    lines = ["Keccak leanXMSS: matched public statements and private signatures", "",
+             "Full witness generation/execution + proof; verification separate.",
+             "Mean and sample SD across fixture medians, in milliseconds.",
+             "signatures threads backend       mean       SD    verify   scaling"]
     for row in summary:
-        rcs, lean = row["rcs"], row["leanvm"]
-        lines.append(f'{row["count"]:10d} {row["threads"]:7d} '
-                     f'{rcs["mean_fixture_median_ms"]:8.2f} '
-                     f'{lean["mean_fixture_median_ms"]:11.2f} '
-                     f'{row["rcs_speedup"]:12.2f}x '
-                     f'{rcs["speedup_from_one_thread"]:12.2f}x '
-                     f'{lean["speedup_from_one_thread"]:15.2f}x')
-    lines += [
-        "",
-        "RCS speedup = LeanVM time / RCS time. Scaling uses the same backend",
-        "and signature count at one thread as its baseline.",
-        "",
-        "Verification medians and proof-size ranges (single-thread verification):",
-        "signatures   RCS verify ms   LeanVM verify ms   RCS proof bytes   LeanVM proof bytes",
-    ]
-    for row in summary:
-        if row["threads"] == 1:
-            rcs, lean = row["rcs"], row["leanvm"]
-            def size(values):
-                return f"{values[0]}-{values[-1]}"
-            lines.append(f'{row["count"]:10d} {rcs["median_verify_ms"]:15.2f} '
-                         f'{lean["median_verify_ms"]:18.2f} '
-                         f'{size(rcs["proof_bytes"]):>17} {size(lean["proof_bytes"]):>20}')
-    masks = "; ".join(f"pool {n}: CPUs {cpu_list(cpus)}"
-                      for n, cpus in metadata["cpu_masks"].items())
-    lines += [
-        "",
-        "Method",
-        "------",
-        f'Fixture offsets: {metadata["fixture_offsets"]}.',
-        f'One warmup and {metadata["repeats"]} measured proofs per fixture/backend/thread count.',
-        "Pairs run sequentially in a shuffled order; each configuration has balanced",
-        "backend order across fixtures. There are no concurrent benchmark processes.",
-        "The warmup proof is fully verified. Every timed proof must be byte-identical",
-        "to it. Each backend's proof hashes also match across all thread counts.",
-        "Both backends have identical hashes of public keys, messages and private",
-        "signatures. All input claims are distinct, so LeanVM cannot deduplicate them.",
-        "The fixtures alter the final top sibling of native-verifier-valid known-answer",
-        "signatures and recompute the public root. Signing is not benchmarked.",
-        "",
-        "RCS uses the standard compact 24-round construction with a shared Keccak core.",
-        "Both backends use one native release binary, LeanVM Jemalloc, 125-bit",
-        "security parameters and log_inv_rate=1. LeanVM uses ExperimentalProver",
-        "and OutputClaims::All. RCS includes solve, commitment, product, GKR, joint",
-        "binding, ring switching, packed jagging and PCS. LeanVM includes hints,",
-        "guest execution and its complete aggregation proof.",
-        "",
-        f'Affinity policy: {metadata["affinity"]}. Eligible CPU masks: {masks}.',
-        "Worker counts include the dispatcher.",
-        f'Machine: {metadata["machine"]}.',
-        "Guest CPU affinity does not identify host physical cores or exclude host",
-        "interference. Multithread scaling is specific to this VM and workload.",
-        "Independent fixtures vary Fiat-Shamir grinding searches; rerunning a fixed",
-        "fixture repeats its nonces. Raw per-fixture results retain that variation.",
-        "All clocks are std::time::Instant; primary runs have tracing disabled.",
-        "",
-        "Reproduction",
-        "------------",
-        f"RUSTFLAGS='-C target-cpu=native' cargo build --release --offline --locked --features {metadata['features']} --example xmss -j 2",
-        metadata["command"],
-        "",
-        f'Donor revision: {metadata["donor_revision"]}.',
-        f'Frozen binary SHA256: {metadata["binary_sha256"]}.',
-        f'Raw JSON, commands, machine and source metadata: {metadata["output"]}',
-        "",
-    ]
+        for backend in metadata["backends"]:
+            d = row[backend]
+            lines.append(f'{row["count"]:10d} {row["threads"]:7d} {backend:8s} '
+                         f'{d["mean_fixture_median_ms"]:10.2f} {d["fixture_stdev_ms"]:8.2f} '
+                         f'{d["median_verify_ms"]:9.2f} {d["speedup_from_one_thread"]:8.2f}x')
+    lines += ["", f'Fixture offsets: {metadata["fixture_offsets"]}.',
+              f'One verified warmup + {metadata["repeats"]} measured proofs per fixture/configuration.',
+              "Timed proofs equal the verified warmup; proof hashes match across threads.",
+              "All backends consume identical fixture bytes. Processes run sequentially.",
+              "Compilation, fixture loading, final serialization and verification excluded.",
+              "LeanVM proves its aggregation guest; RCS and Flock prove direct signature circuits.",
+              "Flock uses Keccak-256 (186 permutations/signature), upstream wiring + tuple bus,",
+              "Boolean union checks and Ligerito Fast PCS. No RCS adapter/protocol in this backend.",
+              "Security: RCS/LeanVM 125-bit parameters; Flock upstream Fast strict 128-bit component targets.",
+              "These are different proof systems and circuit encodings for the same signature relation.",
+              "All use native release code, LeanVM Jemalloc and initial code rate 1/2.",
+              "Tracing disabled. Worker counts include the dispatcher. VM scheduling can add noise.",
+              "", "Reproduction:",
+              f"RUSTFLAGS='-C target-cpu=native' cargo build --release --offline --locked --features {metadata['features']} --example xmss -j 2",
+              metadata["command"], "", f'Raw results and source metadata: {metadata["output"]}', ""]
     return "\n".join(lines)
 
 
@@ -185,7 +134,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--report", type=Path)
     parser.add_argument("--source-root", type=Path, default=ROOT)
-    parser.add_argument("--build-features", default="leanvm-comparison,profile-verifier")
+    parser.add_argument("--build-features", default="leanvm-comparison,flock-comparison,profile-verifier")
+    parser.add_argument("--backends", nargs="+", choices=("rcs", "leanvm", "flock"), default=["rcs", "leanvm", "flock"])
     parser.add_argument("--counts", type=int, nargs="+", default=[16, 32, 64])
     parser.add_argument("--threads", type=int, nargs="+", default=[1, 8])
     parser.add_argument("--fixture-offsets", type=int, nargs="+")
@@ -196,6 +146,8 @@ def main():
     args = parser.parse_args()
     if args.fixture_offsets is None:
         args.fixture_offsets = list(range(0, args.fixtures * 17, 17))
+    assert len(set(args.backends)) == len(args.backends)
+    assert len(args.fixture_offsets) >= 10, "Use at least 10 independent fixtures."
     assert args.repeats > 0 and 1 in args.threads
     assert all(n > 0 for n in args.counts + args.threads)
     assert all(n >= 0 for n in args.fixture_offsets)
@@ -214,6 +166,8 @@ def main():
     source_root = args.source_root.resolve()
     source_files = [*source_root.joinpath("src").rglob("*.rs"),
                     *source_root.joinpath("examples").rglob("*.rs"),
+                    *source_root.joinpath("vendor").rglob("*.rs"),
+                    *source_root.joinpath("vendor").rglob("Cargo.toml"),
                     source_root / "Cargo.toml", source_root / "Cargo.lock"]
     metadata = {
         "command": "python3 " + " ".join(sys.argv),
@@ -223,11 +177,12 @@ def main():
         "source_root": str(source_root),
         "source_sha256": {str(p.relative_to(source_root)): sha256(p) for p in sorted(source_files)},
         "benchmark_script_sha256": sha256(Path(__file__).resolve()),
-        "counts": args.counts, "threads": args.threads, "fixture_offsets": args.fixture_offsets,
+        "backends": args.backends, "counts": args.counts, "threads": args.threads, "fixture_offsets": args.fixture_offsets,
         "repeats": args.repeats, "cpu_masks": cpu_masks, "affinity": args.affinity,
         "allowed_cpus": sorted(allowed), "clock": "std::time::Instant",
         "rustflags": "-C target-cpu=native", "features": args.build_features,
-        "allocator": "LeanVM Jemalloc", "security_bits": 125, "log_inv_rate": 1,
+        "allocator": "LeanVM Jemalloc", "security_bits": {"rcs": 125, "leanvm": 125, "flock": 128},
+        "flock_revision": "d5050a6baaccec3270c0609dd74c9f8d75dd5f24", "log_inv_rate": 1,
         "donor_revision": "43728bca6cfc589cff7c400f05775891d84f6ad0",
         "rustc": command_output(["rustc", "-Vv"]),
         "head": command_output(["git", "rev-parse", "HEAD"]),
@@ -250,7 +205,10 @@ def main():
     rows, fixtures, proofs = [], {}, {}
     started = time.monotonic()
     for ni, ti, fi, count, workers, offset in pairs:
-        backends = ("rcs", "leanvm") if (ni + ti + fi) % 2 == 0 else ("leanvm", "rcs")
+        shift = (ni + ti + fi) % len(args.backends)
+        backends = args.backends[shift:] + args.backends[:shift]
+        if ((ni + ti + fi) // len(args.backends)) % 2:
+            backends.reverse()
         cpus = ",".join(map(str, cpu_masks[workers]))
         for backend in backends:
             name = f"n{count}-t{workers}-f{offset}-{backend}"
@@ -258,21 +216,24 @@ def main():
             command = [*prefix, str(frozen.resolve()), "--backend", backend,
                        "--count", str(count), "--threads", str(workers),
                        "--fixture-offset", str(offset), "--repeats", str(args.repeats)]
-            print(f"{len(rows)+1}/{2*len(pairs)} start {name}", flush=True)
+            print(f"{len(rows)+1}/{len(args.backends)*len(pairs)} start {name}", flush=True)
             load = Path("/proc/loadavg").read_text().strip()
             wall = time.monotonic()
-            proc = subprocess.run(command, cwd=ROOT, text=True, capture_output=True)
-            (args.output / f"{name}.stderr").write_text(proc.stderr)
-            proc.check_returncode()
-            row = json.loads(proc.stdout)
+            raw = args.output / f"{name}.stdout"
+            with raw.open("w") as stdout, (args.output / f"{name}.stderr").open("w") as stderr:
+                code, memory = run_monitored(command, cwd=ROOT, stdout=stdout, stderr=stderr)
+            write_json(args.output / f"{name}.memory.json", memory)
+            if not memory["timings_valid"]:
+                raise RuntimeError(f"{name}: invalid timing run: {memory['stop_reason'] or code}")
+            row = json.loads(raw.read_text())
             assert row["backend"] == backend and row["count"] == count
             assert row["threads"] == workers and row["fixture_offset"] == offset
             assert row["allocator"] == metadata["allocator"] and not row["profile"]
-            assert row["security_bits"] == 125 and row["log_inv_rate"] == 1
+            assert row["security_bits"] == metadata["security_bits"][backend] and row["log_inv_rate"] == 1
             if backend == "rcs":
                 assert row["protocol_version"] == metadata.setdefault("rcs_protocol_version", row["protocol_version"])
             else:
-                assert row["protocol_version"] == 1
+                assert row["protocol_version"] == (2 if backend == "flock" else 1)
             assert len(row["samples"]) == args.repeats
             data, _ = measurement(row)
             assert data["verified"]
@@ -282,16 +243,16 @@ def main():
             assert proofs.setdefault((backend, count, offset), identity) == identity, "thread-dependent proof"
             row["benchmark"] = {"command": command, "cpus": cpu_masks[workers],
                                 "process_wall_seconds": time.monotonic() - wall,
-                                "load_before": load,
+                                "memory": memory, "load_before": load,
                                 "load_after": Path("/proc/loadavg").read_text().strip()}
             write_json(args.output / f"{name}.json", row)
             rows.append(row)
             write_json(args.output / "results.json", rows)
             median = statistics.median(s["total_ms"] for s in row["samples"])
             print(f"  {median:.3f} ms; verified", flush=True)
-    summary = summarize(rows, args.counts, args.threads)
+    summary = summarize(rows, args.counts, args.threads, args.backends)
     write_json(args.output / "summary.json", summary)
-    write_csv(args.output / "summary.csv", summary)
+    write_csv(args.output / "summary.csv", summary, args.backends)
     metadata.update({"elapsed_seconds": time.monotonic() - started,
                      "load_after": Path("/proc/loadavg").read_text().strip(),
                      "processes": len(rows), "unique_verified_proofs": len(proofs),

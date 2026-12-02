@@ -26,9 +26,9 @@ use crate::merkle;
 use crate::ntt::{AdditiveNttF64, Codeword, Keep};
 use crate::stack_open::Terms;
 use fiat_shamir::merkle::{Hash, MerklePath};
-use primitives::field::{
-    Acc8, F64, F128, F128Unreduced, F128x8, fold_pairs8_ext, msg_terms8_ext, powers,
-};
+#[cfg(not(feature = "flock-field"))]
+use primitives::field::msg_terms8_ext;
+use primitives::field::{Acc8, F64, F128, F128Unreduced, F128x8, fold_pairs8_ext, powers};
 use primitives::multilinear::{eq_table, interp};
 use primitives::transcript::ProverState;
 use std::mem::MaybeUninit;
@@ -356,29 +356,37 @@ fn deinterleave(x: &[F128; 16]) -> ([F128; 8], [F128; 8]) {
 /// element contributes nothing.
 #[inline]
 pub(crate) fn adjacent_dots(f: &[F128], b: &[F128]) -> (Acc8, Acc8) {
-    let (f16, f_r) = f.as_chunks::<16>();
-    let (b16, b_r) = b.as_chunks::<16>();
-    let (mut u_0, mut u_2) = (Acc8::ZERO, Acc8::ZERO);
-    for (x, y) in f16.iter().zip(b16) {
-        let ((f0, f1), (b0, b1)) = (deinterleave(x), deinterleave(y));
-        let (t_0, t_2) = msg_terms8_ext(&f0, &f1, &b0, &b1);
-        u_0 ^= t_0;
-        u_2 ^= t_2;
-    }
-    // Fewer than eight pairs are left: scalar products, summed before they enter an accumulator.
-    let (mut r_0, mut r_2) = (F128Unreduced::ZERO, F128Unreduced::ZERO);
-    for (p, q) in f_r
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .zip(b_r.as_chunks::<2>().0.iter())
+    #[cfg(feature = "flock-field")]
     {
-        r_0 ^= p[0].mul_unreduced(q[0]);
-        r_2 ^= (p[0] + p[1]).mul_unreduced(q[0] + q[1]);
+        let (zero, infinity) = primitives::field::gf2_64x2::adjacent_dots(f, b);
+        return (Acc8::from(zero), Acc8::from(infinity));
     }
-    u_0 ^= Acc8::from(r_0);
-    u_2 ^= Acc8::from(r_2);
-    (u_0, u_2)
+    #[cfg(not(feature = "flock-field"))]
+    {
+        let (f16, f_r) = f.as_chunks::<16>();
+        let (b16, b_r) = b.as_chunks::<16>();
+        let (mut u_0, mut u_2) = (Acc8::ZERO, Acc8::ZERO);
+        for (x, y) in f16.iter().zip(b16) {
+            let ((f0, f1), (b0, b1)) = (deinterleave(x), deinterleave(y));
+            let (t_0, t_2) = msg_terms8_ext(&f0, &f1, &b0, &b1);
+            u_0 ^= t_0;
+            u_2 ^= t_2;
+        }
+        // Fewer than eight pairs are left: scalar products, summed before they enter an accumulator.
+        let (mut r_0, mut r_2) = (F128Unreduced::ZERO, F128Unreduced::ZERO);
+        for (p, q) in f_r
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(b_r.as_chunks::<2>().0.iter())
+        {
+            r_0 ^= p[0].mul_unreduced(q[0]);
+            r_2 ^= (p[0] + p[1]).mul_unreduced(q[0] + q[1]);
+        }
+        u_0 ^= Acc8::from(r_0);
+        u_2 ^= Acc8::from(r_2);
+        (u_0, u_2)
+    }
 }
 
 /// Existing adjacent-pair product kernel for external oracle reductions.
@@ -833,7 +841,7 @@ fn tail_sumcheck(
 pub(crate) fn recursive_prover_with_prepared_basis(
     config: &ProverConfig,
     log_n: usize,
-    witness: Vec<F64>,
+    witness: crate::witness_stack::WitnessStack,
     b_initial: InitialBasis,
     target: F128,
     prover_data: ProverData,

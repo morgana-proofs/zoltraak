@@ -558,6 +558,7 @@ mod tests {
             })
             .collect();
         Component {
+            relation: Default::default(),
             witness_words: 1,
             initial: (0..64)
                 .map(|j| AffineBit::wire(j).xor(AffineBit::constant(j % 2 == 0)))

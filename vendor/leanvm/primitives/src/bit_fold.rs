@@ -80,6 +80,42 @@ impl BitFold {
         assert_eq!(CHUNKS, self.n_chunks);
         self.imp.fold_columns(cols, out);
     }
+
+    /// Apply a 128-bit binary map to `scale * values[i]`. The GFNI path
+    /// multiplies in the input registers before transposing them, avoiding a
+    /// separate product table in memory. Rows past the input are zero.
+    #[cfg(feature = "flock-field")]
+    pub fn fold_scaled_fields(&self, values: &[F128], scale: F128, out: &mut [F128; BLOCK]) {
+        assert_eq!(self.n_chunks, 16);
+        assert!(values.len() <= BLOCK);
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_feature = "avx512f",
+            target_feature = "avx512bw",
+            target_feature = "avx512vbmi",
+            target_feature = "gfni"
+        ))]
+        {
+            self.imp.fold_scaled_fields(values, scale, out);
+            return;
+        }
+        #[cfg(not(all(
+            target_arch = "x86_64",
+            target_feature = "avx512f",
+            target_feature = "avx512bw",
+            target_feature = "avx512vbmi",
+            target_feature = "gfni"
+        )))]
+        {
+            let mut rows = [[0u8; 16]; BLOCK];
+            for (row, &v) in rows.iter_mut().zip(values) {
+                let [a, b] = (scale * v).to_limbs();
+                row[..8].copy_from_slice(&a.to_le_bytes());
+                row[8..].copy_from_slice(&b.to_le_bytes());
+            }
+            self.fold_block(&rows[..values.len()], out);
+        }
+    }
 }
 
 #[cfg(any(
@@ -669,6 +705,49 @@ mod gfni {
             unsafe { store_f128(&acc, out) };
         }
 
+        #[cfg(feature = "flock-field")]
+        pub(super) fn fold_scaled_fields(
+            &self,
+            values: &[F128],
+            scale: F128,
+            out: &mut [F128; BLOCK],
+        ) {
+            assert_eq!(self.matrices.len(), 16 * OUT_BYTES);
+            let mut regs = MaybeUninit::<[__m512i; 16]>::uninit();
+            let dst = regs.as_mut_ptr().cast::<__m512i>();
+            let r = simd::from_words([
+                scale.c0, scale.c1, scale.c0, scale.c1, scale.c0, scale.c1, scale.c0, scale.c1,
+            ]);
+            let load = |i: usize| {
+                let count = values.len().saturating_sub(4 * i).min(4);
+                if count == 0 {
+                    return simd::from_words([0; 8]);
+                }
+                let value = simd::load_prefix(values, i, 2 * count);
+                // SAFETY: the GFNI module requires AVX-512F; this field's
+                // native multiply additionally has compile-time VPCLMUL.
+                #[cfg(target_feature = "vpclmulqdq")]
+                unsafe {
+                    flock_field::gf2_128::x86_64::ghash_mul_x4(value, r)
+                }
+                #[cfg(not(target_feature = "vpclmulqdq"))]
+                {
+                    let mut products = [F128::ZERO; 4];
+                    for (p, &v) in products.iter_mut().zip(&values[4 * i..][..count]) {
+                        *p = scale * v;
+                    }
+                    simd::load(&products, 0)
+                }
+            };
+            stages::<16, 8>(&self.input, 0, load, dst);
+            // SAFETY: the first pass initializes every register; each second
+            // pass tile reads both registers before writing either one.
+            stages::<16, 2>(&self.input, 3, |i| unsafe { dst.add(i).read() }, dst);
+            let acc =
+                self.accumulate::<16, false>(unsafe { regs.assume_init_ref() }, std::ptr::null());
+            unsafe { store_f128(&acc, out) };
+        }
+
         /// Phases 1 and 2 of up to 64 rows: 16 registers of output bytes.
         #[inline(always)]
         fn accumulate_rows<const CHUNKS: usize>(
@@ -1031,6 +1110,42 @@ mod tests {
                 .map(|s| weights[s])
                 .sum();
             assert_eq!(fold_row_lookup(&tables, &row), direct, "row={row:02x?}");
+        }
+    }
+}
+
+#[cfg(all(test, feature = "flock-field"))]
+#[test]
+fn scaled_field_folds_match_independent_bit_linear_map_for_every_tail() {
+    let mut seed = 0xdd82331a95123478u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let images = std::array::from_fn::<_, 128, _>(|_| F128::new(next(), next()));
+    let map = BitFold::new(&images);
+    for n in [0usize, 1, 3, 4, 5, 7, 8, 15, 16, 31, 32, 63, 64] {
+        let values = (0..n)
+            .map(|_| F128::new(next(), next()))
+            .collect::<Vec<_>>();
+        for scale in [F128::ZERO, F128::ONE, F128::new(next(), next())] {
+            let mut actual = [F128::ONE; BLOCK];
+            map.fold_scaled_fields(&values, scale, &mut actual);
+            for j in 0..BLOCK {
+                let expected = if j < n {
+                    let bits = (values[j] * scale).to_limbs();
+                    images
+                        .iter()
+                        .enumerate()
+                        .filter(|(b, _)| bits[b / 64] >> (b % 64) & 1 != 0)
+                        .fold(F128::ZERO, |out, (_, v)| out + *v)
+                } else {
+                    F128::ZERO
+                };
+                assert_eq!(actual[j], expected, "n={n} j={j}");
+            }
         }
     }
 }

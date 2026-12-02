@@ -424,6 +424,7 @@ impl ComponentBuilder {
             };
             CompiledComponent {
                 component: Component {
+                    relation: Default::default(),
                     witness_words: self.bits / 64,
                     initial: (0..input).map(|i| AffineBit::wire(i as u32)).collect(),
                     layers: vec![layer],
@@ -487,18 +488,34 @@ impl ComponentBuilder {
                     continue;
                 }
             }
-            let temporary = self.allocate_bits(1).start;
-            if generated_linear.contains(&(expression.constant, expression.terms.clone())) {
-                // Its recipe established expression = 0. Emit (tmp, 1)
-                // through the whole-word masks rather than visiting each bit.
-                retained_identity.push(temporary);
+            // A linear equality can use any unoccupied coordinate already
+            // present in the expression as its identity-C output:
+            // (L(w) + w_j) * 1 = w_j. Prefer later coordinates, which are
+            // usually the output of a packed linear recipe. Only allocate
+            // an auxiliary when all those rows have product/other checks.
+            let output = if let Some(&output) = expression
+                .terms
+                .iter()
+                .rev()
+                .find(|&&i| rows[i as usize].is_none())
+            {
+                output
             } else {
-                emissions.push(CheckEmission::Linear(temporary, expression.clone()));
+                let output = self.allocate_bits(1).start;
+                rows.push(None);
+                output
+            };
+            if generated_linear.contains(&(expression.constant, expression.terms.clone())) {
+                // Its recipe established expression = 0. Emit (w_j, 1)
+                // through the whole-word masks rather than visiting each bit.
+                retained_identity.push(output);
+            } else {
+                emissions.push(CheckEmission::Linear(output, expression.clone()));
             }
-            rows.push(Some((
-                expression.xor(AffineBit::wire(temporary)),
+            rows[output as usize] = Some((
+                expression.xor(AffineBit::wire(output)),
                 AffineBit::wire(one),
-            )));
+            ));
         }
         let mut passthrough = vec![0u64; self.bits.div_ceil(64) as usize];
         for row in retained_identity {
@@ -519,6 +536,7 @@ impl ComponentBuilder {
         let (left, right) = rows.into_iter().map(Option::unwrap).unzip();
         CompiledComponent {
             component: Component {
+                relation: Default::default(),
                 witness_words: self.bits / 64,
                 initial: (0..bits).map(|i| AffineBit::wire(i as u32)).collect(),
                 layers: vec![Layer {

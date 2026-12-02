@@ -8,13 +8,17 @@ description = "Recursive constraint systems over Boolean component circuits"
 
 [features]
 default = ["prover"]
-flock = ["dep:flock-core", "dep:bincode", "leanvm_verifier/flock-field", "primitives?/flock-field", "pcs?/flock-field"]
+flock = ["dep:flock-core", "dep:bincode", "dep:rayon", "leanvm_verifier/flock-field", "primitives?/flock-field", "pcs?/flock-field"]
 prover = ["dep:primitives", "dep:pcs", "dep:parallel", "dep:donor", "dep:tracing", "dep:lean_xmss"]
 bench = ["prover", "dep:allocator"]
 leanvm-comparison = ["bench", "dep:leanvm_aggregation", "dep:leanvm_experimental_core"]
+flock-comparison = ["bench", "dep:flock-prover", "dep:flock-parallel", "dep:flock-core", "dep:bincode", "dep:rayon"]
 profile-verifier = ["dep:tracing"]
 
 [dependencies]
+flock-parallel = { git = "https://github.com/succinctlabs/flock", rev = "d5050a6baaccec3270c0609dd74c9f8d75dd5f24", optional = true }
+flock-prover = { git = "https://github.com/succinctlabs/flock", rev = "d5050a6baaccec3270c0609dd74c9f8d75dd5f24", optional = true }
+rayon = { version = "1.12", optional = true }
 flock-core = { git = "https://github.com/succinctlabs/flock", rev = "d5050a6baaccec3270c0609dd74c9f8d75dd5f24", optional = true }
 bincode = { version = "1.3", optional = true }
 allocator = { git = "https://github.com/morgana-proofs/leanVM", rev = "43728bca6cfc589cff7c400f05775891d84f6ad0", optional = true }
@@ -46,6 +50,10 @@ required-features = ["prover"]
 name = "verify_xmss"
 required-features = ["bench", "profile-verifier"]
 
+[[example]]
+name = "keccak_flock"
+required-features = ["flock-comparison"]
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
@@ -55,7 +63,11 @@ verifier = { path = "vendor/leanvm/verifier" }
 experimental_primitives = { path = "vendor/leanvm/primitives" }
 experimental_pcs = { path = "vendor/leanvm/pcs" }
 
+[patch."https://github.com/succinctlabs/flock"]
+flock-core = { path = "vendor/flock-core" }
+flock-prover = { path = "vendor/flock-prover" }
+
 [workspace]
-members = ["vendor/leanvm/verifier", "vendor/leanvm/primitives", "vendor/leanvm/pcs"]
+members = ["vendor/leanvm/verifier", "vendor/leanvm/primitives", "vendor/leanvm/pcs", "vendor/flock-core", "vendor/flock-prover"]
 default-members = ["."]
 resolver = "3"

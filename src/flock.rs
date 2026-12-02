@@ -1,20 +1,21 @@
 //! Optimized Flock checks sharing A with the native RCS and PCS reductions.
 
 #[cfg(feature = "prover")]
-mod packed;
+mod input;
+pub(crate) mod reduction;
+mod arithmetic;
 mod witness;
+#[cfg(feature = "prover")]
+pub(crate) use witness::{PackedComponent, PackedWitness};
 
 use bincode::Options;
 use flock_core::challenger::{Challenger, FsChallenger};
+use flock_core::checks;
 use flock_core::field::F128;
-use flock_core::lincheck::{
-    self, LincheckCircuit, LincheckGrinding, LincheckProof, QuirkyPoint, SkipPoint,
-};
-use flock_core::zerocheck::{self, ZerocheckGrinding, ZerocheckProof};
-use serde::{Deserialize, Serialize};
+use flock_core::lincheck::LincheckCircuit;
+use flock_core::proof::BooleanPiopProof;
 
-use crate::description::{AffineBit, Component, Layout};
-use crate::witness_claim::WitnessClaim;
+use crate::description::{AffineBit, Component};
 use crate::{E, Error, Program, Result, Statement};
 
 struct Checks {
@@ -25,13 +26,25 @@ struct Checks {
 /// Count-independent dimensions and constant-wire locations, prepared once per program.
 pub(crate) struct PreparedChecks {
     checks: Vec<std::result::Result<Checks, &'static str>>,
+    pool: std::sync::OnceLock<rayon::ThreadPool>,
 }
 
 impl PreparedChecks {
     pub(crate) fn new(program: &Program) -> Self {
         Self {
             checks: program.components.iter().map(Checks::new).collect(),
+            pool: std::sync::OnceLock::new(),
         }
+    }
+
+    fn pool(&self, workers: usize) -> &rayon::ThreadPool {
+        self.pool.get_or_init(|| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .thread_name(|i| format!("rcs-flock-{i}"))
+                .build()
+                .expect("create Flock workers")
+        })
     }
 
     fn component(&self, index: usize) -> Result<&Checks> {
@@ -52,6 +65,19 @@ fn identity(row: &AffineBit, index: usize) -> bool {
 impl Checks {
     fn new(component: &Component) -> std::result::Result<Self, &'static str> {
         let bits = component.witness_words as usize * 64;
+        if component.relation == crate::description::LocalRelation::KeccakF1600 {
+            require(
+                bits == crate::programs::keccak_flock::WORDS * 64
+                    && component.initial.is_empty()
+                    && component.layers.is_empty()
+                    && component.residual.is_empty(),
+                "Flock compact Keccak geometry",
+            )?;
+            return Ok(Self {
+                constant: flock_core::keccak::Z_CONST,
+                k_log: flock_core::keccak::K_LOG,
+            });
+        }
         require(
             component.initial.len() == bits
                 && component
@@ -90,41 +116,54 @@ impl Checks {
     }
 
     fn circuit<'a>(&self, component: &'a Component) -> ComponentCircuit<'a> {
-        ComponentCircuit {
+        if component.relation == crate::description::LocalRelation::KeccakF1600 {
+            return ComponentCircuit::Keccak;
+        }
+        ComponentCircuit::Quadratic(QuadraticCircuit {
             layer: &component.layers[0],
             constant: self.constant,
             k: 1 << self.k_log,
-        }
-    }
-
-    fn point(&self, skip: SkipPoint, rest: &[F128]) -> QuirkyPoint {
-        let (inner, outer) = rest.split_at(self.k_log - zerocheck::K_SKIP);
-        QuirkyPoint {
-            z_skip: skip,
-            x_inner_rest: inner.to_vec(),
-            x_outer: outer.to_vec(),
-        }
-    }
-
-    fn m(&self, count: usize) -> usize {
-        let n_log = count.next_power_of_two().ilog2() as usize;
-        (self.k_log + n_log.max(3)).max(zerocheck::K_SKIP + 7)
-    }
-
-    fn proof_limit(&self, m: usize) -> u64 {
-        // The two proofs contain O(log(domain)) scalars and a 64-scalar skip vector.
-        4096 + 1024 * m as u64
+        })
     }
 }
 
 /// Lincheck reads the component's existing wiring, with no copied matrices.
-struct ComponentCircuit<'a> {
+enum ComponentCircuit<'a> {
+    Quadratic(QuadraticCircuit<'a>),
+    Keccak,
+}
+
+impl ComponentCircuit<'_> {
+    fn inner(&self) -> &dyn LincheckCircuit {
+        match self {
+            Self::Quadratic(c) => c,
+            Self::Keccak => &crate::programs::keccak_flock::Circuit,
+        }
+    }
+}
+
+impl LincheckCircuit for ComponentCircuit<'_> {
+    fn n_cols(&self) -> usize {
+        self.inner().n_cols()
+    }
+    fn const_pin_col(&self) -> Option<usize> {
+        self.inner().const_pin_col()
+    }
+    fn fold_alpha_batched(&self, alpha: F128, weights: &[F128]) -> Vec<F128> {
+        self.inner().fold_alpha_batched(alpha, weights)
+    }
+    fn fold_split(&self, weights: &[F128]) -> (Vec<F128>, Vec<F128>) {
+        self.inner().fold_split(weights)
+    }
+}
+
+struct QuadraticCircuit<'a> {
     layer: &'a crate::description::Layer,
     constant: usize,
     k: usize,
 }
 
-impl ComponentCircuit<'_> {
+impl QuadraticCircuit<'_> {
     fn scatter(&self, rows: &[AffineBit], weights: &[F128], scale: F128, out: &mut [F128]) {
         for (row, &weight) in rows.iter().zip(weights) {
             if weight == F128::ZERO {
@@ -145,7 +184,7 @@ impl ComponentCircuit<'_> {
     }
 }
 
-impl LincheckCircuit for ComponentCircuit<'_> {
+impl LincheckCircuit for QuadraticCircuit<'_> {
     fn n_cols(&self) -> usize {
         self.k
     }
@@ -167,16 +206,9 @@ impl LincheckCircuit for ComponentCircuit<'_> {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct CheckProof {
-    zero: ZerocheckProof,
-    linear: LincheckProof,
-}
-
-fn challenger(seed: E, component: usize) -> FsChallenger {
-    let mut challenger = FsChallenger::new(b"zoltraak/flock/checks/v1");
+fn challenger(seed: E) -> FsChallenger {
+    let mut challenger = FsChallenger::new(b"zoltraak/flock/checks/v4/grouped");
     challenger.observe_f128(F128::new(seed.c0, seed.c1));
-    challenger.observe_f128(F128::new(component as u64, 0));
     challenger
 }
 
@@ -188,7 +220,10 @@ fn codec(limit: u64) -> impl Options {
 }
 
 #[cfg(feature = "prover")]
-fn write_proof(transcript: &mut crate::prover::ProverState, proof: &CheckProof) -> Result<()> {
+fn write_proof(
+    transcript: &mut crate::prover::ProverState,
+    proof: &BooleanPiopProof,
+) -> Result<()> {
     let bytes = codec(u64::MAX)
         .serialize(proof)
         .map_err(|_| Error::Reduction("Flock proof encoding"))?;
@@ -204,7 +239,7 @@ fn write_proof(transcript: &mut crate::prover::ProverState, proof: &CheckProof) 
 fn read_proof(
     transcript: &mut crate::transcript::ProofTranscript,
     limit: u64,
-) -> Result<CheckProof> {
+) -> Result<BooleanPiopProof> {
     let length = transcript.next_scalar()?;
     crate::error::require(length.c1 == 0 && length.c0 <= limit, "Flock proof length")?;
     let length = length.c0 as usize;
@@ -222,142 +257,163 @@ fn read_proof(
         .map_err(|_| Error::Reduction("Flock proof encoding"))
 }
 
+fn layout(
+    program: &Program,
+    statement: &Statement,
+    prepared: &PreparedChecks,
+) -> Result<flock_core::checks_grouped::GroupedLayout> {
+    let shapes = program
+        .components
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            Ok(checks::Shape {
+                bits: c.witness_words as usize * 64,
+                constant: prepared.component(i)?.constant,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    flock_core::checks_grouped::GroupedLayout::new(
+        &shapes,
+        &statement
+            .counts
+            .iter()
+            .map(|&n| n as usize)
+            .collect::<Vec<_>>(),
+        &program
+            .components
+            .iter()
+            .enumerate()
+            .map(|(c, s)| {
+                if s.relation == crate::description::LocalRelation::KeccakF1600 {
+                    0
+                } else {
+                    c + 1
+                }
+            })
+            .collect::<Vec<_>>(),
+    )
+    .map_err(Error::Reduction)
+}
+
 #[cfg(feature = "prover")]
 pub(crate) fn prove(
     transcript: &mut crate::prover::ProverState,
     program: &Program,
     statement: &Statement,
-    layout: &Layout,
     execution: &crate::prover::Execution,
-) -> Result<Vec<WitnessClaim<primitives::field::F128>>> {
+) -> Result<(Vec<reduction::WordClaim>, witness::PackedWitness)> {
     let _span = tracing::info_span!("Flock checks").entered();
-    let mut claims = Vec::new();
-    for (index, &count) in statement.counts.iter().enumerate() {
-        if count == 0 {
-            continue;
+    let prepared = execution.compiled().flock_checks();
+    let layout = layout(program, statement, prepared)?;
+    let circuits = program
+        .components
+        .iter()
+        .enumerate()
+        .map(|(i, c)| Ok(prepared.component(i)?.circuit(c)))
+        .collect::<Result<Vec<_>>>()?;
+    let storage = input::collect(program, execution, prepared)?;
+    let rows = storage
+        .iter()
+        .map(|slot| {
+            slot.iter()
+                .map(|r| checks::Row {
+                    z: r.z,
+                    a: &r.ab[0],
+                    b: &r.ab[1],
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let inputs = rows
+        .iter()
+        .zip(&circuits)
+        .map(|(rows, circuit)| checks::Input { rows, circuit })
+        .collect::<Vec<_>>();
+    let mut challenger = challenger(crate::prover::scalar(transcript.sample()));
+    let (proof, claims, stripes, slices) = prepared
+        .pool(parallel::num_threads())
+        .install(|| {
+            layout.prove_capture(
+                &inputs,
+                primitives::bits::bit_transpose_64bytes,
+                &mut challenger,
+            )
+        })
+        .map_err(Error::Reduction)?;
+    write_proof(transcript, &proof)?;
+    for slice in &slices {
+        for &v in slice {
+            transcript.add_scalar(primitives::field::F128::new(v.lo, v.hi));
         }
-        let checks = execution.compiled().flock_checks().component(index)?;
-        let m = checks.m(count as usize);
-        let witnesses = &execution.components[index].instances;
-        let packed::Inputs { a, b, z, linear } =
-            packed::generate(&program.components[index], checks, m, witnesses);
-        let mut challenger = challenger(crate::prover::scalar(transcript.sample()), index);
-        let (zero, zero_claim) = zerocheck::prove_packed_with_grinding(
-            &a,
-            &b,
-            &z,
-            m,
-            ZerocheckGrinding::per_challenge_128(),
-            &mut challenger,
-        );
-        let ab_point = checks.point(SkipPoint::Phi8(zero_claim.z), &zero_claim.mlv_challenges);
-        let (linear, linear_claim) = lincheck::prove_with_grinding(
-            &linear,
-            m,
-            checks.k_log,
-            6,
-            &checks.circuit(&program.components[index]),
-            &ab_point,
-            LincheckGrinding::per_challenge_128(),
-            &mut challenger,
-        );
-        write_proof(transcript, &CheckProof { zero, linear })?;
-        let point = QuirkyPoint {
-            z_skip: linear_claim.r_inner_skip,
-            x_inner_rest: linear_claim.r_inner_rest,
-            x_outer: ab_point.x_outer,
-        };
-        claims.extend(witness::prove(
-            transcript,
-            layout,
-            index,
-            &point,
-            linear_claim.w,
-            witnesses,
-        )?);
-        let point = checks.point(SkipPoint::Phi8(zero_claim.z), &zero_claim.r_rest);
-        claims.extend(witness::prove(
-            transcript,
-            layout,
-            index,
-            &point,
-            zero_claim.c_eval,
-            witnesses,
-        )?);
     }
-    for claim in &mut claims {
-        claim.weights.truncate(program.components.len());
-        claim.instances.truncate(program.components.len());
+
+    let mut packed = (0..program.components.len())
+        .map(|_| None)
+        .collect::<Vec<_>>();
+    let stripes = stripes
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect::<Vec<_>>();
+    for part in layout.parts() {
+        packed[part.component] = Some(witness::PackedComponent {
+            bytes: stripes[part.group].clone(),
+            first: part.first,
+            column: 0,
+            union_bits: 1 << part.k_log,
+        });
     }
-    Ok(claims)
+    Ok((
+        claims
+            .iter()
+            .zip(slices)
+            .map(|(claim, slices)| {
+                witness::word_claim(program, &layout, claim, slices.map(|v| E::new(v.lo, v.hi)))
+            })
+            .collect(),
+        witness::PackedWitness(packed),
+    ))
 }
 
 pub(crate) fn verify(
     transcript: &mut crate::transcript::ProofTranscript,
     program: &Program,
     statement: &Statement,
-    layout: &Layout,
     prepared: &PreparedChecks,
-) -> Result<Vec<WitnessClaim<E>>> {
-    let mut claims = Vec::new();
-    for (index, (component, &count)) in program.components.iter().zip(&statement.counts).enumerate()
-    {
-        if count == 0 {
-            continue;
-        }
-        let checks = prepared.component(index)?;
-        let m = checks.m(count as usize);
-        let mut challenger = challenger(transcript.sample(), index);
-        let proof = read_proof(transcript, checks.proof_limit(m))?;
-        let zero = zerocheck::verify_with_grinding(
-            m,
-            &proof.zero,
-            ZerocheckGrinding::per_challenge_128(),
-            &mut challenger,
-        )
-        .map_err(|_| Error::Reduction("Flock zerocheck"))?;
-        let ab_point = checks.point(SkipPoint::Phi8(zero.z), &zero.mlv_challenges);
-        let linear = lincheck::verify_with_grinding(
-            m,
-            checks.k_log,
-            6,
-            &checks.circuit(component),
-            &ab_point,
-            zero.a_eval,
-            zero.b_eval,
-            &proof.linear,
-            LincheckGrinding::per_challenge_128(),
-            &mut challenger,
-        )
-        .map_err(|_| Error::Reduction("Flock lincheck"))?;
-        let point = QuirkyPoint {
-            z_skip: linear.r_inner_skip,
-            x_inner_rest: linear.r_inner_rest,
-            x_outer: ab_point.x_outer,
-        };
-        claims.extend(witness::verify(
-            transcript,
-            layout,
-            index,
-            count as usize,
-            component.witness_words as usize,
-            &point,
-            linear.w,
-        )?);
-        let point = checks.point(SkipPoint::Phi8(zero.z), &zero.r_rest);
-        claims.extend(witness::verify(
-            transcript,
-            layout,
-            index,
-            count as usize,
-            component.witness_words as usize,
-            &point,
-            zero.c_eval,
-        )?);
-    }
-    for claim in &mut claims {
-        claim.weights.truncate(program.components.len());
-        claim.instances.truncate(program.components.len());
-    }
-    Ok(claims)
+) -> Result<Vec<reduction::WordClaim>> {
+    let layout = layout(program, statement, prepared)?;
+    let circuits = program
+        .components
+        .iter()
+        .enumerate()
+        .map(|(i, c)| Ok(prepared.component(i)?.circuit(c)))
+        .collect::<Result<Vec<_>>>()?;
+    let circuits = circuits
+        .iter()
+        .map(|c| c as &dyn LincheckCircuit)
+        .collect::<Vec<_>>();
+    let mut challenger = challenger(transcript.sample());
+    let proof = read_proof(transcript, layout.proof_limit())?;
+    let claims = prepared
+        .pool(1)
+        .install(|| layout.verify(&circuits, &proof, &mut challenger))
+        .map_err(Error::Reduction)?;
+    claims
+        .iter()
+        .map(|claim| {
+            let slices: [E; 64] = transcript.next_scalars(64)?.try_into().unwrap();
+            let bit = claim
+                .point
+                .z_skip
+                .weights(6)
+                .into_iter()
+                .map(|v| E::new(v.lo, v.hi))
+                .collect::<Vec<_>>();
+            crate::error::require(
+                crate::transcript::dot(&bit, &slices) == E::new(claim.value.lo, claim.value.hi),
+                "Flock slice claim",
+            )?;
+            Ok(witness::word_claim(program, &layout, claim, slices))
+        })
+        .collect()
 }

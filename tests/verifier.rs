@@ -136,6 +136,7 @@ fn permutation_fingerprint_degree_counts_real_and_virtual_tuples_without_padding
     use rcs::description::{AffineBit, Component, Layer, WordSource};
     let tuple = vec![WordSource::Constant(0)];
     let mut entry = Component {
+        relation: Default::default(),
         witness_words: 1,
         initial: vec![AffineBit::wire(0)],
         layers: vec![Layer {
@@ -197,6 +198,7 @@ fn packed_product_blocks_and_selection_match_direct_leaf_evaluations() {
         })
     }
     let component = |ports: usize, left: bool| Component {
+        relation: Default::default(),
         witness_words: 2,
         initial: vec![AffineBit::wire(0)],
         layers: vec![Layer {

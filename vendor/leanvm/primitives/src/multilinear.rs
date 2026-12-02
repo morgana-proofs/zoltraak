@@ -8,7 +8,9 @@
 
 use core::mem::MaybeUninit;
 
-use crate::field::{F64, F128, Weights8, dot_base, mul4};
+#[cfg(not(feature = "flock-field"))]
+use crate::field::dot_base;
+use crate::field::{F64, F128, Weights8, mul4};
 
 /// Multilinear interpolation in one variable over `E`: `lo + t·(lo+hi)`, the
 /// char-2 form of `(1−t)·lo + t·hi`.
@@ -28,7 +30,10 @@ pub fn interp_k(lo: F64, hi: F64, t: F128) -> F128 {
 /// of `x = r`; for arbitrary `r`, it is the multilinear interpolation weight.
 pub fn eq_eval(r: &[F128], x: &[F128]) -> F128 {
     debug_assert_eq!(r.len(), x.len());
-    r.iter().zip(x).map(|(&ri, &xi)| F128::ONE + ri + xi).product()
+    r.iter()
+        .zip(x)
+        .map(|(&ri, &xi)| F128::ONE + ri + xi)
+        .product()
 }
 
 /// The `eq(r, ·)` table over `n = r.len()` variables. See [`fill_eq_table`].
@@ -56,18 +61,31 @@ pub fn eq_table_serial(r: &[F128]) -> Vec<F128> {
 /// `low` stays in L1, so each entry costs one product and one store, with no level-by-level rereads.
 /// A caller inside a dispatch must keep the table below `EQ_PAR_LEN`.
 pub fn fill_eq_table(r: &[F128], seed: F128, out: &mut [MaybeUninit<F128>]) {
-    assert_eq!(out.len(), 1usize << r.len(), "out must have length 2^r.len()");
+    assert_eq!(
+        out.len(),
+        1usize << r.len(),
+        "out must have length 2^r.len()"
+    );
     if out.len() < EQ_PAR_LEN {
         return fill_eq_doubling(r, seed, out);
     }
     let (r_low, r_high) = r.split_at(EQ_LOW_VARS);
     let low = eq_table(r_low);
     // SAFETY: the fill writes every element before it reads any.
-    let high = unsafe { crate::filled_vec(1usize << r_high.len(), |high| fill_eq_table(r_high, seed, high)) };
+    let high = unsafe {
+        crate::filled_vec(1usize << r_high.len(), |high| {
+            fill_eq_table(r_high, seed, high)
+        })
+    };
     let rows = parallel::recommended_chunk_size(high.len());
     parallel::chunks_mut(out, rows * low.len(), |c, chunk| {
         for (row, &w) in chunk.chunks_exact_mut(low.len()).zip(&high[c * rows..]) {
-            for (dst, src) in row.as_chunks_mut::<4>().0.iter_mut().zip(low.as_chunks::<4>().0) {
+            for (dst, src) in row
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(low.as_chunks::<4>().0)
+            {
                 let p = mul4([w; 4], *src);
                 *dst = p.map(MaybeUninit::new);
             }
@@ -138,7 +156,10 @@ pub fn shrink_eq_high(table: &mut Vec<F128>) {
 /// A polynomial at `point`, by Horner over its coefficients, constant first.
 #[inline]
 pub fn poly_eval(coeffs: &[F128], point: F128) -> F128 {
-    coeffs.iter().rev().fold(F128::ZERO, |acc, &c| acc * point + c)
+    coeffs
+        .iter()
+        .rev()
+        .fold(F128::ZERO, |acc, &c| acc * point + c)
 }
 
 /// Evaluate the MLE of a `K`-valued truth table at an `E`-point (length `log2(len)`).
@@ -160,10 +181,22 @@ pub fn mle_eval(table: &[F64], point: &[F128]) -> F128 {
         };
     }
     let low_vars = point.len().min(MLE_LOW_VARS);
+    #[cfg(not(feature = "flock-field"))]
     let low = packed_eq(&point[..low_vars]);
+    #[cfg(feature = "flock-field")]
+    let low = crate::field::gf2_64x2::BaseDot::new(&eq_table(&point[..low_vars]));
     let rows = table
         .chunks_exact(1 << low_vars)
-        .map(|row| dot_base(&low, row).reduce())
+        .map(|row| {
+            #[cfg(not(feature = "flock-field"))]
+            {
+                dot_base(&low, row).reduce()
+            }
+            #[cfg(feature = "flock-field")]
+            {
+                low.eval(row)
+            }
+        })
         .collect();
     fold_ladder(rows, &point[low_vars..])
 }
@@ -182,9 +215,19 @@ pub fn mle_eval_par(table: &[F64], point: &[F128]) -> F128 {
     }
     let low_vars = point.len().min(MLE_LOW_VARS);
     assert!(low_vars >= 3 && table.len().is_multiple_of(1 << low_vars));
+    #[cfg(not(feature = "flock-field"))]
     let low = packed_eq(&point[..low_vars]);
+    #[cfg(feature = "flock-field")]
+    let low = crate::field::gf2_64x2::BaseDot::new(&eq_table(&point[..low_vars]));
     let high = eq_table(&point[low_vars..]);
-    let eval = |row: usize| high[row] * dot_base(&low, &table[row << low_vars..(row + 1) << low_vars]).reduce();
+    let eval = |row: usize| {
+        let row_values = &table[row << low_vars..(row + 1) << low_vars];
+        #[cfg(not(feature = "flock-field"))]
+        let value = dot_base(&low, row_values).reduce();
+        #[cfg(feature = "flock-field")]
+        let value = low.eval(row_values);
+        high[row] * value
+    };
     parallel::map_reduce(table.len() >> low_vars, || F128::ZERO, eval, |a, b| a + b)
 }
 
@@ -193,7 +236,12 @@ const MLE_LOW_VARS: usize = 10;
 
 /// `eq(r, .)` packed eight weights at a time for [`dot_base`]. Needs `r.len() >= 3`.
 pub fn packed_eq(r: &[F128]) -> Vec<Weights8> {
-    eq_table(r).as_chunks::<8>().0.iter().map(Weights8::new).collect()
+    eq_table(r)
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(Weights8::new)
+        .collect()
 }
 
 /// Bind the remaining variables of a half-folded `E`-table, LSB-first.

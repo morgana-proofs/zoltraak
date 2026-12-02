@@ -48,3 +48,67 @@ fn timestamp_increment_rejects_wraparound() {
         assert_eq!(residual.iter().all(|&v| v == 0), t != u32::MAX);
     }
 }
+
+#[cfg(feature = "flock")]
+#[test]
+fn packed_linear_words_use_their_existing_identity_c_rows() {
+    let mut builder = ComponentBuilder::new(0, 2);
+    let out =
+        builder.packed_word((0..64).map(|b| Word(0).bits().bit(b).xor(Word(1).bits().bit(b))));
+    let compiled = builder.finish();
+    // Two inputs, one linear output, one word containing the constant pin.
+    assert_eq!(compiled.component.witness_words, 4);
+    for inputs in [
+        [0, 0],
+        [u64::MAX, 0],
+        [u64::MAX, u64::MAX],
+        [0x123456789abcdef0, 0xfedcba9876543210],
+    ] {
+        let mut words = compiled.witness.allocate(&inputs);
+        let aux = compiled.witness.complete_retained(&mut words);
+        assert_eq!(words[out.0 as usize], inputs[0] ^ inputs[1]);
+        let ab = aux.operands().unwrap();
+        for i in 0..words.len() {
+            assert_eq!(ab[0][i] & ab[1][i], words[i]);
+        }
+    }
+}
+
+#[cfg(feature = "flock")]
+#[test]
+fn reused_linear_rows_preserve_constraints_when_products_occupy_outputs() {
+    let mut b = ComponentBuilder::new(0, 1);
+    let bit = |j| Word(0).bits().bit(j);
+    let p = b.product(bit(0), bit(1));
+    b.assert_zero(p.xor(bit(2)));
+    b.assert_zero(bit(1).xor(bit(3)));
+    b.assert_zero(bit(0).xor(bit(2)).xor(bit(3)).xor(rcs::description::AffineBit::constant(true)));
+    b.assert_zero(
+        bit(2)
+            .xor(bit(3))
+            .xor(rcs::description::AffineBit::constant(true)),
+    );
+    let compiled = b.finish();
+    for input in 0u64..16 {
+        let mut words = compiled.witness.allocate(&[input]);
+        compiled.witness.complete(&mut words);
+        let eval = |row: &rcs::description::AffineBit| {
+            row.terms.iter().fold(row.constant, |v, &i| {
+                v ^ (words[i as usize / 64] >> (i % 64) & 1 != 0)
+            })
+        };
+        let layer = &compiled.component.layers[0];
+        let actual = layer
+            .left
+            .iter()
+            .zip(&layer.right)
+            .zip(&layer.add)
+            .all(|((a, b), c)| (eval(a) & eval(b)) == eval(c));
+        let x = |j: u32| (input >> j) & 1u64;
+        let expected = (x(0) & x(1)) == x(2)
+            && x(1) == x(3)
+            && (x(0) ^ x(2) ^ x(3) ^ 1) == 0
+            && (x(2) ^ x(3) ^ 1) == 0;
+        assert_eq!(actual, expected, "input {input}");
+    }
+}

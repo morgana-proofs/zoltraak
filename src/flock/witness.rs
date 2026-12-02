@@ -1,282 +1,389 @@
-//! Express Flock quirky evaluations as A-valued Boolean witness functionals.
+//! Translate two upstream union claims to the existing RCS witness binding.
 
-use crate::description::Layout;
-use crate::transcript::{ONE, ZERO, eq_index, prefix_weight};
-use crate::{E, Result};
-use flock_core::field::F128;
-use flock_core::lincheck::QuirkyPoint;
+use crate::transcript::{ONE, ZERO, eq_index};
+#[cfg(test)]
+use crate::witness_claim::{InstanceWeight, WitnessClaim};
+use crate::{E, Program};
+#[cfg(test)]
+use flock_core::checks::Layout;
+use flock_core::{field::F128, proof::ZClaim};
 
-// Flock and the RCS use identical GHASH coordinates. This only changes Rust types.
-fn scalar(value: F128) -> E {
-    E::new(value.lo, value.hi)
-}
-
-struct Point {
-    word: Vec<E>,
-    instance: Vec<E>,
-    weights: Vec<E>,
-}
-
-fn point(claim: &QuirkyPoint) -> Point {
-    Point {
-        word: claim.x_inner_rest.iter().copied().map(scalar).collect(),
-        instance: claim.x_outer.iter().copied().map(scalar).collect(),
-        weights: claim.z_skip.weights(6).into_iter().map(scalar).collect(),
-    }
-}
-
-fn padding_weight(point: &Point, count: usize) -> E {
-    ONE + prefix_weight(&point.instance, count)
-}
-
+/// Captured lincheck stripes and addressing for a component in its shared group.
+/// Undeclared rows in each group are zero.
 #[cfg(feature = "prover")]
-fn real_instance_value(
-    point: &Point,
-    total: E,
-    witnesses: &[Box<dyn crate::prover::ComponentWitness>],
-) -> E {
-    let padding = padding_weight(point, witnesses.len());
-    if padding == ZERO {
-        return total;
+pub(crate) struct PackedComponent {
+    pub bytes: std::sync::Arc<Vec<u8>>,
+    pub first: usize,
+    pub column: usize,
+    pub union_bits: usize,
+}
+#[cfg(feature = "prover")]
+pub(crate) struct PackedWitness(pub Vec<Option<PackedComponent>>);
+#[cfg(feature = "prover")]
+impl PackedComponent {
+    pub fn byte_column(&self, group: usize, word: usize) -> Option<&[u8]> {
+        let start = group * self.union_bits + self.column + 64 * word;
+        self.bytes.get(start..start + 64)
     }
-    let mut first = ZERO;
-    for (word, packed) in witnesses[0].words().iter().enumerate() {
-        let scale = eq_index(&point.word, word);
-        let mut bits = packed.0;
-        while bits != 0 {
-            let bit = bits.trailing_zeros() as usize;
-            first += scale * point.weights[bit];
-            bits &= bits - 1;
-        }
-    }
-    // Flock fills every absent instance with a copy of instance zero. Thus
-    // total = real + padding * first; addition is subtraction in this field.
-    total + padding * first
 }
 
-fn claims(
-    layout: &Layout,
-    component: usize,
-    count: usize,
-    words: usize,
-    point: &Point,
-    original: E,
-    total: E,
-) -> Vec<crate::witness_claim::WitnessClaim<E>> {
-    use crate::witness_claim::{InstanceWeight, WitnessClaim};
-    let mut weights = vec![Vec::new(); 1usize << layout.z];
-    // Program component count can be smaller than its power-of-two dimension.
-    // The caller trims these vectors before the common binding reduction.
-    weights[component] = (0..words)
-        .flat_map(|word| {
-            let scale = eq_index(&point.word, word);
-            point.weights.iter().map(move |&bit| scale * bit)
-        })
-        .collect();
-    let variables = crate::description::ceil_log(count);
-    let mut active = InstanceWeight::equality(&point.instance[..variables], ONE);
-    active.scale = point.instance[variables..]
+pub(super) fn word_claim(
+    program: &Program,
+    layout: &flock_core::checks_grouped::GroupedLayout,
+    claim: &ZClaim,
+    slices: [E; 64],
+) -> super::reduction::WordClaim {
+    let p = &claim.point;
+    let row_log = layout.rows().ilog2() as usize;
+    let bit6 = scalar(p.x_inner_rest[0]);
+    let outer = p.x_outer[..row_log]
         .iter()
-        .fold(ONE, |v, &r| v * (ONE + r));
-    let inactive = padding_weight(point, count);
+        .copied()
+        .map(scalar)
+        .collect::<Vec<_>>();
+    let instance = crate::transcript::eq_kernel(&outer);
+    let columns = p.x_outer[row_log..]
+        .iter()
+        .copied()
+        .map(scalar)
+        .collect::<Vec<_>>();
+    let mut words = program
+        .components
+        .iter()
+        .map(|c| vec![ZERO; c.witness_words as usize])
+        .collect::<Vec<_>>();
+    let mut instances = vec![Vec::new(); program.components.len()];
+    let mut starts = vec![0; program.components.len()];
+    for part in layout.parts() {
+        starts[part.component] = part.first;
+        let low = part.k_log - 7;
+        let factor = eq_index(&columns[low..], part.offset >> part.k_log);
+        for (word, w) in words[part.component].iter_mut().enumerate() {
+            *w = factor
+                * eq_index(&columns[..low], word / 2)
+                * if word % 2 == 0 { ONE + bit6 } else { bit6 };
+        }
+        instances[part.component] = instance[part.first..part.first + part.count].to_vec();
+    }
+    super::reduction::WordClaim {
+        words,
+        instances,
+        slices,
+        row_point: Some(super::reduction::RowPoint {
+            point: outer,
+            starts,
+        }),
+    }
+}
+
+#[cfg(test)]
+pub(super) fn translate_grouped(
+    program: &Program,
+    layout: &flock_core::checks_grouped::GroupedLayout,
+    claim: &ZClaim,
+) -> WitnessClaim<E> {
+    let rows = layout.rows();
+    let point = &claim.point;
+    let bit = point
+        .z_skip
+        .weights(6)
+        .into_iter()
+        .map(scalar)
+        .collect::<Vec<_>>();
+    let bit6 = scalar(point.x_inner_rest[0]);
+    let row_log = rows.ilog2() as usize;
+    let outer = point.x_outer[..row_log]
+        .iter()
+        .copied()
+        .map(scalar)
+        .collect::<Vec<_>>();
+    let columns = point.x_outer[row_log..]
+        .iter()
+        .copied()
+        .map(scalar)
+        .collect::<Vec<_>>();
+    let mut weights = vec![Vec::new(); program.components.len()];
     let absent = InstanceWeight {
         head: vec![ZERO],
         tail: Vec::new(),
         scale: ONE,
         shift: None,
     };
-    let mut instances = vec![absent.clone(); weights.len()];
-    instances[component] = active;
-    let first = WitnessClaim {
-        value: original,
-        weights: weights.clone(),
+    let mut instances = vec![absent; program.components.len()];
+    for part in layout.parts() {
+        let low = part.k_log - 7;
+        let factor = eq_index(&columns[low..], part.offset >> part.k_log);
+        weights[part.component] = (0..program.components[part.component].witness_words as usize)
+            .flat_map(|word| {
+                let scale = factor
+                    * eq_index(&columns[..low], word / 2)
+                    * if word % 2 == 0 { ONE + bit6 } else { bit6 };
+                bit.iter().map(move |&b| scale * b)
+            })
+            .collect();
+        let mut head = vec![ZERO; part.count.next_power_of_two()];
+        for (i, h) in head.iter_mut().take(part.count).enumerate() {
+            *h = eq_index(&outer, part.first + i);
+        }
+        instances[part.component] = InstanceWeight {
+            head,
+            tail: Vec::new(),
+            scale: ONE,
+            shift: None,
+        };
+    }
+    WitnessClaim {
+        value: scalar(claim.value),
+        weights,
         instances,
-    };
-    let mut instances = vec![absent; weights.len()];
-    instances[component] = InstanceWeight {
-        head: vec![ONE],
+    }
+}
+
+fn scalar(value: F128) -> E {
+    E::new(value.lo, value.hi)
+}
+
+#[cfg(test)]
+pub(super) fn translate(
+    program: &Program,
+    counts: &[u32],
+    layout: &Layout,
+    claim: &ZClaim,
+) -> WitnessClaim<E> {
+    let point = &claim.point;
+    let bit = point
+        .z_skip
+        .weights(6)
+        .into_iter()
+        .map(scalar)
+        .collect::<Vec<_>>();
+    let bit6 = scalar(point.x_inner_rest[0]);
+    let instance = point.x_outer[..layout.instance_log()]
+        .iter()
+        .copied()
+        .map(scalar)
+        .collect::<Vec<_>>();
+    let chunk = point.x_outer[layout.instance_log()..]
+        .iter()
+        .copied()
+        .map(scalar)
+        .collect::<Vec<_>>();
+    let mut weights = vec![Vec::new(); program.components.len()];
+    let absent = InstanceWeight {
+        head: vec![ZERO],
         tail: Vec::new(),
-        scale: inactive,
+        scale: ONE,
         shift: None,
     };
-    vec![
-        first,
-        WitnessClaim {
-            value: total + original,
-            weights,
-            instances,
-        },
-    ]
-}
-
-#[cfg(feature = "prover")]
-pub(super) fn prove(
-    transcript: &mut crate::prover::ProverState,
-    layout: &Layout,
-    component: usize,
-    claim: &QuirkyPoint,
-    value: F128,
-    witnesses: &[Box<dyn crate::prover::ComponentWitness>],
-) -> Result<Vec<crate::witness_claim::WitnessClaim<primitives::field::F128>>> {
-    let point = point(claim);
-    let original = real_instance_value(&point, scalar(value), witnesses);
-    transcript.add_scalar(crate::prover::native(original));
-    Ok(claims(
-        layout,
-        component,
-        witnesses.len(),
-        witnesses[0].words().len(),
-        &point,
-        original,
-        scalar(value),
-    )
-    .into_iter()
-    .map(|claim| {
-        use crate::prover::native;
-        crate::witness_claim::WitnessClaim {
-            value: native(claim.value),
-            weights: claim
-                .weights
-                .into_iter()
-                .map(|w| w.into_iter().map(native).collect())
-                .collect(),
-            instances: claim
-                .instances
-                .into_iter()
-                .map(|h| crate::witness_claim::InstanceWeight {
-                    head: h.head.into_iter().map(native).collect(),
-                    tail: h.tail.into_iter().map(native).collect(),
-                    scale: native(h.scale),
-                    shift: h.shift,
-                })
-                .collect(),
+    let mut instances = vec![absent; program.components.len()];
+    for (component, slot) in layout.slots() {
+        let count = counts[component] as usize;
+        if count == 0 {
+            continue;
         }
-    })
-    .collect())
-}
-
-pub(super) fn verify(
-    transcript: &mut crate::transcript::ProofTranscript,
-    layout: &Layout,
-    component: usize,
-    count: usize,
-    words: usize,
-    claim: &QuirkyPoint,
-    value: F128,
-) -> Result<Vec<crate::witness_claim::WitnessClaim<E>>> {
-    let point = point(claim);
-    let original = transcript.next_scalar()?;
-    Ok(claims(
-        layout,
-        component,
-        count,
-        words,
-        &point,
-        original,
-        scalar(value),
-    ))
+        let base_chunk = slot.offset >> (7 + layout.instance_log());
+        weights[component] = (0..program.components[component].witness_words as usize)
+            .flat_map(|word| {
+                let scale = eq_index(&chunk, base_chunk + word / 2)
+                    * if word % 2 == 0 { ONE + bit6 } else { bit6 };
+                bit.iter().map(move |&b| scale * b)
+            })
+            .collect();
+        let variables = crate::description::ceil_log(count);
+        instances[component] = InstanceWeight::equality(&instance[..variables], ONE);
+        instances[component].scale = instance[variables..]
+            .iter()
+            .fold(ONE, |v, &r| v * (ONE + r));
+    }
+    WitnessClaim {
+        value: scalar(claim.value),
+        weights,
+        instances,
+    }
 }
 
 #[cfg(all(test, feature = "prover"))]
 mod tests {
     use super::*;
-    use crate::prover::ComponentWitness;
-    use primitives::field::F64;
-    use std::{any::Any, cell::Cell, rc::Rc};
-
-    struct CountedWitness {
-        words: Vec<F64>,
-        reads: Rc<Cell<usize>>,
-    }
-
-    impl ComponentWitness for CountedWitness {
-        fn words(&self) -> &[F64] {
-            self.reads.set(self.reads.get() + 1);
-            &self.words
-        }
-
-        fn as_any_mut(&mut self) -> &mut dyn Any {
-            self
-        }
-    }
+    use crate::compiler::ComponentBuilder;
+    use flock_core::{
+        checks::Shape,
+        lincheck::{QuirkyPoint, SkipPoint},
+    };
 
     #[test]
-    fn deriving_real_claim_matches_full_padded_sum_and_reads_only_instance_zero() {
-        let field = |i: usize| E::new((31 * i + 17) as u64, (19 * i + 7) as u64);
-        for (variables, count) in [
-            (0, 1),
-            (3, 1),
-            (3, 3),
-            (3, 7),
-            (3, 8),
-            (5, 9),
-            (5, 31),
-            (5, 32),
-        ] {
-            let domain = 1usize << variables;
-            for selected in [None, Some(0), Some(domain - 1)] {
-                let point = Point {
-                    word: (0..3).map(field).collect(),
-                    instance: (0..variables)
-                        .map(|b| match selected {
-                            Some(i) => {
-                                if i >> b & 1 == 1 {
-                                    ONE
-                                } else {
-                                    ZERO
-                                }
+    fn union_claim_translation_matches_every_live_bit_across_mixed_slots() {
+        let program = Program {
+            version: crate::PROTOCOL_VERSION,
+            entry: 0,
+            components: [1, 7, 2]
+                .map(|words| ComponentBuilder::new(0, words).finish().component)
+                .to_vec(),
+        };
+        let shapes = program
+            .components
+            .iter()
+            .map(|c| Shape {
+                bits: c.witness_words as usize * 64,
+                constant: c.witness_words as usize * 64 - 1,
+            })
+            .collect::<Vec<_>>();
+        for counts in [[1u32, 0, 65], [1, 3, 0], [1, 0, 0]] {
+            let layout = Layout::new(&shapes, &counts.map(|n| n as usize)).unwrap();
+            for boolean in [false, true] {
+                let field = |i: usize| {
+                    if boolean {
+                        F128::new((i % 2) as u64, 0)
+                    } else {
+                        F128::new(i as u64 + 7, 3 * i as u64 + 11)
+                    }
+                };
+                let claim = ZClaim {
+                    value: field(0),
+                    point: QuirkyPoint {
+                        z_skip: SkipPoint::Phi8(field(1)),
+                        x_inner_rest: vec![field(2)],
+                        x_outer: (0..layout.m() - 7).map(|i| field(i + 3)).collect(),
+                    },
+                };
+                let translated = translate(&program, &counts, &layout, &claim);
+                assert_eq!(translated.value, scalar(claim.value));
+                let bit = claim.point.z_skip.weights(6);
+                let suffix = claim
+                    .point
+                    .x_inner_rest
+                    .iter()
+                    .chain(&claim.point.x_outer)
+                    .copied()
+                    .map(scalar)
+                    .collect::<Vec<_>>();
+                for (component, slot) in layout.slots() {
+                    if counts[component] == 0 {
+                        assert!(translated.weights[component].is_empty());
+                        continue;
+                    }
+                    for instance in 0..counts[component] as usize {
+                        for word in 0..program.components[component].witness_words as usize {
+                            for b in 0..64 {
+                                let address = slot.offset
+                                    + ((word / 2) << (7 + layout.instance_log()))
+                                    + (instance << 7)
+                                    + (word % 2) * 64
+                                    + b;
+                                let expected =
+                                    scalar(bit[address % 64]) * eq_index(&suffix, address >> 6);
+                                assert_eq!(
+                                    translated.weights[component][64 * word + b]
+                                        * translated.instances[component].at(instance, ONE),
+                                    expected
+                                );
                             }
-                            None => field(b + 11),
-                        })
-                        .collect(),
-                    weights: (0..64).map(|b| field(b + 23)).collect(),
-                };
-                let rows = (0..count)
-                    .map(|i| {
-                        (0..5)
-                            .map(|word| {
-                                0xfedc_ba98_7654_3210u64.rotate_left((7 * i + 11 * word) as u32)
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .collect::<Vec<_>>();
-                // Independent dense oracle over the entire padded domain.
-                // Missing instances repeat row zero; missing words are zero.
-                let row_value = |row: &[u64]| {
-                    row.iter().enumerate().fold(ZERO, |sum, (word, &packed)| {
-                        let bits = (0..64)
-                            .filter(|&bit| packed >> bit & 1 == 1)
-                            .fold(ZERO, |sum, bit| sum + point.weights[bit]);
-                        sum + eq_index(&point.word, word) * bits
-                    })
-                };
-                let total = (0..domain).fold(ZERO, |sum, i| {
-                    sum + eq_index(&point.instance, i)
-                        * row_value(&rows[if i < count { i } else { 0 }])
-                });
-                let expected = (0..count).fold(ZERO, |sum, i| {
-                    sum + eq_index(&point.instance, i) * row_value(&rows[i])
-                });
-                let padding =
-                    (count..domain).fold(ZERO, |sum, i| sum + eq_index(&point.instance, i));
-                assert_eq!(padding_weight(&point, count), padding);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
-                let reads = (0..count)
-                    .map(|_| Rc::new(Cell::new(0)))
-                    .collect::<Vec<_>>();
-                let witnesses = rows
+#[cfg(all(test, feature = "prover"))]
+mod grouped_tests {
+    use super::*;
+    use crate::compiler::ComponentBuilder;
+    use flock_core::{
+        checks::Shape,
+        lincheck::{QuirkyPoint, SkipPoint},
+    };
+    #[test]
+    fn grouped_claims_match_every_bit_with_shared_groups_and_zero_padding() {
+        let program = Program {
+            version: crate::PROTOCOL_VERSION,
+            entry: 0,
+            components: [2, 7, 2]
+                .map(|w| ComponentBuilder::new(0, w).finish().component)
+                .to_vec(),
+        };
+        let shapes = program
+            .components
+            .iter()
+            .map(|c| Shape {
+                bits: c.witness_words as usize * 64,
+                constant: (c.witness_words as usize - 1) * 64,
+            })
+            .collect::<Vec<_>>();
+        for counts in [
+            [1usize, 0, 65],
+            [1, 3, 0],
+            [1, 0, 0],
+            [3, 5, 17],
+            [301, 5, 17],
+            [1201, 5, 117],
+        ] {
+            let layout =
+                flock_core::checks_grouped::GroupedLayout::new(&shapes, &counts, &[0, 1, 0])
+                    .unwrap();
+            for boolean in [false, true] {
+                let field = |i: usize| {
+                    if boolean {
+                        F128::new((i % 2) as u64, 0)
+                    } else {
+                        F128::new(i as u64 + 7, 3 * i as u64 + 11)
+                    }
+                };
+                let claim = ZClaim {
+                    value: field(0),
+                    point: QuirkyPoint {
+                        z_skip: SkipPoint::Phi8(field(1)),
+                        x_inner_rest: vec![field(2)],
+                        x_outer: (0..layout.m() - 7).map(|i| field(i + 3)).collect(),
+                    },
+                };
+                let translated = translate_grouped(&program, &layout, &claim);
+                let bits = claim
+                    .point
+                    .z_skip
+                    .weights(6)
                     .into_iter()
-                    .zip(&reads)
-                    .map(|(row, reads)| {
-                        Box::new(CountedWitness {
-                            words: row.into_iter().map(F64).collect(),
-                            reads: reads.clone(),
-                        }) as Box<dyn ComponentWitness>
-                    })
+                    .map(scalar)
                     .collect::<Vec<_>>();
-                assert_eq!(real_instance_value(&point, total, &witnesses), expected);
-                assert_eq!(reads[0].get(), usize::from(padding != ZERO));
-                assert!(reads[1..].iter().all(|reads| reads.get() == 0));
+                let suffix = claim
+                    .point
+                    .x_inner_rest
+                    .iter()
+                    .chain(&claim.point.x_outer)
+                    .copied()
+                    .map(scalar)
+                    .collect::<Vec<_>>();
+                for part in layout.parts() {
+                    for i in 0..part.count {
+                        let copies = vec![part.first + i];
+
+                        for word in 0..program.components[part.component].witness_words as usize {
+                            for bit in 0..64 {
+                                let expected = copies
+                                    .iter()
+                                    .map(|&j| {
+                                        let inner = part.offset
+                                            + (j / layout.rows()) * (1 << part.k_log)
+                                            + 64 * word
+                                            + bit;
+                                        let address =
+                                            (inner / 128 * layout.rows() + j % layout.rows()) * 128
+                                                + inner % 128;
+                                        bits[bit] * eq_index(&suffix, address >> 6)
+                                    })
+                                    .fold(ZERO, |a, b| a + b);
+                                assert_eq!(
+                                    translated.weights[part.component][64 * word + bit]
+                                        * translated.instances[part.component].at(i, ONE),
+                                    expected,
+                                    "c{} i{i} word{word} bit{bit}",
+                                    part.component
+                                );
+                            }
+                        }
+                    }
+                }
             }
         }
     }

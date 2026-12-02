@@ -75,14 +75,12 @@ impl CompiledCircuit {
                 .iter()
                 .enumerate()
                 .all(|(j, row)| !row.constant && row.terms == [j as u32]);
-        let linear_last = component
-            .layers
-            .last()
-            .unwrap()
-            .left
-            .iter()
-            .chain(&component.layers.last().unwrap().right)
-            .all(|row| !row.constant && row.terms.is_empty());
+        let linear_last = component.layers.last().is_some_and(|last| {
+            last.left
+                .iter()
+                .chain(&last.right)
+                .all(|row| !row.constant && row.terms.is_empty())
+        });
         let zero_from = zero_output.then_some(component.layers.len() - usize::from(linear_last));
         let layouts = layers
             .iter()

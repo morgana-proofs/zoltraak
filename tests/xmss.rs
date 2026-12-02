@@ -30,7 +30,7 @@ fn xmss_private_signatures_bind_read_once_claims_and_reject_forged_witnesses() {
     assert_eq!(statement.public_input, vec![1]);
     assert_eq!(statement.read_once, vec![claim.words()]);
     assert!(statement.initial_ram.is_empty() && statement.final_ram.is_empty());
-    assert_eq!(&statement.counts[KECCAK_COMPONENTS], &[186]);
+    assert_eq!(statement.counts[KECCAK_COMPONENTS].iter().sum::<u32>(), 186);
     let block = COMPONENT_NAMES
         .iter()
         .position(|&name| name == "wots_block")
@@ -60,6 +60,24 @@ fn xmss_private_signatures_bind_read_once_claims_and_reject_forged_witnesses() {
     let mut wrong = statement.clone();
     wrong.read_once[0][0] ^= 1;
     assert!(verifier.verify(&wrong, &proof).is_err());
+    #[cfg(feature = "flock")]
+    {
+        let instance = Instance {
+            component: KECCAK_COMPONENTS.start,
+            index: 0,
+        };
+        // Preserve the actual input, all chi products and the digest while
+        // changing short mode to full mode. Local Keccak checks remain valid;
+        // only authentication of the zero trailing mode word rejects this.
+        let words = execution.witness_mut::<DenseWitness>(instance).words_mut();
+        words[64].0 ^= 2;
+        words[16].0 ^= 1 << 63;
+        let forged = rcs::prover::prove(&model.program, &statement, &mut execution).unwrap();
+        assert!(verifier.verify(&statement, &forged).is_err());
+        let words = execution.witness_mut::<DenseWitness>(instance).words_mut();
+        words[64].0 ^= 2;
+        words[16].0 ^= 1 << 63;
+    }
     execution
         .witness_mut::<DenseWitness>(Instance {
             component: KECCAK_COMPONENTS.start,
@@ -79,6 +97,10 @@ fn xmss_private_signatures_bind_read_once_claims_and_reject_forged_witnesses() {
         })
         .words_mut()[9]
         .0 ^= 1;
+    #[cfg(feature = "flock")]
+    let token_word = 27;
+    #[cfg(not(feature = "flock"))]
+    let token_word = 2;
     execution
         .witness_mut::<DenseWitness>(Instance {
             component: COMPONENT_NAMES
@@ -87,7 +109,7 @@ fn xmss_private_signatures_bind_read_once_claims_and_reject_forged_witnesses() {
                 .unwrap(),
             index: 0,
         })
-        .words_mut()[2]
+        .words_mut()[token_word]
         .0 ^= 1;
     let forged = rcs::prover::prove(&model.program, &statement, &mut execution).unwrap();
     assert!(verifier.verify(&statement, &forged).is_err());
@@ -244,9 +266,24 @@ fn xmss_control_constraints_match_every_upstream_verification_vector() {
         for id in KECCAK_COMPONENTS {
             for witness in &execution.components[id].instances {
                 let words = witness.words();
+                let output = if model.program.components[id].relation
+                    == rcs::description::LocalRelation::KeccakF1600
+                {
+                    32
+                } else {
+                    0
+                };
+                #[cfg(not(feature = "flock"))]
                 let mut state = std::array::from_fn::<_, 25, _>(|i| words[25 + i].0);
+                #[cfg(feature = "flock")]
+                let mut state = {
+                    let raw = words.iter().map(|v| v.0).collect::<Vec<_>>();
+                    std::array::from_fn(|i| {
+                        rcs::programs::keccak::permutation_input_sources()[i].evaluate(&raw)
+                    })
+                };
                 keccak256::keccak_f(&mut state);
-                let (output, len) = (0, 25);
+                let len = 25;
                 assert!(
                     state[..len]
                         .iter()

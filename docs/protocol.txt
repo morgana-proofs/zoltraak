@@ -306,10 +306,10 @@ The description and proof protocol version is 10. Only this version is accepted.
 
 Experimental field-A backend
 
-With --features flock, the proof domain is rcs/proof/v7/flock-master-a.
-The protocol follows the native master's reductions: tuple/RAM permutation,
-common witness binding, one ring switch, jagged reduction, and the existing
-WHIR PCS. Flock replaces Boolean LeanVM local checks. All challenge-field
+With --features flock, the proof domain is rcs/proof/v10/flock-word-blocks-a.
+Tuple/RAM permutation and the WHIR PCS retain the native master's protocol.
+The Flock path combines ring switching with the compact witness layout
+reduction as described below. Flock replaces Boolean LeanVM local checks. All challenge-field
 arithmetic, including jagged and WHIR, uses Flock's GHASH-basis F_2^128 (A).
 There is no intermediate field conversion or A-to-B claim adapter.
 
@@ -323,22 +323,161 @@ explicit coefficient extraction instead of casting GHASH limbs to K words.
 Witness generation retains A*w and B*w while computing product operands.
 Generated linear equalities emit their known-zero residual; other checks
 emit their actual residual. Keccak captures whole-lane operands directly.
-The master's transpose64 kernel produces byte-striped lincheck inputs in
-64-instance batches. Lincheck walks the existing component wiring directly;
-no additional sparse A/B matrices are constructed or retained. Only dimensions
-and the constant-wire location are prepared per program. Raw/custom witnesses
-and witnesses changed through words_mut recompute operands from the wiring;
-mutation discards retained operands.
+The checks-only API in vendor/flock-core/src/checks.rs packs all components
+into one temporary BatchMajor union and runs one zerocheck plus one union
+lincheck, using upstream's count-derived run-list padding. It uses the same
+8-by-64 bit-transpose kernel as the native master. Undeclared instance rows
+are virtual zeros, including their constant pins; the union lincheck checks
+the pins against the declared counts. Lincheck walks existing component
+wiring through LincheckCircuit, without materializing additional A/B matrices.
+Raw/custom witnesses and witnesses changed through words_mut recompute
+operands from the wiring; mutation discards retained operands.
 
-Flock's quirky terminal claims become ordinary A-valued Boolean witness
-functionals. Original instances and the duplicated padding-instance-zero
-functional are both authenticated by the common witness binding. It combines
-these with the RCS functional before the single bit-to-packed ring switch.
-No 64-element slice vector is transmitted separately for each Flock claim.
+Flock returns exactly two address-ordered union ZClaims. Capture the 64
+bit-slice evaluations behind each claim from the existing zerocheck C banks
+and lincheck row contraction. Send these slices after the Flock proof and
+check that their dot product with the upstream bit weights equals the
+corresponding ZClaim. These are claimed intermediates, authenticated below;
+the upstream Boolean proof and its two claims are unchanged.
+
+Bind the RCS functional separately. For every component its oracle retains
+only words referenced by public left/right port maps. All original RCS
+coefficients outside that public mask are zero. Local-check auxiliary words
+remain authenticated by Flock, and need no second RCS contraction.
+The retained words are numbered densely for RCS binding; the final
+weight translates those ranks back to the original component words. An unused
+component retains its first real word to keep a nonempty coordinate domain.
+The resulting slice claim refers explicitly to this public port oracle.
+
+Once all three slice vectors are fixed, grind for batching degree two and
+sample lambda. Their combined slices are s_b = sum_k lambda^k s_(k,b).
+Each public word functional factors as H_k(c,i,w)=A_k(c,w) B_k(c,i), including
+the RCS port mask and the shifted Flock group-instance coordinates.
+Set H=sum_k lambda^k H_k. Use the donor's existing 13-bit map grinding and
+two-stage map Phi, with its original ring_target(s,f,g) and coefficients.
+The Flock PCS ordering partitions each component's word width into largest-first
+dyadic blocks. Within a block, store all its words from instance 0, then all
+from instance 1, and so on. For word block (start,2^h), physical address is
+component_offset + start*instance_count + instance*2^h + (word-start).
+Every actual word appears once, with no extra padding. This allows contiguous
+copies from the generated instance witnesses. The default backend retains its
+original dyadic-instance ordering. The PCS protocol and word alphabet are
+unchanged; the Flock proof domain binds the new ordering.
+
+On each live compact PCS address, the transparent weight is Phi(H(c,i,w));
+it is zero outside the public live stack support. One degree-two sumcheck
+proves sum_address embed_K(w_address) Phi(H_address) = ring_target(s,f,g).
+Its terminal is an ordinary point claim passed to the unchanged WHIR opening.
+The prover materializes only the compact live weight table. The verifier
+uses Phi(v)=sum_(j<64) c_j v^(2^j), which preserves word/instance factors.
+For unaligned compact offsets it splits low-address addition at the single
+carry boundary. No witness-sized table is allocated by verification.
+
+Batch cancellation has degree at most two in lambda before the independent
+ring-map challenges. The existing ring-map error bound and grinding apply
+to the resulting nonzero slice-error vector. The sumcheck has degree two in
+each compact address coordinate. The full relation, statement and commitment
+are bound before seeding Flock; grouping, dimensions, pins and counts are
+also transcript-bound. Flock does not commit or open anything itself.
+
+The local Flock core copy is pinned to d5050a6; README.txt records its exported
+checks interface, arithmetic changes, and dependency provenance.
 
 The three field-sensitive LeanVM crates are pinned and feature-gated in
 vendor/leanvm; README.txt there records provenance and changes. The A backend
-currently uses scalar Flock arithmetic around the portable lane kernels. The
-native B SIMD kernels remain active without flock. This implementation changes
+uses upstream Flock bulk GHASH arithmetic for products, dot accumulators,
+and adjacent pair folds where available. Scalar per-lane primitives remain
+for operations without an equivalent upstream bulk interface. Native B SIMD
+kernels remain active without flock. This implementation changes
 the challenge field and checks backend, not the PCS protocol or its security
 parameters.
+
+Flock native local relations
+---------------------------
+A Component may declare relation="keccak_f1600" with witness_words=671 and
+empty initial/layers/residual arrays. It uses the upstream compact
+Keccak-f[1600] recurrence with the shared input formatter described below.
+It is accepted only by the Flock backend. The default relation="quadratic"
+retains the existing layer semantics and is omitted when serializing,
+preserving existing domains. The descriptor and backend-specific proof domain
+bind this native relation.
+
+Native witness words: input differences Y at 0..25; output lanes 32..57;
+constant pin at word 64 bit 0; full-input mode s at word 64 bit 1; chi products
+at words 65..665. Twenty parameter words occupy 25..32, 57..64 and 665..671.
+The parameters are free Boolean inputs authenticated by component port maps.
+The remaining constant-word bits are zero; the pin is one on declared instances.
+The actual Keccak input is Y plus the short formatter's linear parameter map.
+Its padding bit is pin+s, so a raw permutation with zero parameters and s=1
+retains the upstream input representation. The public affine input map is
+available as programs::keccak::permutation_input_sources(). The native A/B
+walker substitutes that input into the unchanged Keccak recurrence.
+Input self-loops enforce Y*s=Y, and the mode row enforces s*pin=s. All local
+constraints retain identity C. Both modes have exactly the same A/B maps and
+share a Flock group. Callable arguments remain [25 output lanes, 25 actual
+input lanes]; the port map applies the public affine input map.
+
+XMSS short calls carry their original nine parameters and two digest words.
+Their native port additionally carries mode s, while the caller omits this
+trailing word: the ordinary tuple argument's zero extension authenticates
+s=0. Thus Y=0 locally and the short input equals the exact message formatter,
+without sending a duplicate 25-lane state through RCS. Full calls use s=1
+and link the previous sponge state, rate words and output through affine maps.
+The mode-switch adversarial test preserves the entire Keccak computation but
+changes s, and must fail RCS authentication.
+
+Flock grouped checks concatenate identical relations' instance streams. The
+upstream union layout keeps all instance coordinates in the row dimension,
+with a power-of-two capacity of at least 64. Undeclared rows and unused columns
+are virtual zeros. Each group's constant pin is checked against its declared
+live count by the upstream lincheck. Terminal claim translation accounts for
+each component's starting instance within its group; it adds no repeated rows.
+The grouping, dimensions, pin locations and counts are transcript-bound.
+Captured lincheck stripes are reused for the masked RCS port contraction.
+
+Immutable WHIR security configurations are cached by (stack_log, inverse-rate
+logarithm) in the compiled program and reused across proofs. This changes no
+parameters or transcript values. Native RCS claim construction similarly builds
+equality tables once instead of reevaluating each instance index separately.
+
+The RCS permutation retains its centered tuple linear evaluations (fingerprint
+minus beta and source constants). After the product GKR chooses its terminal
+point, these values give the exact per-instance RCS projection by a small port
+dot product. The prover reuses them instead of scanning the witness again;
+verifier equations, transcript values and binding claims are unchanged.
+
+The compact public-weight verifier shares one instance equality table across
+all components of each claim. It builds only the bounded PCS equality ranges
+needed by each word block. Both use the native four-lane GHASH arithmetic,
+with direct loads under the explicit field-A two-limb representation. It never
+materializes the full PCS hypercube. Native streaming copies initialize large
+word blocks without destination read-for-ownership traffic; partial cache lines
+are copied normally and each worker fences before publishing its output.
+
+Small affine port sources are compiled once into raw word shifts and masks.
+The prover evaluates these maps on the original K words, then reuses the native
+mixed K/A dot kernel. Whole-word XORs keep their direct mixed-product path;
+dense maps keep the existing Boolean projection. This is a prover optimization
+of the original port maps: verifier maps and transcript values are unchanged.
+RCS selection coefficients are built directly in the compact port-word domain,
+with the original-width selection functional retained as a test oracle.
+
+Mixed tuple products batch four instances against shared K-coordinate weights.
+Four-lane carry-less products and vector K reductions precede the existing
+bulk embedding into A. Partial affine words (including single-bit sources)
+use the same compiled shift/mask maps as full words; they do not invoke a
+general Boolean projection. XMSS native Keccak generation writes directly into the final dyadic PCS word
+blocks. It emits contiguous lane/round slices, splitting only at block
+boundaries. Every native word is written exactly once, including zero
+parameters; only the public PCS tail is separately zero initialized.
+Control frames are copied during witness assembly. No full native trace is
+copied or zero-filled before its generation.
+
+RCS tuple products and Flock input packing read borrowed word views into the
+same immutable shared K buffer. The PCS opens that shared allocation directly.
+The prover checks counts and every frame's backing identity before reusing
+it. Mutable access materializes the touched frame, drops retained operands,
+and invalidates reuse. Custom, replaced or mutated witnesses retain the
+ordinary flattening path. Lazy read-only contiguous access remains valid.
+These storage changes preserve commitment order, transcript and proof bytes;
+there is no cache of fixtures or witness values between executions.

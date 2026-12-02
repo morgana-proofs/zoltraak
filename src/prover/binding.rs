@@ -44,8 +44,49 @@ impl Pending {
 pub(crate) fn prove(
     ps: &mut ProverState,
     execution: &Execution,
+    pending: Vec<Pending>,
+    layout: &Layout,
+) -> SliceClaim {
+    prove_inner(
+        ps,
+        execution,
+        pending,
+        layout,
+        #[cfg(feature = "flock")]
+        None,
+        #[cfg(feature = "flock")]
+        None,
+    )
+}
+
+#[cfg(feature = "flock")]
+pub(crate) fn prove_ports(
+    ps: &mut ProverState,
+    execution: &Execution,
+    pending: Vec<Pending>,
+    packed: crate::flock::PackedWitness,
+    ports: &crate::flock::reduction::PortLayout,
+) -> SliceClaim {
+    // The caller supplies compact coefficients and the matching centered-tuple
+    // projection. No original-width coefficient or witness scan is needed.
+    debug_assert!(pending.iter().all(|p| p.projected.is_some()));
+    prove_inner(
+        ps,
+        execution,
+        pending,
+        &ports.layout,
+        Some(&packed),
+        Some(&ports.words),
+    )
+}
+
+fn prove_inner(
+    ps: &mut ProverState,
+    execution: &Execution,
     mut pending: Vec<Pending>,
     layout: &Layout,
+    #[cfg(feature = "flock")] packed: Option<&crate::flock::PackedWitness>,
+    #[cfg(feature = "flock")] word_map: Option<&[Vec<usize>]>,
 ) -> SliceClaim {
     ps.grind(crate::transcript::grinding_bits(
         pending.len().saturating_sub(1) as u128,
@@ -153,6 +194,9 @@ pub(crate) fn prove(
     for ((p, table), &scale) in pending.iter().zip(&tables).zip(&scales) {
         for (c, row) in weights.iter_mut().enumerate() {
             let scale = scale * table[c].1.at(0);
+            #[cfg(feature = "flock")]
+            add_scaled(row, scale, &p.claim.weights[c]);
+            #[cfg(not(feature = "flock"))]
             for (out, &w) in row.iter_mut().zip(&p.claim.weights[c]) {
                 *out += scale * w;
             }
@@ -168,26 +212,21 @@ pub(crate) fn prove(
     #[cfg(not(feature = "flock"))]
     let at_instance = super::gkr::open::at_instance(&inputs, &instance);
     #[cfg(feature = "flock")]
-    let at_instance = execution
-        .components
-        .iter()
-        .enumerate()
-        .map(|(component, state)| {
-            let mut bits = vec![F128::ZERO; weights[component].len()];
-            for (index, witness) in state.instances.iter().enumerate() {
-                let scale = super::eq_index(&instance, index);
-                for (word, value) in witness.words().iter().enumerate() {
-                    let mut remaining = value.0;
-                    while remaining != 0 {
-                        let bit = remaining.trailing_zeros() as usize;
-                        bits[64 * word + bit] += scale;
-                        remaining &= remaining - 1;
-                    }
-                }
-            }
-            bits
-        })
-        .collect();
+    let at_instance = {
+        let inputs = execution
+            .components
+            .iter()
+            .map(|state| {
+                state
+                    .instances
+                    .iter()
+                    .map(|w| w.word_view())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let widths = weights.iter().map(Vec::len).collect::<Vec<_>>();
+        super::gkr::open::at_instance_words_masked(&inputs, &instance, &widths, packed, word_map)
+    };
 
     let (local, values) = super::gkr::open::prove_local(ps, at_instance, weights, layout, value);
     let word_vars = layout.x - 6;
@@ -198,6 +237,26 @@ pub(crate) fn prove(
             .map(scalar)
             .collect(),
         values: values.map(scalar),
+    }
+}
+
+/// Stream a scaled coefficient row through Flock's four-lane multiplier.
+#[cfg(feature = "flock")]
+fn add_scaled(out: &mut [F128], scale: F128, values: &[F128]) {
+    if scale == F128::ZERO {
+        return;
+    }
+    let n = out.len().min(values.len());
+    let (blocks, tail) = out[..n].as_chunks_mut::<4>();
+    let (values, remainder) = values[..n].as_chunks::<4>();
+    for (out, values) in blocks.iter_mut().zip(values) {
+        let products = primitives::field::mul4([scale; 4], *values);
+        for (out, product) in out.iter_mut().zip(products) {
+            *out += product;
+        }
+    }
+    for (out, &v) in tail.iter_mut().zip(remainder) {
+        *out += scale * v;
     }
 }
 
@@ -220,6 +279,7 @@ mod tests {
             entry: 1,
             components: (0..6)
                 .map(|c| Component {
+                    relation: Default::default(),
                     witness_words: 1 + c % 3,
                     initial: vec![AffineBit::wire(0)],
                     layers: vec![Layer {

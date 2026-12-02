@@ -16,7 +16,9 @@
 
 use primitives::bit_fold::BitFold;
 use primitives::bits::bit_transpose_64bytes;
-use primitives::field::{Acc8, F64, F128, F128x8, Weights8, dot_base, msg_lone8_ext, xor_into8};
+use primitives::field::{Acc8, F64, F128, F128x8, msg_lone8_ext, xor_into8};
+#[cfg(not(feature = "flock-field"))]
+use primitives::field::{Weights8, dot_base};
 use std::mem::MaybeUninit;
 
 use super::{RingSwitchOpen, StackClaim};
@@ -98,28 +100,53 @@ struct Pattern {
 /// The table of `pi`: in vectors of eight for the lift, packed for the dot against a block.
 struct Low {
     table: Vec<F128x8>,
+    #[cfg(not(feature = "flock-field"))]
     packed: Vec<Weights8>,
+    #[cfg(feature = "flock-field")]
+    packed: primitives::field::gf2_64x2::BaseDot,
 }
 
 impl Low {
     fn new(factors: &[Factor]) -> Self {
         let table = table(factors);
+        #[cfg(not(feature = "flock-field"))]
         let packed = table.as_chunks::<8>().0.iter().map(Weights8::new).collect();
-        let table = table.as_chunks::<8>().0.iter().map(F128x8::from_array).collect();
+        #[cfg(feature = "flock-field")]
+        let packed = primitives::field::gf2_64x2::BaseDot::new(&table);
+        let table = table
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(F128x8::from_array)
+            .collect();
         Low { table, packed }
     }
 
     /// `sum_x block[x] * pi(x)`.
     fn dot(&self, block: &[F64]) -> F128 {
+        #[cfg(feature = "flock-field")]
+        {
+            self.packed.eval(block)
+        }
+        #[cfg(not(feature = "flock-field"))]
         dot_base(&self.packed, block).reduce()
     }
 }
 
 /// Adds each ring's pending fold of an ended run of equal blocks into its `sigma`, weighted by the run's mass.
 fn flush(folds: &mut [Option<[F128; ROWS]>], masses: &mut [F128], sigmas: &mut [F128]) {
-    for ((fold, mass), sigma) in folds.iter_mut().zip(masses).zip(sigmas.as_chunks_mut::<ROWS>().0) {
+    for ((fold, mass), sigma) in folds
+        .iter_mut()
+        .zip(masses)
+        .zip(sigmas.as_chunks_mut::<ROWS>().0)
+    {
         if let Some(folded) = fold.take() {
-            for (s, v) in sigma.as_chunks_mut::<8>().0.iter_mut().zip(folded.as_chunks::<8>().0) {
+            for (s, v) in sigma
+                .as_chunks_mut::<8>()
+                .0
+                .iter_mut()
+                .zip(folded.as_chunks::<8>().0)
+            {
                 xor_into8(s, &scale8(v, *mass));
             }
         }
@@ -208,7 +235,8 @@ impl Terms {
         n_lanes: usize,
         slots: usize,
         live: impl Fn(usize, usize) -> &'m [bool] + Sync,
-        task: impl Fn(usize, std::ops::Range<usize>, &mut dyn FnMut(usize, usize, &[F64], &[bool])) + Sync,
+        task: impl Fn(usize, std::ops::Range<usize>, &mut dyn FnMut(usize, usize, &[F64], &[bool]))
+        + Sync,
     ) -> Vec<F128> {
         let n_terms = self.n_terms();
         let n_blocks = 1usize << (self.lane_vars - self.low_vars);
@@ -238,7 +266,11 @@ impl Terms {
                     row
                 })
             };
-            projections.into_iter().zip(&lives).map(finish).collect::<Vec<_>>()
+            projections
+                .into_iter()
+                .zip(&lives)
+                .map(finish)
+                .collect::<Vec<_>>()
         });
         let mut rows = vec![F128::ZERO; n_lanes * slots * n_terms];
         for (t, part) in parts.iter().enumerate() {
@@ -299,7 +331,13 @@ impl Terms {
             primitives::filled_vec((1 << (self.lane_vars - self.low_vars)) * n_patterns, |gs| {
                 parallel::chunks_mut(gs, n_patterns.max(1), |h, row| {
                     for (g, pattern) in row.iter_mut().zip(&self.patterns) {
-                        g.write(pattern.claims.iter().map(|&c| a[c] * self.gamma(c)[h]).sum());
+                        g.write(
+                            pattern
+                                .claims
+                                .iter()
+                                .map(|&c| a[c] * self.gamma(c)[h])
+                                .sum(),
+                        );
                     }
                 });
             })
@@ -315,7 +353,9 @@ impl Terms {
                             .filter(|(_, g)| **g != F128::ZERO)
                     };
                     for (k, o) in out.as_chunks_mut::<8>().0.iter_mut().enumerate() {
-                        let products = live().map(|(pattern, &g)| pattern.low.table[k].mul_unreduced(F128x8::splat(g)));
+                        let products = live().map(|(pattern, &g)| {
+                            pattern.low.table[k].mul_unreduced(F128x8::splat(g))
+                        });
                         *o = products
                             .reduce(|acc, p| acc ^ p)
                             .map_or([F128::ZERO; 8], |acc| acc.reduce_lanes().to_array())
@@ -324,7 +364,10 @@ impl Terms {
                     // SAFETY: `block` is whole eights, asserted above, and the loop wrote every one.
                     let out = out.assume_init_mut();
                     for (weight, offset, len) in &rings {
-                        let (lo, hi) = ((h * block).max(*offset), ((h + 1) * block).min(offset + len));
+                        let (lo, hi) = (
+                            (h * block).max(*offset),
+                            ((h + 1) * block).min(offset + len),
+                        );
                         if lo < hi {
                             weight.add_chunk(lo - offset, &mut out[lo - h * block..hi - h * block]);
                         }
@@ -415,7 +458,9 @@ impl Projection {
                     flush(&mut self.folds, &mut self.masses, &mut self.sigmas);
                 }
                 let mut transposed = false;
-                for ((ring, fold), mass) in live.rings.iter().zip(&mut self.folds).zip(&mut self.masses) {
+                for ((ring, fold), mass) in
+                    live.rings.iter().zip(&mut self.folds).zip(&mut self.masses)
+                {
                     let e_hi = ring.e_hi[start + h];
                     if e_hi == F128::ZERO {
                         continue;
@@ -424,7 +469,10 @@ impl Projection {
                     fold.get_or_insert_with(|| {
                         if !transposed {
                             for (col, group) in cols.iter_mut().zip(block(h).as_chunks::<8>().0) {
-                                bit_transpose_64bytes(&primitives::cast_slice::<F64, [u8; 64]>(group)[0], col);
+                                bit_transpose_64bytes(
+                                    &primitives::cast_slice::<F64, [u8; 64]>(group)[0],
+                                    col,
+                                );
                             }
                             transposed = true;
                         }
@@ -444,7 +492,8 @@ impl Projection {
         let mine = &self.blocks;
         for (pattern, q) in live.patterns.iter().zip(self.q.chunks_exact(mine.len())) {
             for &c in &pattern.claims {
-                let range = terms.ranges[c].start.max(mine.start)..terms.ranges[c].end.min(mine.end);
+                let range =
+                    terms.ranges[c].start.max(mine.start)..terms.ranges[c].end.min(mine.end);
                 if range.is_empty() {
                     continue;
                 }
@@ -455,10 +504,17 @@ impl Projection {
                     acc ^= msg_lone8_ext(g, q);
                     acc
                 });
-                row[c] += g_r.iter().zip(q_r).fold(sum.reduce(), |sum, (&g, &q)| sum + g * q);
+                row[c] += g_r
+                    .iter()
+                    .zip(q_r)
+                    .fold(sum.reduce(), |sum, (&g, &q)| sum + g * q);
             }
         }
-        for (ring, sigma) in live.rings.iter().zip(self.sigmas.as_chunks::<ROWS>().0.iter()) {
+        for (ring, sigma) in live
+            .rings
+            .iter()
+            .zip(self.sigmas.as_chunks::<ROWS>().0.iter())
+        {
             for (slot, k) in row[ring.first..].iter_mut().zip(transpose_s_hat(sigma)) {
                 *slot += F128::from(k);
             }
@@ -486,7 +542,10 @@ pub(super) fn initial_basis(
         "a lane block holds at least one row of bits"
     );
     let block = 1usize << lane_vars;
-    assert!(stack.len().is_multiple_of(block), "the stack is whole lane blocks");
+    assert!(
+        stack.len().is_multiple_of(block),
+        "the stack is whole lane blocks"
+    );
     let (low_vars, lane_bits, bits) = (lane_vars.min(LOW_VARS), log_n - lane_vars, log_n);
     let n_lanes = 1usize << lane_bits;
 
@@ -508,7 +567,9 @@ pub(super) fn initial_basis(
     // The claims' lane weights, then the rings', each `1 << lane_bits` long.
     let mut lanes: Vec<F128> = Vec::new();
     for (c, claim) in claims.iter().enumerate() {
-        let StackClaim::Point { offset, low_point, .. } = claim;
+        let StackClaim::Point {
+            offset, low_point, ..
+        } = claim;
         let factors = point_factors(low_point, *offset, bits);
         let (low, rest) = factors.split_at(low_vars);
         let (mid, lane) = rest.split_at(lane_vars - low_vars);
@@ -531,7 +592,9 @@ pub(super) fn initial_basis(
         let nonzero = |h: &usize| gamma[*h] != F128::ZERO;
         let first = (0..n_blocks).find(nonzero).unwrap_or(0);
         let end = (0..n_blocks).rfind(nonzero).map_or(0, |h| h + 1);
-        terms.ranges.push(first / 8 * 8..end.next_multiple_of(8).min(n_blocks));
+        terms
+            .ranges
+            .push(first / 8 * 8..end.next_multiple_of(8).min(n_blocks));
     }
     let gamma = |c: usize| &terms.gamma[c * n_blocks..][..n_blocks];
     for pattern in &mut terms.patterns {
@@ -563,7 +626,10 @@ pub(super) fn initial_basis(
         for (i, (weight, ring)) in rings.iter().zip(&terms.rings).enumerate() {
             let s = weight_of(claims.len() + i);
             if s != F128::ZERO {
-                for (w, slot) in row[ring.first..ring.first + DEGREE_E].iter_mut().enumerate() {
+                for (w, slot) in row[ring.first..ring.first + DEGREE_E]
+                    .iter_mut()
+                    .enumerate()
+                {
                     *slot = weight.apply(coordinate_basis(w) * s);
                 }
             }

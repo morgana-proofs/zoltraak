@@ -255,7 +255,6 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 [[package]]
 name = "flock-core"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/flock?rev=d5050a6baaccec3270c0609dd74c9f8d75dd5f24#d5050a6baaccec3270c0609dd74c9f8d75dd5f24"
 dependencies = [
  "bincode",
  "blake3",
@@ -268,8 +267,10 @@ dependencies = [
  "rand_core",
  "rayon",
  "serde",
+ "serde_json",
  "sha2",
  "toml",
+ "tracing",
 ]
 
 [[package]]
@@ -314,6 +315,23 @@ version = "0.1.0"
 source = "git+https://github.com/succinctlabs/flock?rev=d5050a6baaccec3270c0609dd74c9f8d75dd5f24#d5050a6baaccec3270c0609dd74c9f8d75dd5f24"
 dependencies = [
  "rayon",
+]
+
+[[package]]
+name = "flock-prover"
+version = "0.1.0"
+dependencies = [
+ "bincode",
+ "blake3",
+ "flock-core",
+ "flock-field",
+ "flock-hash",
+ "flock-merkle",
+ "flock-multilinear",
+ "flock-transcript",
+ "rayon",
+ "serde",
+ "sha2",
 ]
 
 [[package]]
@@ -533,8 +551,11 @@ dependencies = [
  "experimental_primitives",
  "fiat_shamir_prover",
  "flock-core",
+ "flock-parallel",
+ "flock-prover",
  "keccak256",
  "lean_xmss",
+ "rayon",
  "serde",
  "serde_json",
  "tracing",

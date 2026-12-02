@@ -77,6 +77,7 @@ fn fixture() -> (Program, Statement, Execution) {
         version: rcs::PROTOCOL_VERSION,
         entry: 0,
         components: vec![Component {
+            relation: Default::default(),
             witness_words: 1,
             initial: (0..64).map(AffineBit::wire).collect(),
             residual: vec![AffineBit::wire(0)],

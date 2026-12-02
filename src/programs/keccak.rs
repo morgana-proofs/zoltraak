@@ -94,6 +94,7 @@ pub fn permutation_component() -> Component {
     let mut layers = Vec::new();
     append_rounds(&mut layers, 0);
     Component {
+        relation: Default::default(),
         witness_words: 50,
         initial: (0..1600).map(|j| wire(1600 + j)).collect(),
         layers,
@@ -106,21 +107,36 @@ pub fn permutation_component() -> Component {
 /// A callable full-state permutation, with arguments [output lanes, input lanes].
 pub fn callable_component(id: u32) -> Component {
     let mut component = permutation_component();
+    #[cfg(feature = "flock")]
+    let arguments = (32..57)
+        .map(crate::description::WordSource::Witness)
+        .chain(permutation_input_sources().iter().cloned())
+        .collect::<Vec<_>>();
+    #[cfg(not(feature = "flock"))]
+    let arguments = (0..50)
+        .map(crate::description::WordSource::Witness)
+        .collect::<Vec<_>>();
     component.right.push(
         [
             crate::description::WordSource::Constant(0),
             crate::description::WordSource::Constant(id as u64),
         ]
         .into_iter()
-        .chain((0..50).map(crate::description::WordSource::Witness))
+        .chain(arguments)
         .collect(),
     );
     component
 }
 
+/// Affine map from compact Flock witness words to the 25 Keccak input lanes.
+#[cfg(feature = "flock")]
+pub fn permutation_input_sources() -> &'static [crate::description::WordSource] {
+    super::keccak_flock::input_sources()
+}
+
 #[cfg(feature = "flock")]
 pub fn permutation_component() -> Component {
-    super::keccak_flock::compile().component.clone()
+    super::keccak_flock::compile().clone()
 }
 
 #[cfg(feature = "prover")]

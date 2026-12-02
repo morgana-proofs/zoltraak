@@ -23,7 +23,10 @@
 //! Where the stack's blocks under a lane `X F` repeat, its blocks repeat past their first few words (one more per
 //! round, from multiplying by `X`), so a block of `X F` is a repeat when those words are too.
 
-use primitives::field::{F64, F64x8, F128, F128x8, mul_base_splat8};
+use primitives::field::{F64, F128, F128x8};
+use crate::witness_stack::WitnessStack;
+#[cfg(not(feature = "flock-field"))]
+use primitives::field::{F64x8, mul_base_splat8};
 use primitives::multilinear::interp;
 use primitives::stream::Stream;
 use std::mem::MaybeUninit;
@@ -137,7 +140,46 @@ impl Folded<'_> {
                 let g = self
                     .stack_lane(2 * i + 1)
                     .map(|g| g[first..first + n].as_chunks::<8>().0);
-                let (fb, f8) = (&f[first..first + n], f[first..first + n].as_chunks::<8>().0);
+                let fb = &f[first..first + n];
+                #[cfg(not(feature = "flock-field"))]
+                let f8 = fb.as_chunks::<8>().0;
+                #[cfg(feature = "flock-field")]
+                {
+                    let alpha = F128x8::splat(alpha);
+                    let (mut fa, mut sa, mut ga) =
+                        ([F128::ZERO; 64], [F128::ZERO; 64], [F128::ZERO; 64]);
+                    let mut sums = [F64::ZERO; 64];
+                    for q0 in (0..eights.len()).step_by(8) {
+                        let count = (eights.len() - q0).min(8);
+                        let len = 8 * count;
+                        let mut powers = [0usize; 8];
+                        for (j, power) in powers.iter_mut().take(count).enumerate() {
+                            let (s, t) = sums8(fb, q0 + j, first, outside(f));
+                            sums[8 * j..8 * j + 8].copy_from_slice(&s);
+                            *power = t;
+                        }
+                        primitives::field::gf2_64x2::embed_slice(
+                            &fb[8 * q0..8 * q0 + len],
+                            &mut fa[..len],
+                        );
+                        primitives::field::gf2_64x2::embed_slice(&sums[..len], &mut sa[..len]);
+                        if let Some(g) = g {
+                            primitives::field::gf2_64x2::embed_slice(
+                                primitives::cast_slice(&g[q0..q0 + count]),
+                                &mut ga[..len],
+                            );
+                        }
+                        for j in 0..count {
+                            let a = F128x8::from_array(fa[8 * j..8 * j + 8].try_into().unwrap());
+                            let b = F128x8::from_array(sa[8 * j..8 * j + 8].try_into().unwrap());
+                            let g = F128x8::from_array(ga[8 * j..8 * j + 8].try_into().unwrap());
+                            eights[q0 + j] = (g + alpha * a + cx(powers[j]) * b)
+                                .to_array()
+                                .map(MaybeUninit::new);
+                        }
+                    }
+                }
+                #[cfg(not(feature = "flock-field"))]
                 for (q, o) in eights.iter_mut().enumerate() {
                     let (sf, t0) = sums8(fb, q, first, outside(f));
                     let sum = mul_base_splat8(alpha, &f8[q])
@@ -160,11 +202,22 @@ impl Folded<'_> {
                 );
                 for (q, o) in eights.iter_mut().enumerate() {
                     let (sf, t0) = sums8(fb, q, first, outside(f));
-                    let sum = alpha.mul_unreduced(F128x8::from_array(&f8[q]))
-                        ^ cx(t0).mul_unreduced(F128x8::from_array(&sf));
-                    *o = (F128x8::from_array(&g8[q]) + sum.reduce_lanes())
+                    #[cfg(feature = "flock-field")]
+                    {
+                        *o = (F128x8::from_array(&g8[q])
+                            + alpha * F128x8::from_array(&f8[q])
+                            + cx(t0) * F128x8::from_array(&sf))
                         .to_array()
                         .map(MaybeUninit::new);
+                    }
+                    #[cfg(not(feature = "flock-field"))]
+                    {
+                        let sum = alpha.mul_unreduced(F128x8::from_array(&f8[q]))
+                            ^ cx(t0).mul_unreduced(F128x8::from_array(&sf));
+                        *o = (F128x8::from_array(&g8[q]) + sum.reduce_lanes())
+                            .to_array()
+                            .map(MaybeUninit::new);
+                    }
                 }
             }
         }
@@ -182,7 +235,7 @@ struct Pending {
 
 pub(crate) struct LaneRounds {
     /// The committed lanes, read until round 2's table (or `finish` after one round), then freed unless `keep_stack`.
-    stack: Vec<F64>,
+    stack: WitnessStack,
     keep_stack: bool,
     lane_block: usize,
     n_stack: usize,
@@ -201,12 +254,13 @@ pub(crate) struct LaneRounds {
 
 impl LaneRounds {
     pub(crate) fn new(
-        stack: Vec<F64>,
+        stack: impl Into<WitnessStack>,
         basis: InitialBasis,
         lane_block: usize,
         keep_stack: bool,
     ) -> Self {
         let InitialBasis { a, n_terms, terms } = basis;
+        let stack = stack.into();
         assert!(lane_block > 0 && stack.len().is_multiple_of(lane_block));
         assert_eq!(lane_block, 1 << terms.lane_vars());
         let n_lanes = stack.len() / lane_block;
@@ -376,6 +430,25 @@ impl LaneRounds {
                         last = Some((pa[block - 1], words));
                         for (limbs, values) in limbs.iter_mut().zip([&*xf, &*pa, pb]) {
                             if let Some([lo, hi]) = limbs {
+                                #[cfg(feature = "flock-field")]
+                                {
+                                    let mut coefficients = [F64::ZERO; 128];
+                                    for (chunk, values) in values.chunks(64).enumerate() {
+                                        primitives::field::gf2_64x2::coefficient_slice(
+                                            values,
+                                            &mut coefficients[..2 * values.len()],
+                                        );
+                                        let first = (k << low) + 64 * chunk;
+                                        for (i, pair) in coefficients[..2 * values.len()]
+                                            .chunks_exact(2)
+                                            .enumerate()
+                                        {
+                                            lo[first + i] = pair[0];
+                                            hi[first + i] = pair[1];
+                                        }
+                                    }
+                                }
+                                #[cfg(not(feature = "flock-field"))]
                                 for ((lo, hi), v) in lo[k << low..]
                                     .iter_mut()
                                     .zip(&mut hi[k << low..])
@@ -463,7 +536,7 @@ impl LaneRounds {
                 }
                 // Round 2 read the stack's pairs last.
                 if matches!(pairs, Pairs::Stack) && !self.keep_stack {
-                    self.stack = Vec::new();
+                    self.stack = WitnessStack::default();
                 }
                 (written, pxf)
             }
@@ -532,7 +605,7 @@ impl LaneRounds {
 
     /// The one lane left, low coefficients then high, the weight lifted over its low coefficients, and the committed
     /// lanes if `keep_stack`.
-    pub(crate) fn finish(self) -> (Vec<F128>, Vec<F128>, Vec<F64>) {
+    pub(crate) fn finish(self) -> (Vec<F128>, Vec<F128>, WitnessStack) {
         assert_eq!(
             (self.n_lanes, self.a.len()),
             (1, self.n_terms),
@@ -563,8 +636,64 @@ impl LaneRounds {
             if self.keep_stack {
                 self.stack
             } else {
-                Vec::new()
+                WitnessStack::default()
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bulk_folded_blocks_match_scalar_at_on_stack_and_stored_lanes() {
+        let field = |i: usize| {
+            F128::new(
+                (i as u64).wrapping_mul(0x9e3779b97f4a7c15),
+                !(i as u64).wrapping_mul(0x55e51acb3021),
+            )
+        };
+        for block in [8usize, 16, 64, 128] {
+            for lanes in [1usize, 2, 3, 5] {
+                let stack = (0..block * lanes)
+                    .map(|i| F64((i as u64).wrapping_mul(0xa5e22b6651dd9877)))
+                    .collect::<Vec<_>>();
+                let stored = Pairs::Stored {
+                    f: (0..block * lanes.div_ceil(2)).map(field).collect(),
+                    g: (0..block * lanes.div_ceil(2))
+                        .map(|i| field(i + 811))
+                        .collect(),
+                    len: block,
+                };
+                for pairs in [&Pairs::Stack, &stored] {
+                    for alpha in [F128::ZERO, F128::ONE, field(155)] {
+                        let ch = FoldChallenges {
+                            alpha,
+                            beta: field(701),
+                        };
+                        let folded = Folded {
+                            pairs,
+                            stack: &stack,
+                            lane_block: block,
+                            n_stack: lanes,
+                            ch,
+                            cx: multiples(ch.beta),
+                        };
+                        for i in 0..folded.count() {
+                            for size in [8, block] {
+                                for first in (0..block).step_by(size) {
+                                    let mut out = vec![MaybeUninit::uninit(); size];
+                                    let actual = folded.block(i, first, &mut out);
+                                    let expected = (first..first + size)
+                                        .map(|c| folded.at(i, c))
+                                        .collect::<Vec<_>>();
+                                    assert_eq!(actual, expected);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

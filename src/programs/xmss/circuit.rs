@@ -31,6 +31,7 @@ pub(super) const FORMATTERS: [usize; 8] = [FIRST, CARRY, PLAIN, CARRY, PLAIN, CA
 #[cfg_attr(not(feature = "prover"), allow(dead_code))]
 pub(super) enum Locals {
     None,
+    #[cfg_attr(feature = "flock", allow(dead_code))]
     Keccak {
         input: Vec<Word>,
         output: Vec<Word>,
@@ -273,6 +274,34 @@ fn and(b: &mut Builder, a: AffineBit, c: AffineBit) -> AffineBit {
 // One shared short-hash frame: pp, a packed domain header, six rate
 // words (lanes 4..9), and the two output words. The header carries the sparse
 // address fields, chain ordinal, and lane-10 padding bit without extra words.
+#[cfg(not(feature = "flock"))]
+fn short_state(args: &[WordSource]) -> Vec<WordSource> {
+    let mut initial = vec![constant(false); 1600];
+    for (word, lane) in [0, 1, 2, 4, 5, 6, 7, 8, 9].into_iter().enumerate() {
+        if lane == 2 {
+            continue;
+        }
+        for bit in 0..64 {
+            initial[64 * lane + bit] = args[word].bit(bit);
+        }
+    }
+    let header = &args[2];
+    for bit in 0..37 {
+        initial[128 + bit] = header.bit(bit);
+    }
+    for bit in 55..63 {
+        initial[128 + bit] = header.bit(bit - 18);
+    }
+    for bit in 0..6 {
+        initial[384 + bit] = initial[384 + bit].clone().xor(header.bit(45 + bit));
+    }
+    initial[640] = header.bit(51);
+    initial[1087] = constant(true);
+    initial
+        .chunks(64)
+        .map(|bits| WordSource::Affine(bits.to_vec()))
+        .collect()
+}
 fn short_call(
     b: &mut Builder,
     pp: [Word; 2],
@@ -798,6 +827,7 @@ fn formatter(id: usize) -> (Component, Function) {
     finish_control(b, Locals::None)
 }
 
+#[cfg(not(feature = "flock"))]
 fn keccak(full: bool) -> (Component, Function) {
     let (id, witness_words, out_word, out_bits) = if full {
         (FULL, 70, 45, 1600)
@@ -816,26 +846,10 @@ fn keccak(full: bool) -> (Component, Function) {
             }
         }
     } else {
-        for (word, lane) in [0, 1, 2, 4, 5, 6, 7, 8, 9].into_iter().enumerate() {
-            if lane == 2 {
-                continue;
-            }
-            for i in 0..64 {
-                initial[64 * lane + i] = Word(word as u32).bits().bit(i as u32);
-            }
-        }
-        let header = Word(2).bits();
-        for i in 0..37 {
-            initial[2 * 64 + i] = header.bit(i as u32);
-        }
-        for i in 55..63 {
-            initial[2 * 64 + i] = header.bit(i as u32 - 18);
-        }
-        for i in 0..6 {
-            initial[6 * 64 + i] = initial[6 * 64 + i].clone().xor(header.bit(45 + i as u32));
-        }
-        initial[10 * 64] = header.bit(51);
-        initial[16 * 64 + 63] = constant(true);
+        initial = short_state(&(0..11).map(WordSource::Witness).collect::<Vec<_>>())
+            .iter()
+            .flat_map(|word| (0..64).map(move |bit| word.bit(bit)))
+            .collect();
     }
 
     let (left, right) = if full {
@@ -904,6 +918,87 @@ fn keccak(full: bool) -> (Component, Function) {
         Function {
             plan: Some(built.witness),
             locals: Locals::Keccak { input, output },
+        },
+    )
+}
+
+#[cfg(feature = "flock")]
+fn keccak(full: bool) -> (Component, Function) {
+    let mut component = super::super::keccak_flock::compile().clone();
+    let p = |i: usize| WordSource::Witness(super::super::keccak_flock::PARAMETERS[i] as u32);
+    if full {
+        component.left.push(
+            [
+                vec![WordSource::Constant(0), p(0), WordSource::Constant(1), p(2)],
+                (32..57).map(WordSource::Witness).collect(),
+            ]
+            .concat(),
+        );
+        component.right.push(
+            [
+                vec![
+                    WordSource::Constant(0),
+                    WordSource::Constant(FULL as u64),
+                    WordSource::Constant(0),
+                    p(0),
+                    p(1),
+                    p(2),
+                ],
+                (3..20).map(p).collect(),
+            ]
+            .concat(),
+        );
+        let previous = (0..25)
+            .map(|lane| {
+                if lane < 17 {
+                    WordSource::Affine(
+                        (0..64)
+                            .map(|bit| {
+                                super::super::keccak_flock::input_sources()[lane as usize]
+                                    .bit(bit)
+                                    .xor(p(3 + lane as usize).bit(bit))
+                            })
+                            .collect(),
+                    )
+                } else {
+                    super::super::keccak_flock::input_sources()[lane as usize].clone()
+                }
+            })
+            .collect::<Vec<_>>();
+        component.right.push(
+            [
+                vec![
+                    WordSource::Constant(0),
+                    WordSource::Constant(FULL as u64),
+                    WordSource::Constant(1),
+                    p(1),
+                ],
+                previous,
+            ]
+            .concat(),
+        );
+    } else {
+        component.right.push(
+            [
+                vec![WordSource::Constant(0), WordSource::Constant(SHORT as u64)],
+                (0..9)
+                    .map(p)
+                    .chain((32..34).map(WordSource::Witness))
+                    // An omitted trailing tuple word is zero. This binds
+                    // mode=0, so the local relation enforces the formatter.
+                    .chain([WordSource::Affine(vec![AffineBit::wire(
+                        super::super::keccak_flock::MODE as u32,
+                    )])])
+                    .collect(),
+            ]
+            .concat(),
+        );
+    }
+    (
+        component,
+        Function {
+            plan: None,
+            locals: Locals::None,
         },
     )
 }

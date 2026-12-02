@@ -16,21 +16,6 @@ pub struct OpeningClaim<'a> {
     pub(crate) instances: Vec<InstanceWeight<E>>,
 }
 
-#[cfg(feature = "flock")]
-impl<'a> OpeningClaim<'a> {
-    pub(crate) fn witness(claim: crate::witness_claim::WitnessClaim<E>) -> Self {
-        Self {
-            value: claim.value,
-            coefficients: claim
-                .weights
-                .into_iter()
-                .map(|weights| (!weights.is_empty()).then_some(Coefficients::Bits(weights)))
-                .collect(),
-            instances: claim.instances,
-        }
-    }
-}
-
 impl OpeningClaim<'_> {
     pub fn has_component(&self, component: usize) -> bool {
         self.coefficients[component].is_some()
@@ -43,6 +28,30 @@ pub fn reduce(
     transcript: &mut ProofTranscript,
     claims: &[OpeningClaim<'_>],
     layout: &Layout,
+) -> Result<SliceClaim> {
+    reduce_inner(
+        transcript,
+        claims,
+        layout,
+        #[cfg(feature = "flock")]
+        None,
+    )
+}
+
+#[cfg(feature = "flock")]
+pub(crate) fn reduce_ports(
+    transcript: &mut ProofTranscript,
+    claims: &[OpeningClaim<'_>],
+    ports: &crate::flock::reduction::PortLayout,
+) -> Result<SliceClaim> {
+    reduce_inner(transcript, claims, &ports.layout, Some(&ports.inverse))
+}
+
+fn reduce_inner(
+    transcript: &mut ProofTranscript,
+    claims: &[OpeningClaim<'_>],
+    layout: &Layout,
+    #[cfg(feature = "flock")] mapping: Option<&[Vec<usize>]>,
 ) -> Result<SliceClaim> {
     let _span = super::profile::span!("Verify multiclaim reduction");
     transcript.grind_check(grinding_bits(claims.len().saturating_sub(1) as u128))?;
@@ -77,6 +86,11 @@ pub fn reduce(
             let factor_span = super::profile::span!("Verify multiclaim instance factors");
             let scale = scale * components[c] * claim.instances[c].evaluate(&instance.point, ONE);
             drop(factor_span);
+            #[cfg(feature = "flock")]
+            if let Some(mapping) = mapping {
+                row.accumulate(&words.mapped(&mapping[c]), scale, &mut weights, &mut packed);
+                continue;
+            }
             row.accumulate(&words, scale, &mut weights, &mut packed);
         }
     }

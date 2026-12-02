@@ -118,6 +118,7 @@ fn generic_paths_cycles_and_fanout_bind_arbitrary_affine_operands() {
                 });
             }
             components.push(Component {
+                relation: Default::default(),
                 witness_words: 2,
                 initial: (0..64).map(AffineBit::wire).collect(),
                 residual: (0..gates)
@@ -138,6 +139,7 @@ fn generic_paths_cycles_and_fanout_bind_arbitrary_affine_operands() {
     }
     // A degree-eight component also exercises the general cofactor path in the same proof.
     components.push(Component {
+        relation: Default::default(),
         witness_words: 2,
         initial: (0..64).map(AffineBit::wire).collect(),
         residual: (0..8)
@@ -246,6 +248,7 @@ fn component(words: u32, width: usize, depth: usize) -> Component {
         })
         .collect();
     Component {
+        relation: Default::default(),
         witness_words: words,
         initial: (0..words * 64)
             .map(|j| AffineBit::wire((j + 5) % (words * 64)).xor(AffineBit::constant(true)))
@@ -380,6 +383,7 @@ fn affine_boundaries_and_linear_only_layers_share_the_committed_witness() {
             })
             .collect::<Vec<_>>();
         components.push(Component {
+            relation: Default::default(),
             witness_words: words as u32,
             initial: initial.clone(),
             layers: (0..depth)

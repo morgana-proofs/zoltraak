@@ -34,6 +34,15 @@ impl RingWeight {
     }
 }
 impl Weight for RingWeight {
+    fn message_span(&self) -> tracing::Span {
+        tracing::info_span!("Ring sumcheck messages")
+    }
+    fn witness_fold_span(&self) -> tracing::Span {
+        tracing::info_span!("Ring witness folds")
+    }
+    fn weight_fold_span(&self) -> tracing::Span {
+        tracing::info_span!("Ring weight folds")
+    }
     fn at(&self, index: usize) -> F128 {
         let mut value = [F128::ZERO];
         self.fill(index, &mut value);
@@ -91,8 +100,10 @@ pub(crate) fn prove(
                     ((((c << layout.y) + i) << word_vars), witness.words())
                 })
             });
-    let mut witness = PaddedPolynomial::from_words(layout.word_vars(), pieces);
-    let mut weight = RingWeight::new(native_point(&claim.point), &challenges);
+    let mut witness = tracing::info_span!("Ring witness preparation")
+        .in_scope(|| PaddedPolynomial::from_words(layout.word_vars(), pieces));
+    let mut weight = tracing::info_span!("Ring weight preparation")
+        .in_scope(|| RingWeight::new(native_point(&claim.point), &challenges));
     let (point, value) = prove_product(ps, &mut witness, &mut weight);
     ps.add_scalar(value);
     EvaluationClaim {

@@ -5,20 +5,26 @@
 #[cfg(all(
     target_arch = "x86_64",
     target_feature = "avx2",
-    target_feature = "gfni"
+    target_feature = "gfni",
+    not(all(target_feature = "avx512bw", target_feature = "avx512vbmi"))
 ))]
 pub(super) use gfni::ColumnFold;
 #[cfg(not(all(
     target_arch = "x86_64",
     target_feature = "avx2",
-    target_feature = "gfni"
+    target_feature = "gfni",
+    not(all(target_feature = "avx512bw", target_feature = "avx512vbmi"))
 )))]
 pub(super) use primitives::bit_fold::BitFold as ColumnFold;
 
 pub(super) const MIN_WEIGHTS: usize = if cfg!(all(
     target_arch = "x86_64",
     target_feature = "avx2",
-    target_feature = "gfni"
+    target_feature = "gfni",
+    not(all(
+        target_feature = "avx512bw",
+        target_feature = "avx512vbmi"
+    ))
 )) {
     8
 } else {
@@ -28,7 +34,8 @@ pub(super) const MIN_WEIGHTS: usize = if cfg!(all(
 #[cfg(all(
     target_arch = "x86_64",
     target_feature = "avx2",
-    target_feature = "gfni"
+    target_feature = "gfni",
+    not(all(target_feature = "avx512bw", target_feature = "avx512vbmi"))
 ))]
 mod gfni {
     //! The GFNI fold on 256-bit registers (AVX2 and GFNI, without the AVX-512 kernel's byte permutes), for

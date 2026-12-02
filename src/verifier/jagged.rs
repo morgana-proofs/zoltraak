@@ -84,6 +84,7 @@ mod tests {
     #[test]
     fn dyadic_block_weights_match_dense_matrix_including_padding_and_aligned_ends() {
         let component = |words| Component {
+            relation: Default::default(),
             witness_words: words,
             initial: (0..64 * words).map(AffineBit::wire).collect(),
             residual: vec![AffineBit::wire(0)],

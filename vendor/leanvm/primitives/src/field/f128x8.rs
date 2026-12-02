@@ -119,6 +119,28 @@ mod portable {
             Prod8(join(mul_unreduced4(x0, y0), mul_unreduced4(x1, y1)))
         }
 
+        /// The same row-to-lane permutation used by the donor product tree.
+        #[cfg(feature = "flock-field")]
+        #[inline]
+        pub fn load_runs(src: &[F128; 64]) -> [Self; 8] {
+            std::array::from_fn(|column| Self(std::array::from_fn(|row| src[8 * row + column])))
+        }
+
+        #[cfg(feature = "flock-field")]
+        #[inline]
+        pub fn store_interleaved(a: Self, b: Self, dst: &mut [std::mem::MaybeUninit<F128>; 16]) {
+            for i in 0..8 {
+                dst[2 * i].write(a.0[i]);
+                dst[2 * i + 1].write(b.0[i]);
+            }
+        }
+
+        #[cfg(feature = "flock-field")]
+        #[inline(always)]
+        pub fn mul_sum(self, rhs: Self) -> Prod8 {
+            self.mul_unreduced(rhs)
+        }
+
         /// `([a0, a2, a4, a6, b0, b2, b4, b6], [a1, a3, a5, a7, b1, b3, b5, b7])`.
         #[inline]
         pub fn even_odd(a: Self, b: Self) -> (Self, Self) {
@@ -240,6 +262,7 @@ mod portable {
 )))]
 mod sum {
     use super::{F128, F128Unreduced};
+    #[cfg(not(feature = "flock-field"))]
     use crate::field::gf2_64x2::mul_unreduced4;
 
     /// The two quads of eight lanes. Straight-line, so a product's halves stay in registers:
@@ -281,12 +304,19 @@ mod sum {
 
     #[inline(always)]
     pub(super) fn dot_ext(x: &[F128; 8], y: &[F128; 8]) -> Acc8 {
-        let ((x0, x1), (y0, y1)) = (halves(x), halves(y));
-        let sum = mul_unreduced4(x0, y0)
-            .into_iter()
-            .chain(mul_unreduced4(x1, y1))
-            .fold(F128Unreduced::ZERO, |sum, p| sum ^ p);
-        Acc8(sum)
+        #[cfg(feature = "flock-field")]
+        {
+            return Acc8::from(crate::field::gf2_64x2::dot_unreduced(x, y));
+        }
+        #[cfg(not(feature = "flock-field"))]
+        {
+            let ((x0, x1), (y0, y1)) = (halves(x), halves(y));
+            let sum = mul_unreduced4(x0, y0)
+                .into_iter()
+                .chain(mul_unreduced4(x1, y1))
+                .fold(F128Unreduced::ZERO, |sum, p| sum ^ p);
+            Acc8(sum)
+        }
     }
 }
 

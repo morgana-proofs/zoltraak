@@ -118,7 +118,7 @@ fn flock_binds_local_checks_and_ports() {
 }
 
 #[test]
-fn extracted_components_have_flat_checks_and_valid_witnesses() {
+fn extracted_components_have_declared_relations_and_valid_witnesses() {
     use rcs::description::AffineBit;
 
     let leaves = std::array::from_fn::<_, 4, _>(|i| [i as u8; 32]);
@@ -130,6 +130,24 @@ fn extracted_components_have_flat_checks_and_valid_witnesses() {
         })
     };
     for (component, state) in program.components.iter().zip(&execution.components) {
+        if component.relation == rcs::description::LocalRelation::KeccakF1600 {
+            assert_eq!(component.witness_words, 671);
+            assert!(
+                component.layers.is_empty()
+                    && component.initial.is_empty()
+                    && component.residual.is_empty()
+            );
+            for witness in &state.instances {
+                let ab = witness.check_operands().expect("native retained operands");
+                for (i, word) in witness.words().iter().enumerate() {
+                    assert_eq!(ab[0][i] & ab[1][i], word.0);
+                }
+                let mut output: [u64; 25] = std::array::from_fn(|i| witness.words()[i].0);
+                keccak256::keccak_f(&mut output);
+                assert_eq!(output, std::array::from_fn(|i| witness.words()[32 + i].0));
+            }
+            continue;
+        }
         assert_eq!(component.layers.len(), 1);
         assert_eq!(
             component.initial.len(),
@@ -166,20 +184,44 @@ fn extracted_components_have_flat_checks_and_valid_witnesses() {
             }
         }
     }
-    // Flipping a claimed permutation output must violate the flat constraints.
-    let component = program.components.last().unwrap();
-    let mut words = execution.components.last().unwrap().instances[0]
-        .words()
-        .to_vec();
-    words[0].0 ^= 1;
-    let layer = &component.layers[0];
-    assert!((0..layer.left.len()).any(|j| {
-        (eval(&layer.left[j], &words) & eval(&layer.right[j], &words))
-            != eval(&layer.add[j], &words)
-    }));
-
     let xmss = rcs::programs::xmss::program();
-    assert!(xmss.components.iter().all(|c| c.layers.len() == 1));
+    assert!(
+        xmss.components
+            .iter()
+            .all(|c| c.layers.len() == 1
+                || c.relation == rcs::description::LocalRelation::KeccakF1600)
+    );
+}
+
+#[test]
+fn compact_keccak_rejects_corrupted_inputs_outputs_products_padding_and_zero_witness() {
+    let leaves = [[7u8; 32], [19u8; 32]];
+    for mutation in [Some(0), Some(32), Some(65), Some(664), Some(64), None] {
+        let (program, statement, mut execution, _) = rcs::programs::keccak_merkle::solve(&leaves);
+        let component = program.components.len() - 1;
+        let witness = execution.witness_mut::<DenseWitness>(rcs::prover::witness::Instance {
+            component,
+            index: 0,
+        });
+        if let Some(word) = mutation {
+            witness.words_mut()[word].0 ^= 1;
+        } else {
+            witness.words_mut().fill(primitives::field::F64::ZERO);
+        }
+        if let Ok(proof) = rcs::prover::prove(&program, &statement, &mut execution) {
+            assert!(
+                rcs::Verifier::new(&program, program.digest().unwrap())
+                    .unwrap()
+                    .verify(&statement, &proof)
+                    .is_err(),
+                "mutation {mutation:?}"
+            );
+        }
+    }
+    let (mut program, _, _, _) = rcs::programs::keccak_merkle::solve(&leaves);
+    let native = program.components.last_mut().unwrap();
+    native.witness_words -= 1;
+    assert!(program.validate().is_err());
 }
 
 #[test]
@@ -262,5 +304,48 @@ fn rcs_challenge_arithmetic_is_exactly_flocks_ghash_field() {
                 rcs::E::new(packed.c0, packed.c1)
             );
         }
+    }
+}
+
+#[test]
+fn compact_keccak_cannot_fake_public_output_even_with_matching_call_tuples() {
+    use primitives::field::F64;
+    let (_, _, reference, _) = rcs::programs::keccak_merkle::solve(&[[7u8; 32], [19u8; 32]]);
+    let words = reference.components.last().unwrap().instances[0]
+        .words()
+        .to_vec();
+    let program = Program {
+        version: rcs::PROTOCOL_VERSION,
+        entry: 0,
+        components: vec![rcs::programs::keccak::callable_component(0)],
+    };
+    let verifier = rcs::Verifier::new(&program, program.digest().unwrap()).unwrap();
+    for invalid in [false, true] {
+        let mut words = words.clone();
+        if invalid {
+            words[32].0 ^= 1;
+        }
+        let mut statement = Statement {
+            counts: vec![1],
+            public_input: vec![],
+            initial_ram: vec![],
+            final_ram: vec![],
+            read_once: vec![],
+            log_inv_rate: 1,
+        };
+        statement.public_input = words[32..57]
+            .iter()
+            .chain(&words[..25])
+            .map(|v| v.0)
+            .collect();
+        let mut execution =
+            Execution::new(&CompiledProgram::new(&program, program.digest().unwrap()));
+        // No cached operands: the native maps must read this exact supplied witness.
+        execution.spawn(
+            0,
+            DenseWitness::new(words.iter().map(|v: &F64| v.0).collect()),
+        );
+        let proof = rcs::prover::prove(&program, &statement, &mut execution).unwrap();
+        assert_eq!(verifier.verify(&statement, &proof).is_ok(), !invalid);
     }
 }

@@ -10,6 +10,7 @@ use rcs::{Component, Digest, Program, Statement};
 fn component(id: u64, initial: usize, widths: &[usize]) -> Component {
     let input = vec![WordSource::Constant(0), WordSource::Constant(id)];
     Component {
+        relation: Default::default(),
         witness_words: 1,
         initial: vec![AffineBit::wire(0); initial],
         layers: widths

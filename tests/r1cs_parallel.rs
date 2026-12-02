@@ -80,6 +80,7 @@ fn shared_r1cs_jobs_and_non_send_callbacks_produce_the_identical_proof() {
         .map(|(c, width)| {
             let port = vec![WordSource::Constant(0), WordSource::Constant(c as u64)];
             Component {
+                relation: Default::default(),
                 witness_words: 2,
                 initial: (0..128).map(AffineBit::wire).collect(),
                 layers: vec![Layer {

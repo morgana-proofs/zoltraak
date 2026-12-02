@@ -1,29 +1,87 @@
 //! Prepared Boolean linear projections through the donor's byte-map kernels.
 
 use super::Execution;
+use super::word_view::WordAccess;
 use primitives::bit_fold::{BLOCK, BitFold};
-use primitives::field::{F64, F128};
+#[cfg(test)]
+use primitives::field::F64;
+use primitives::field::F128;
 
-pub(crate) struct BitProjection(Vec<(usize, BitFold)>);
+pub(crate) struct BitProjection(Vec<(usize, ProjectionFold)>);
+
+// Fold adjacent words together: one input transpose and one output transpose
+// per 1024 bits, rather than per word. Keep the maps bounded as before.
+const WORDS: usize = if cfg!(feature = "flock") { 16 } else { 1 };
+const BITS: usize = 64 * WORDS;
+
+struct ProjectionFold {
+    words: usize,
+    fold: BitFold,
+}
+
+fn prepare(weights: &[F128]) -> ProjectionFold {
+    let mut padded = [F128::ZERO; BITS];
+    padded[..weights.len()].copy_from_slice(weights);
+    let words = (weights.len() / 64).next_power_of_two();
+    ProjectionFold {
+        words,
+        fold: BitFold::new(&padded[..64 * words]),
+    }
+}
+
+impl ProjectionFold {
+    fn apply<T: WordAccess>(&self, word: usize, inputs: &[T], out: &mut [F128]) {
+        match self.words {
+            1 => self.apply_width::<8, _>(word, inputs, out),
+            2 => self.apply_width::<16, _>(word, inputs, out),
+            4 => self.apply_width::<32, _>(word, inputs, out),
+            8 => self.apply_width::<64, _>(word, inputs, out),
+            16 => self.apply_width::<128, _>(word, inputs, out),
+            _ => unreachable!(),
+        }
+    }
+
+    fn apply_width<const BYTES: usize, T: WordAccess>(
+        &self,
+        word: usize,
+        inputs: &[T],
+        out: &mut [F128],
+    ) {
+        let mut rows = [[0u8; BYTES]; BLOCK];
+        for (row, input) in rows.iter_mut().zip(inputs) {
+            for (out, value) in row
+                .as_chunks_mut::<8>()
+                .0
+                .iter_mut()
+                .zip((word..input.len().min(word + BYTES / 8)).map(|i| input.word(i)))
+            {
+                *out = value.0.to_le_bytes();
+            }
+        }
+        let mut sums = [F128::ZERO; BLOCK];
+        self.fold.fold_block(&rows[..inputs.len()], &mut sums);
+        for (out, sum) in out.iter_mut().zip(sums) {
+            *out += sum;
+        }
+    }
+}
 
 impl BitProjection {
     pub(crate) fn new(weights: &[F128]) -> Self {
         let _span = tracing::info_span!("Projection maps").entered();
         assert!(weights.len().is_multiple_of(64));
         let words = weights
-            .as_chunks::<64>()
-            .0
-            .iter()
+            .chunks(BITS)
             .enumerate()
             .filter(|(_, w)| w.iter().any(|&v| v != F128::ZERO))
             .collect::<Vec<_>>();
         Self(parallel::map_collect(words.len(), |i| {
             let (word, weights) = words[i];
-            (word, BitFold::new(weights))
+            (word * WORDS, prepare(weights))
         }))
     }
 
-    pub(crate) fn apply(&self, inputs: &[&[F64]]) -> Vec<F128> {
+    pub(crate) fn apply<T: WordAccess>(&self, inputs: &[T]) -> Vec<F128> {
         let _span = tracing::info_span!("Projection apply").entered();
         let mut out = Vec::with_capacity(inputs.len() + 1);
         out.resize(inputs.len(), F128::ZERO);
@@ -33,19 +91,11 @@ impl BitProjection {
         out
     }
 
-    fn apply_block(&self, inputs: &[&[F64]], out: &mut [F128]) {
+    fn apply_block<T: WordAccess>(&self, inputs: &[T], out: &mut [F128]) {
         debug_assert_eq!(inputs.len(), out.len());
         debug_assert!(inputs.len() <= BLOCK);
         for (word, fold) in &self.0 {
-            let mut rows = [[0u8; 8]; BLOCK];
-            for (row, input) in rows.iter_mut().zip(inputs) {
-                *row = input[*word].0.to_le_bytes();
-            }
-            let mut sums = [F128::ZERO; BLOCK];
-            fold.fold_block(&rows[..inputs.len()], &mut sums);
-            for (out, sum) in out.iter_mut().zip(sums) {
-                *out += sum;
-            }
+            fold.apply(*word, inputs, out);
         }
     }
 }
@@ -69,7 +119,16 @@ pub(crate) fn project_many(execution: &Execution, weights: &[&[Vec<F128>]]) -> V
             state
                 .instances
                 .iter()
-                .map(|w| w.words())
+                .map(|w| {
+                    #[cfg(feature = "flock")]
+                    {
+                        w.word_view()
+                    }
+                    #[cfg(not(feature = "flock"))]
+                    {
+                        w.words()
+                    }
+                })
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
@@ -98,19 +157,21 @@ pub(crate) fn project_many(execution: &Execution, weights: &[&[Vec<F128>]]) -> V
         .collect()
 }
 
-fn project_rows(inputs: &[Vec<&[F64]>], weights: &[&[F128]], capacity: usize) -> Vec<Vec<F128>> {
+fn project_rows<T: WordAccess + Clone>(
+    inputs: &[Vec<T>],
+    weights: &[&[F128]],
+    capacity: usize,
+) -> Vec<Vec<F128>> {
     let maps = weights
         .iter()
         .enumerate()
         .flat_map(|(c, row)| {
             assert!(row.len().is_multiple_of(64));
             let present = !inputs[c].is_empty();
-            row.as_chunks::<64>()
-                .0
-                .iter()
+            row.chunks(BITS)
                 .enumerate()
                 .filter(move |(_, w)| present && w.iter().any(|&v| v != F128::ZERO))
-                .map(move |(word, w)| (c, word, w))
+                .map(move |(word, w)| (c, word * WORDS, w))
         })
         .collect::<Vec<_>>();
     let mut out = inputs
@@ -121,8 +182,7 @@ fn project_rows(inputs: &[Vec<&[F64]>], weights: &[&[F128]], capacity: usize) ->
             values
         })
         .collect::<Vec<_>>();
-    // A donor row map can retain ~33KiB of byte lookup tables. Keep at most
-    // sixteen maps per worker live, independently of the number of components.
+    // Keep the live weight maps bounded independently of component count.
     for maps in maps.chunks(capacity) {
         let first = maps[0].0;
         let end = maps.last().unwrap().0 + 1;
@@ -133,7 +193,7 @@ fn project_rows(inputs: &[Vec<&[F64]>], weights: &[&[F128]], capacity: usize) ->
             let _span = tracing::info_span!("Projection maps").entered();
             let prepared = parallel::map_collect(maps.len(), |i| {
                 let (c, word, w) = maps[i];
-                (c, word, BitFold::new(w))
+                (c, word, prepare(w))
             });
             for (c, word, fold) in prepared {
                 projections[c - first].0.push((word, fold));

@@ -6,6 +6,9 @@ pub const K_GENERATOR: A = A::new(0x51d038012f17b033, 0x006c21cb00c0dc58);
 pub const Y: A = A::new(2, 0);
 
 pub fn embed(word: u64) -> A {
+    if word <= 1 {
+        return A::new(word, 0);
+    }
     static TABLE: std::sync::OnceLock<[[A; 256]; 8]> = std::sync::OnceLock::new();
     let table = TABLE.get_or_init(|| {
         let mut power = A::ONE;
@@ -29,9 +32,15 @@ pub fn embed(word: u64) -> A {
         .fold(A::ZERO, |v, (i, &b)| v + table[i][b as usize])
 }
 pub fn from_coeffs(a: u64, b: u64) -> A {
+    if b == 0 {
+        return embed(a);
+    }
     embed(a) + Y * embed(b)
 }
 pub fn coeffs(value: A) -> [u64; 2] {
+    if value.hi == 0 && value.lo <= 1 {
+        return [value.lo, 0];
+    }
     static TABLE: std::sync::OnceLock<[[u128; 256]; 16]> = std::sync::OnceLock::new();
     let table = TABLE.get_or_init(|| {
         let mut pivots = [(0u128, 0u128); 128];

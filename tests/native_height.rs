@@ -46,6 +46,7 @@ impl ComponentProver for NativeOnly {
 
 fn component(depth: usize) -> Component {
     Component {
+        relation: Default::default(),
         witness_words: 2,
         initial: (0..WIDTH as u32).map(AffineBit::wire).collect(),
         layers: (0..depth)

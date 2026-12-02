@@ -1,5 +1,4 @@
 #![cfg_attr(feature = "flock", allow(dead_code))]
-
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! LeanVM experimental open.rs, on component input views rather than Keccak round states.
 use super::BLOCK_WORDS;
@@ -7,6 +6,8 @@ use super::column_fold::{ColumnFold, MIN_WEIGHTS};
 use super::witness::{InputBlock, PackedInputs};
 use crate::description::Layout;
 use crate::prover::ProverState;
+#[cfg(feature = "flock")]
+use crate::prover::word_view::WordAccess;
 use primitives::bit_fold::{BLOCK as ROWS, BitFold};
 use primitives::field::{F128, F128Unreduced, mul_unreduced4};
 use primitives::multilinear::{eq_table, interp, poly_eval};
@@ -185,6 +186,7 @@ fn le_bytes(words: &[u64; BLOCK_WORDS]) -> [u8; 64] {
 }
 
 /// The sum over rows of the two tables' dot product: its round values at `0` and infinity.
+#[cfg(not(feature = "flock"))]
 fn round_values(a: &[F128], b: &[F128], width: usize) -> (F128, F128) {
     let mut zero = F128::ZERO;
     let mut infinity = F128::ZERO;
@@ -197,6 +199,7 @@ fn round_values(a: &[F128], b: &[F128], width: usize) -> (F128, F128) {
     (zero, infinity)
 }
 
+#[cfg(not(feature = "flock"))]
 fn fold(table: &[F128], width: usize, challenge: F128) -> Vec<F128> {
     table
         .chunks_exact(2 * width)
@@ -206,6 +209,185 @@ fn fold(table: &[F128], width: usize, challenge: F128) -> Vec<F128> {
 
 /// Evaluate all committed bit planes at one common instance point.
 /// Uses the donor's packed-input kernels for both native layouts.
+#[cfg(feature = "flock")]
+fn round_values(a: &[F128], b: &[F128], width: usize) -> (F128, F128) {
+    primitives::field::gf2_64x2::row_pair_dots(a, b, width)
+}
+
+#[cfg(feature = "flock")]
+fn fold(table: &[F128], width: usize, challenge: F128) -> Vec<F128> {
+    let mut out = Vec::with_capacity(table.len() / 2);
+    for pair in table.chunks_exact(2 * width) {
+        let (a, b) = pair.split_at(width);
+        let (ac, at) = a.as_chunks::<4>();
+        let (bc, bt) = b.as_chunks::<4>();
+        for (a, b) in ac.iter().zip(bc) {
+            let product =
+                primitives::field::mul4([challenge; 4], std::array::from_fn(|i| a[i] + b[i]));
+            out.extend((0..4).map(|i| a[i] + product[i]));
+        }
+        out.extend(at.iter().zip(bt).map(|(&a, &b)| interp(a, b, challenge)));
+    }
+    out
+}
+
+/// Contract the instance coordinate while keeping words bit packed. Each
+/// 64-instance tile is transposed into byte columns and evaluated by the same
+/// GFNI/byte-map linear kernel used by the compact LeanVM opening path. This
+/// operation uses only F2-linear maps, so it is independent of the field basis.
+#[cfg(feature = "flock")]
+pub(crate) fn at_instance_words(
+    inputs: &[Vec<&[primitives::field::F64]>],
+    point: &[F128],
+    widths: &[usize],
+) -> Vec<Vec<F128>> {
+    at_instance_words_with_packed(inputs, point, widths, None)
+}
+
+#[cfg(feature = "flock")]
+pub(crate) fn at_instance_words_with_packed(
+    inputs: &[Vec<&[primitives::field::F64]>],
+    point: &[F128],
+    widths: &[usize],
+    packed: Option<&crate::flock::PackedWitness>,
+) -> Vec<Vec<F128>> {
+    at_instance_words_masked(inputs, point, widths, packed, None)
+}
+
+#[cfg(feature = "flock")]
+pub(crate) fn at_instance_words_masked<T: WordAccess>(
+    inputs: &[Vec<T>],
+    point: &[F128],
+    widths: &[usize],
+    packed: Option<&crate::flock::PackedWitness>,
+    word_map: Option<&[Vec<usize>]>,
+) -> Vec<Vec<F128>> {
+    let _span = tracing::info_span!("Witness instance contraction").entered();
+    assert_eq!(inputs.len(), widths.len());
+    let count = inputs.iter().map(Vec::len).max().unwrap_or(0);
+    assert!(count <= 1usize << point.len());
+    let maps_span = tracing::info_span!("Witness instance maps").entered();
+    let mut weights = eq_table(point);
+    weights.truncate(count);
+    // Contract up to 1024 instances in one byte-map application. The old
+    // 64-instance tiles repeatedly transposed and stored the same 64 outputs.
+    // Small components keep their own map width rather than visiting padding
+    // up to the largest component's height.
+    let bits = inputs
+        .iter()
+        .map(|rows| crate::description::ceil_log(rows.len()).clamp(6, 10))
+        .collect::<Vec<_>>();
+    let folds = (6..=10)
+        .map(|b| {
+            bits.contains(&b).then(|| {
+                let needed = inputs
+                    .iter()
+                    .zip(&bits)
+                    .filter(|(_, size)| **size == b)
+                    .map(|(rows, _)| rows.len())
+                    .max()
+                    .unwrap_or(0);
+                weights[..needed]
+                    .chunks(1 << b)
+                    .map(|w| {
+                        let mut padded = vec![F128::ZERO; 1 << b];
+                        padded[..w.len()].copy_from_slice(w);
+                        ColumnFold::new(&padded)
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect::<Vec<_>>();
+    drop(maps_span);
+    let mut output = widths
+        .iter()
+        .map(|&n| {
+            assert!(n.is_multiple_of(64));
+            vec![F128::ZERO; n]
+        })
+        .collect::<Vec<_>>();
+    let mut jobs = output
+        .iter_mut()
+        .enumerate()
+        .flat_map(|(c, row)| {
+            row.chunks_exact_mut(64)
+                .enumerate()
+                .map(move |(word, out)| (c, word, out))
+        })
+        .collect::<Vec<_>>();
+    parallel::chunks_mut(&mut jobs, 1, |_, job| {
+        let (c, word, out) = &mut job[0];
+        let word = word_map.map_or(*word, |m| m[*c][*word]);
+        let rows = &inputs[*c];
+        let b = bits[*c];
+        let stripe = packed.and_then(|p| p.0[*c].as_ref());
+        for (block, fold) in folds[b - 6]
+            .as_ref()
+            .unwrap()
+            .iter()
+            .take(rows.len().div_ceil(1 << b))
+            .enumerate()
+        {
+            let begin = block << b;
+            let rows = &rows[begin..rows.len().min(begin + (1 << b))];
+            let stripe = stripe.map(|p| (p, begin));
+            let sums = match b {
+                6 => contract_word::<8, _>(rows, word, fold, stripe),
+                7 => contract_word::<16, _>(rows, word, fold, stripe),
+                8 => contract_word::<32, _>(rows, word, fold, stripe),
+                9 => contract_word::<64, _>(rows, word, fold, stripe),
+                10 => contract_word::<128, _>(rows, word, fold, stripe),
+                _ => unreachable!(),
+            };
+            for (out, sum) in out.iter_mut().zip(sums) {
+                *out += sum;
+            }
+        }
+    });
+    output
+}
+
+#[cfg(feature = "flock")]
+fn contract_word<const CHUNKS: usize, T: WordAccess>(
+    rows: &[T],
+    word: usize,
+    fold: &ColumnFold,
+    stripe: Option<(&crate::flock::PackedComponent, usize)>,
+) -> [F128; 64] {
+    let mut cols = [[0u8; 64]; CHUNKS];
+    for (byte, col) in cols.iter_mut().take(rows.len().div_ceil(8)).enumerate() {
+        if let Some((stripe, begin)) = stripe {
+            let first = stripe.first + begin + 8 * byte;
+            let lo = stripe.byte_column(first / 8, word).expect("packed column");
+            let shift = first % 8;
+            if shift == 0 {
+                col.copy_from_slice(lo);
+            } else {
+                let hi = stripe.byte_column(first / 8 + 1, word);
+                for i in 0..64 {
+                    col[i] = (lo[i] >> shift) | (hi.map_or(0, |h| h[i]) << (8 - shift));
+                }
+            }
+            let remaining = (rows.len() - 8 * byte).min(8);
+            let mask = ((1u16 << remaining) - 1) as u8;
+            for v in col {
+                *v &= mask;
+            }
+            continue;
+        }
+        let mut packed = [0u8; 64];
+        for (lane, dst) in packed.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+            if let Some(row) = rows.get(8 * byte + lane) {
+                dst.copy_from_slice(&row.word(word).0.to_le_bytes());
+            }
+        }
+        primitives::bits::bit_transpose_64bytes(&packed, col);
+    }
+    let mut sums = [F128::ZERO; 64];
+    fold.fold_columns(&cols, &mut sums);
+    sums
+}
+
 pub(crate) fn at_instance(inputs: &[Arc<dyn PackedInputs>], point: &[F128]) -> Vec<Vec<F128>> {
     let _span = tracing::info_span!("Component opening fold").entered();
     let head = point.len().min(4);
@@ -297,6 +479,7 @@ pub(crate) fn prove_local(
     layout: &Layout,
     mut value: F128,
 ) -> (Vec<F128>, [F128; 64]) {
+    let _span = tracing::info_span!("Witness local rounds").entered();
     let word_vars = layout.x - 6;
     let mut point = Vec::new();
     for _ in 0..word_vars {
@@ -351,6 +534,7 @@ mod tests {
     fn compact_openings_match_wide_at_pack_and_run_boundaries() {
         let plans = [1u32, 3, 2].map(|width| {
             Arc::new(CompiledCircuit::new(&Component {
+                relation: Default::default(),
                 witness_words: width,
                 initial: (0..64 * width).map(AffineBit::wire).collect(),
                 layers: vec![Layer {
@@ -443,5 +627,120 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "flock"))]
+mod instance_word_tests {
+    use super::*;
+    use primitives::field::F64;
+    #[test]
+    fn tiled_word_contraction_matches_bit_scan_with_padding_and_boolean_points() {
+        let counts = [0, 1, 3, 63, 64, 65, 129, 513, 1025, 2049];
+        let words = counts
+            .iter()
+            .enumerate()
+            .map(|(c, &n)| {
+                (0..n)
+                    .map(|i| {
+                        (0..1 + c % 3)
+                            .map(|w| {
+                                F64((0x9e3779b97f4a7c15u64
+                                    .wrapping_mul((i * 17 + w * 11 + c + 1) as u64))
+                                .rotate_left((i % 64) as u32))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let inputs = words
+            .iter()
+            .map(|r| r.iter().map(Vec::as_slice).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        let widths = (0..counts.len())
+            .map(|c| 64 * (1 + c % 3))
+            .collect::<Vec<_>>();
+        let vars = crate::description::ceil_log(*counts.iter().max().unwrap()) + 2;
+        let packed = crate::flock::PackedWitness(
+            words
+                .iter()
+                .enumerate()
+                .map(|(c, rows)| {
+                    let stride = widths[c].next_power_of_two().max(128);
+                    let mut bytes = vec![0; (1 << vars) * stride / 8];
+                    for (i, row) in rows.iter().enumerate() {
+                        for (w, word) in row.iter().enumerate() {
+                            for b in 0..64 {
+                                bytes[(i / 8) * stride + 64 * w + b] |=
+                                    ((word.0 >> b & 1) as u8) << (i % 8);
+                            }
+                        }
+                    }
+                    Some(crate::flock::PackedComponent {
+                        bytes: std::sync::Arc::new(bytes),
+                        first: 0,
+                        column: 0,
+                        union_bits: stride,
+                    })
+                })
+                .collect(),
+        );
+        let shifted = crate::flock::PackedWitness(
+            words
+                .iter()
+                .enumerate()
+                .map(|(c, rows)| {
+                    let first = 5 + 7 * c;
+                    let stride = widths[c].next_power_of_two().max(128);
+                    let union = 4 * stride;
+                    let mut bytes = vec![255u8; (first + rows.len()).div_ceil(8).max(1) * union];
+                    for (i, row) in rows.iter().enumerate() {
+                        let j = first + i;
+                        for (w, word) in row.iter().enumerate() {
+                            for b in 0..64 {
+                                let at = (j / 8) * union + stride + 64 * w + b;
+                                let mask = 1u8 << (j % 8);
+                                bytes[at] =
+                                    (bytes[at] & !mask) | (((word.0 >> b & 1) as u8) << (j % 8));
+                            }
+                        }
+                    }
+                    Some(crate::flock::PackedComponent {
+                        bytes: std::sync::Arc::new(bytes),
+                        first,
+                        column: stride,
+                        union_bits: union,
+                    })
+                })
+                .collect(),
+        );
+        let random = (0..vars)
+            .map(|i| F128::new((19 * i + 13) as u64, (23 * i + 7) as u64))
+            .collect::<Vec<_>>();
+        for point in [vec![F128::ZERO; vars], vec![F128::ONE; vars], random] {
+            let got = at_instance_words(&inputs, &point, &widths);
+            assert_eq!(
+                got,
+                at_instance_words_with_packed(&inputs, &point, &widths, Some(&shifted))
+            );
+            assert_eq!(
+                got,
+                at_instance_words_with_packed(&inputs, &point, &widths, Some(&packed))
+            );
+            for (c, rows) in words.iter().enumerate() {
+                let mut want = vec![F128::ZERO; widths[c]];
+                for (i, row) in rows.iter().enumerate() {
+                    let weight = crate::prover::eq_index(&point, i);
+                    for (bit, out) in want.iter_mut().enumerate() {
+                        if row[bit / 64].0 >> (bit % 64) & 1 == 1 {
+                            *out += weight;
+                        }
+                    }
+                }
+                assert_eq!(got[c], want, "component {c}");
+            }
+        }
+        assert!(at_instance_words(&[], &[], &[]).is_empty());
     }
 }

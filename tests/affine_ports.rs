@@ -11,6 +11,7 @@ use rcs::{Component, Program, Statement};
 
 fn component() -> Component {
     Component {
+        relation: Default::default(),
         witness_words: 2,
         initial: vec![AffineBit::wire(0)],
         layers: vec![Layer {

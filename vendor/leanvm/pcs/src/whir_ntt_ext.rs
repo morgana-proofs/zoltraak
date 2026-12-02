@@ -41,7 +41,9 @@ pub(crate) fn words_mut(v: &mut [F128]) -> &mut [F64] {
 
 #[cfg(feature = "flock-field")]
 pub(crate) fn words(v: &[F128]) -> Vec<F64> {
-    v.iter().flat_map(|a| a.to_coeffs()).collect()
+    let mut out = vec![F64::ZERO; 2 * v.len()];
+    primitives::field::gf2_64x2::coefficient_slice(v, &mut out);
+    out
 }
 #[cfg(feature = "flock-field")]
 pub(crate) struct CoefficientView<'a> {
@@ -64,9 +66,7 @@ impl std::ops::DerefMut for CoefficientView<'_> {
 #[cfg(feature = "flock-field")]
 impl Drop for CoefficientView<'_> {
     fn drop(&mut self) {
-        for (a, w) in self.original.iter_mut().zip(self.words.chunks_exact(2)) {
-            *a = F128::from_coeffs(w[0], w[1]);
-        }
+        primitives::field::gf2_64x2::from_coefficient_slice(&self.words, self.original);
     }
 }
 #[cfg(feature = "flock-field")]

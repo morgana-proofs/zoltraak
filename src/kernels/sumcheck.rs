@@ -9,6 +9,9 @@ pub(crate) fn product_round(a: &[F128], b: &[F128]) -> [F128; 3] {
 }
 
 pub(crate) fn fold_adjacent(out: &mut [F128], values: &[F128], r: F128) {
+    #[cfg(feature = "flock")]
+    primitives::field::gf2_64x2::fold_adjacent(out, values, r);
+    #[cfg(not(feature = "flock"))]
     pcs::whir::__fold_adjacent(out, values, r);
 }
 

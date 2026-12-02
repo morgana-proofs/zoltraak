@@ -53,6 +53,12 @@ impl PaddedPolynomial {
             .iter()
             .zip(pieces.iter().filter(|(_, v)| !v.is_empty()))
         {
+            #[cfg(feature = "flock")]
+            primitives::field::gf2_64x2::embed_slice(
+                values,
+                &mut out.buffers[0][run.offset..run.offset + run.len],
+            );
+            #[cfg(not(feature = "flock"))]
             for (out, &word) in out.buffers[0][run.offset..run.offset + run.len]
                 .iter_mut()
                 .zip(*values)

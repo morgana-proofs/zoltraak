@@ -16,7 +16,9 @@ pub fn eq_index<F: LinearField>(point: &[F], index: usize, one: F) -> F {
     })
 }
 
-/// A low table (at most sixteen entries), an equality tail, and a scalar.
+/// A power-of-two low table, an equality tail, and a scalar.
+/// GKR uses at most sixteen low entries; block checks can use a full
+/// component instance table to account for shifted and repeated rows.
 /// Its multilinear extension is zero above the component's local instance extent.
 #[derive(Clone, Debug)]
 pub struct InstanceWeight<F> {

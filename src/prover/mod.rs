@@ -3,12 +3,17 @@
 mod binding;
 mod bit_linear;
 pub mod gkr;
+#[cfg(not(feature = "flock"))]
 mod jagged;
 pub mod padded;
+#[cfg(feature = "flock")]
+mod port_words;
 mod product;
+#[cfg(any(not(feature = "flock"), test))]
 mod ring_switch;
 pub mod sumcheck;
 pub mod witness;
+pub mod word_view;
 
 use crate::{Program, Proof, Result, Statement};
 use primitives::field::{F64, F128};
@@ -32,8 +37,10 @@ pub(crate) fn eq_index(p: &[F128], i: usize) -> F128 {
 
 pub fn prove(program: &Program, statement: &Statement, execution: &mut Execution) -> Result<Proof> {
     let _span = tracing::info_span!("Prove RCS").entered();
-    let layout = execution.compiled().layout(statement)?;
-    execution.check_shape(program, statement)?;
+    let layout = tracing::info_span!("RCS layout").in_scope(|| {
+        execution.check_shape(program, statement)?;
+        execution.compiled().layout(statement)
+    })?;
     #[cfg(not(feature = "flock"))]
     execution.prepare(program, &layout);
     let mut ps = tracing::info_span!("Bind statement").in_scope(|| {
@@ -42,10 +49,25 @@ pub fn prove(program: &Program, statement: &Statement, execution: &mut Execution
             statement.digest()?.words(),
         ))
     })?;
+    #[cfg(not(feature = "flock"))]
     let mut stack: Vec<F64> =
         tracing::info_span!("Flatten witness").in_scope(|| execution.flatten(&layout));
+    #[cfg(not(feature = "flock"))]
     let lane = 1usize << (layout.stack_log - leanvm_verifier::INITIAL_FOLDING_FACTOR);
+    #[cfg(not(feature = "flock"))]
     stack.resize(stack.len().next_multiple_of(lane), F64::ZERO);
+    #[cfg(feature = "flock")]
+    let stack = tracing::info_span!("Flatten witness").in_scope(|| {
+        let lane = 1usize << (layout.stack_log - leanvm_verifier::INITIAL_FOLDING_FACTOR);
+        let padded = layout.words.next_multiple_of(lane);
+        if let Some(shared) = execution.committed_stack(&statement.counts, padded) {
+            pcs::witness_stack::WitnessStack::Shared(shared)
+        } else {
+            let mut stack = execution.flatten(&layout);
+            stack.resize(padded, F64::ZERO);
+            pcs::witness_stack::WitnessStack::Owned(stack)
+        }
+    });
     let (commitment, committed) = tracing::info_span!("Commitment").in_scope(|| {
         pcs::whir::commit(
             &stack,
@@ -55,11 +77,18 @@ pub fn prove(program: &Program, statement: &Statement, execution: &mut Execution
         )
     });
     ps.add_root(&commitment.root);
-    let ood = tracing::info_span!("OOD")
+    let ood = tracing::info_span!("Initial OOD")
         .in_scope(|| pcs::ood::ood_sample(&mut ps, &stack, layout.stack_log));
     let boundary = product::write_boundary(&mut ps, statement, execution)?;
-    let permutation = tracing::info_span!("Grand product")
+    let product_result = tracing::info_span!("Grand product")
         .in_scope(|| product::prove(&mut ps, program, statement, &layout, execution, &boundary));
+    #[cfg(feature = "flock")]
+    let (permutation, leaves) = product_result;
+    #[cfg(not(feature = "flock"))]
+    let permutation = product_result;
+    #[cfg(feature = "flock")]
+    let ports = tracing::info_span!("RCS port layout")
+        .in_scope(|| crate::flock::reduction::PortLayout::new(program, &layout));
     let selection = tracing::info_span!("Tuple transpose").in_scope(|| {
         let lambda = ps.sample();
         let native = crate::verifier::product::SelectionClaims {
@@ -67,7 +96,8 @@ pub fn prove(program: &Program, statement: &Statement, execution: &mut Execution
             values: permutation.values.map(native),
             gamma: native_point(&permutation.gamma),
         };
-        crate::verifier::linear::selection_form(
+        #[cfg(not(feature = "flock"))]
+        let claim = crate::verifier::linear::selection_form(
             program,
             &statement.counts,
             &layout,
@@ -75,30 +105,75 @@ pub fn prove(program: &Program, statement: &Statement, execution: &mut Execution
             lambda,
             F128::ONE,
             |v| F128::from(F64(v)),
-        )
+        );
+        #[cfg(feature = "flock")]
+        let claim = crate::verifier::linear::selection_form_ports(
+            program,
+            &statement.counts,
+            &layout,
+            &ports,
+            &native,
+            lambda,
+            F128::ONE,
+            |v| F128::from(F64(v)),
+        );
+        #[cfg(feature = "flock")]
+        return binding::Pending {
+            claim,
+            projected: Some(leaves.project(&layout, &statement.counts, &native.point, lambda)),
+        };
+        #[cfg(not(feature = "flock"))]
+        binding::Pending::new(claim)
     });
-    let mut claims = vec![binding::Pending::new(selection)];
+    #[allow(unused_mut)]
+    let mut claims = vec![selection];
     #[cfg(not(feature = "flock"))]
     claims.extend(
         tracing::info_span!("Boolean GKR")
             .in_scope(|| gkr::reduce(&mut ps, program, statement, &layout, execution)),
     );
+    #[cfg(not(feature = "flock"))]
+    let dense = {
+        let bits = tracing::info_span!("Witness binding")
+            .in_scope(|| binding::prove(&mut ps, execution, claims, &layout));
+        let packed = tracing::info_span!("Witness ring switch")
+            .in_scope(|| ring_switch::prove(&mut ps, &layout, execution, &bits));
+        tracing::info_span!("Jagged")
+            .in_scope(|| jagged::prove(&mut ps, program, statement, &layout, &stack, &packed))
+    };
     #[cfg(feature = "flock")]
-    claims.extend(
-        crate::flock::prove(&mut ps, program, statement, &layout, execution)?
-            .into_iter()
-            .map(binding::Pending::new),
-    );
-    let bits = tracing::info_span!("Witness binding")
-        .in_scope(|| binding::prove(&mut ps, execution, claims, &layout));
-    let packed = tracing::info_span!("Witness ring switch")
-        .in_scope(|| ring_switch::prove(&mut ps, &layout, execution, &bits));
-    let dense = tracing::info_span!("Jagged")
-        .in_scope(|| jagged::prove(&mut ps, program, statement, &layout, &stack, &packed));
-    let config =
-        pcs::whir::config_for_rate(layout.stack_log, statement.log_inv_rate as usize).unwrap();
+    let dense = {
+        let (mut flock_claims, packed_checks) =
+            crate::flock::prove(&mut ps, program, statement, execution)?;
+        let bits = tracing::info_span!("Witness binding")
+            .in_scope(|| binding::prove_ports(&mut ps, execution, claims, packed_checks, &ports));
+        flock_claims.insert(
+            0,
+            tracing::info_span!("RCS terminal claim")
+                .in_scope(|| crate::flock::reduction::rcs_claim(program, statement, &ports, bits)),
+        );
+        tracing::info_span!("Compact reduction").in_scope(|| {
+            crate::flock::reduction::prove(
+                &mut ps,
+                program,
+                statement,
+                &layout,
+                &stack,
+                flock_claims,
+            )
+        })
+    };
+    let config = tracing::info_span!("PCS configuration").in_scope(|| {
+        execution
+            .compiled()
+            .pcs_config(layout.stack_log, statement.log_inv_rate as usize)
+    });
     tracing::info_span!("PCS opening").in_scope(|| {
-        pcs::stack_open::open_batch_mixed_whir_stacked(
+        #[cfg(not(feature = "flock"))]
+        let open = pcs::stack_open::open_batch_mixed_whir_stacked;
+        #[cfg(feature = "flock")]
+        let open = pcs::stack_open::open_batch_mixed_whir_stacked_witness;
+        open(
             &mut ps,
             layout.stack_log,
             stack,
@@ -118,5 +193,5 @@ pub fn prove(program: &Program, statement: &Statement, execution: &mut Execution
             },
         )
     });
-    Ok(ps.into_proof())
+    Ok(tracing::info_span!("Proof finish").in_scope(|| ps.into_proof()))
 }

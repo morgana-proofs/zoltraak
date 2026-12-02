@@ -146,6 +146,19 @@ pub fn open_batch_mixed_whir_stacked(
     point_claims: &[StackClaim],
     ring: &RingSwitchOpen,
 ) {
+    open_batch_mixed_whir_stacked_witness(ps, log_n, stack.into(), prover_data, config, point_claims, ring)
+}
+
+/// Open the same commitment using shared immutable witness storage.
+pub fn open_batch_mixed_whir_stacked_witness(
+    ps: &mut ProverState,
+    log_n: usize,
+    stack: crate::witness_stack::WitnessStack,
+    prover_data: ProverData,
+    config: &ProverConfig,
+    point_claims: &[StackClaim],
+    ring: &RingSwitchOpen,
+) {
     let qkeccak_len = 1usize << ring.qkeccak_vars();
     assert!(
         ring.offset.is_multiple_of(qkeccak_len),

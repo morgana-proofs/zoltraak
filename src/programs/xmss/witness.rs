@@ -32,11 +32,37 @@ fn set(frame: &mut [u64], slots: &[Word], values: &[u64]) {
     }
 }
 
+enum Frame {
+    Ready(DenseWitness),
+    #[cfg(feature = "flock")]
+    Keccak(Box<KeccakRequest>),
+}
+#[cfg(feature = "flock")]
+struct KeccakRequest {
+    input: Option<[u64; 25]>,
+    output: Vec<u64>,
+    parameters: Vec<u64>,
+}
+#[cfg(feature = "flock")]
+impl KeccakRequest {
+    fn write(&self, emit: impl FnMut(usize, &[u64])) -> crate::compiler::WitnessAux {
+        match &self.input {
+            Some(input) => super::super::keccak_flock::write_parameters(
+                input,
+                &self.output,
+                &self.parameters,
+                emit,
+            ),
+            None => super::super::keccak_flock::write_short(&self.output, &self.parameters, emit),
+        }
+    }
+}
+
 struct Solver<'a> {
     model: &'a XmssProgram,
     // Only these frames cross the worker boundary. Component provers stay local
     // to the caller, following Execution::spawn_batch's existing contract.
-    frames: Vec<Vec<Box<dyn ComponentWitness + Send>>>,
+    frames: Vec<Vec<Frame>>,
 }
 impl Solver<'_> {
     fn new(model: &XmssProgram) -> Solver<'_> {
@@ -48,7 +74,7 @@ impl Solver<'_> {
         }
     }
     fn push(&mut self, id: usize, witness: DenseWitness) {
-        self.frames[id].push(Box::new(witness));
+        self.frames[id].push(Frame::Ready(witness));
     }
     fn frame(&self, id: usize, args: &[u64]) -> Vec<u64> {
         match &self.model.functions[id].plan {
@@ -97,6 +123,28 @@ impl Solver<'_> {
     }
 
     fn permutation(&mut self, id: usize, arguments: Vec<u64>) {
+        #[cfg(feature = "flock")]
+        if id == c::SHORT || id == c::FULL {
+            if id == c::SHORT {
+                assert_eq!(arguments.len(), 11);
+                self.frames[id].push(Frame::Keccak(Box::new(KeccakRequest {
+                    input: None,
+                    output: arguments[9..11].to_vec(),
+                    parameters: arguments[..9].to_vec(),
+                })));
+            } else {
+                assert_eq!(arguments.len(), 70);
+                let input = std::array::from_fn(|lane| {
+                    arguments[3 + lane] ^ if lane < 17 { arguments[28 + lane] } else { 0 }
+                });
+                self.frames[id].push(Frame::Keccak(Box::new(KeccakRequest {
+                    input: Some(input),
+                    output: arguments[45..70].to_vec(),
+                    parameters: [arguments[..3].to_vec(), arguments[28..45].to_vec()].concat(),
+                })));
+            }
+            return;
+        }
         let mut frame = self.frame(id, &arguments);
         self.complete(id, &mut frame);
         let Locals::Keccak { input, output } = &self.model.functions[id].locals else {
@@ -386,33 +434,14 @@ impl XmssProgram {
         });
         let frame = solver.frame(c::BATCH_DONE, &[claims.len() as u64, 0]);
         solver.add(c::BATCH_DONE, frame);
-        let mut execution = Execution::new(&self.compiled);
-        tracing::info_span!("XMSS merge").in_scope(|| {
-            for (component, (state, header)) in execution
-                .components
-                .iter_mut()
-                .zip(solver.frames)
-                .enumerate()
-            {
-                // Fresh execution: no prepared provider or cache to invalidate.
-                // Root/done have distinct components from all signature frames.
-                state.instances.reserve_exact(
-                    header.len() + batches.iter().map(|b| b[component].len()).sum::<usize>(),
-                );
-                state.instances.extend(
-                    header
-                        .into_iter()
-                        .chain(batches.iter_mut().flat_map(|b| b[component].drain(..)))
-                        .map(|w| -> Box<dyn ComponentWitness> { w }),
-                );
-            }
-        });
-        let counts = execution
-            .components
+        let mut frames = solver.frames;
+        for (component, rows) in frames.iter_mut().enumerate() {
+            rows.extend(batches.iter_mut().flat_map(|b| b[component].drain(..)));
+        }
+        let counts = frames
             .iter()
-            .map(|s| {
-                u32::try_from(s.instances.len())
-                    .map_err(|_| Error::Statement("XMSS component count"))
+            .map(|rows| {
+                u32::try_from(rows.len()).map_err(|_| Error::Statement("XMSS component count"))
             })
             .collect::<Result<Vec<_>>>()?;
         let statement = Statement {
@@ -423,7 +452,131 @@ impl XmssProgram {
             read_once: claims.iter().map(Claim::words).collect(),
             log_inv_rate: 1,
         };
-        self.compiled.layout(&statement)?;
+        let _layout = self.compiled.layout(&statement)?;
+        let mut execution = Execution::new(&self.compiled);
+        #[cfg(feature = "flock")]
+        assemble_shared(&self.program, &mut execution, frames, &statement, &_layout);
+        #[cfg(not(feature = "flock"))]
+        for (state, rows) in execution.components.iter_mut().zip(frames) {
+            state.instances = rows
+                .into_iter()
+                .map(|frame| match frame {
+                    Frame::Ready(w) => Box::new(w) as Box<dyn ComponentWitness>,
+                })
+                .collect();
+        }
         Ok((statement, execution))
     }
+}
+
+#[cfg(feature = "flock")]
+fn assemble_shared(
+    program: &crate::Program,
+    execution: &mut Execution,
+    frames: Vec<Vec<Frame>>,
+    statement: &Statement,
+    layout: &crate::description::Layout,
+) {
+    use crate::prover::witness::{CommittedStack, SharedFrame};
+    use primitives::field::F64;
+    use std::sync::{Arc, atomic::AtomicBool};
+    let _span = tracing::info_span!("XMSS assembly").entered();
+    let lane = 1usize << (layout.stack_log - leanvm_verifier::INITIAL_FOLDING_FACTOR);
+    let padded = layout.words.next_multiple_of(lane);
+    let mut data = Vec::<F64>::with_capacity(padded);
+    let columns = program
+        .components
+        .iter()
+        .zip(&statement.counts)
+        .enumerate()
+        .map(|(c, (component, &count))| {
+            let mut columns = vec![(0, 0); component.witness_words as usize];
+            for block in crate::description::instance_blocks(columns.len()) {
+                for word in block.start..block.start + block.count() {
+                    columns[word] = (
+                        layout.offsets[c] + block.start * count as usize + word - block.start,
+                        block.count(),
+                    );
+                }
+            }
+            Arc::<[(usize, usize)]>::from(columns)
+        })
+        .collect::<Vec<_>>();
+    let destination = parallel::SendPtr(data.spare_capacity_mut().as_mut_ptr().cast::<F64>());
+    let generated = frames
+        .iter()
+        .enumerate()
+        .map(|(c, rows)| {
+            parallel::map_collect(rows.len(), |i| {
+                let emit = |mut word: usize, mut values: &[u64]| {
+                    while !values.is_empty() {
+                        let (offset, stride) = columns[c][word];
+                        // Dyadic blocks begin at multiples of their widths.
+                        let n = values.len().min(stride - (word & (stride - 1)));
+                        // SAFETY: component offsets partition the stack. Each
+                        // task owns one instance, and this range stays within
+                        // one of its disjoint contiguous dyadic word blocks.
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                values.as_ptr(),
+                                destination.add(offset + i * stride).cast::<u64>(),
+                                n,
+                            );
+                        }
+                        word += n;
+                        values = &values[n..];
+                    }
+                };
+                match &rows[i] {
+                    Frame::Ready(w) => {
+                        assert_eq!(w.words().len(), columns[c].len());
+                        emit(0, primitives::cast_slice(w.words()));
+                        None
+                    }
+                    Frame::Keccak(request) => {
+                        assert_eq!(columns[c].len(), super::super::keccak_flock::WORDS);
+                        Some(request.write(emit))
+                    }
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    // SAFETY: ready frames write every declared word. Native generation writes
+    // exactly Y[25], parameters[20], output[25], pin/mode[1], and chi[600],
+    // covering all 671 words. Tasks own disjoint ranges and have joined. Only
+    // the public PCS tail remains, initialized to zero before publishing.
+    unsafe {
+        std::ptr::write_bytes(destination.add(layout.words), 0, padded - layout.words);
+        data.set_len(padded);
+    }
+    let data = Arc::new(data);
+    let dirty = Arc::new(AtomicBool::new(false));
+    for (c, (rows, generated)) in frames.into_iter().zip(generated).enumerate() {
+        execution.components[c].instances = rows
+            .into_iter()
+            .zip(generated)
+            .enumerate()
+            .map(|(row, (frame, aux))| {
+                let shared = SharedFrame {
+                    data: data.clone(),
+                    columns: columns[c].clone(),
+                    row,
+                    dirty: dirty.clone(),
+                };
+                let witness = match frame {
+                    Frame::Ready(w) => w.bind_shared(shared),
+                    Frame::Keccak(_) => {
+                        DenseWitness::from_shared(shared, aux.expect("generated Keccak operands"))
+                    }
+                };
+                Box::new(witness) as Box<dyn ComponentWitness>
+            })
+            .collect();
+    }
+    execution.install_committed_stack(CommittedStack {
+        data,
+        columns,
+        counts: statement.counts.clone(),
+        dirty,
+    });
 }

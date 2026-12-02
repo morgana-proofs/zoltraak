@@ -5,6 +5,15 @@ use crate::kernels::sumcheck::product_round;
 use primitives::field::F128;
 
 pub trait Weight: Sync {
+    fn message_span(&self) -> tracing::Span {
+        tracing::info_span!("Product messages")
+    }
+    fn witness_fold_span(&self) -> tracing::Span {
+        tracing::info_span!("Product witness folds")
+    }
+    fn weight_fold_span(&self) -> tracing::Span {
+        tracing::info_span!("Product weight folds")
+    }
     /// True partially bound multilinear, including values outside witness support.
     fn at(&self, index: usize) -> F128;
     fn fill(&self, start: usize, out: &mut [F128]) {
@@ -33,6 +42,7 @@ pub fn prove_product(
                     .map(move |start| (start, (range.end - start).min(WINDOW / 2)))
             })
             .collect::<Vec<_>>();
+        let message_span = weight.message_span().entered();
         let coefficients = parallel::map_reduce_with_state(
             tasks.len(),
             || Box::new(([F128::ZERO; WINDOW], [F128::ZERO; WINDOW])),
@@ -49,11 +59,12 @@ pub fn prove_product(
             },
             |a, b| std::array::from_fn(|i| a[i] + b[i]),
         );
+        drop(message_span);
         ps.add_round_poly(&coefficients, false);
         let r = ps.sample();
         point.push(r);
-        f.bind(r);
-        weight.bind(r);
+        weight.witness_fold_span().in_scope(|| f.bind(r));
+        weight.weight_fold_span().in_scope(|| weight.bind(r));
     }
     (point, f.value(0))
 }

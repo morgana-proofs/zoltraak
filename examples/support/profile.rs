@@ -41,6 +41,30 @@ impl Profile {
 impl Subscriber for Profile {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
         metadata.is_span()
+            && (matches!(
+                metadata.name(),
+                "Solve XMSS"
+                    | "Boolean witness"
+                    | "Flatten witness"
+                    | "Commitment"
+                    | "OOD"
+                    | "Initial OOD"
+                    | "OOD grind"
+                    | "Grand product"
+                    | "Tuple transpose"
+                    | "Boolean GKR"
+                    | "Flock checks"
+                    | "Witness binding"
+                    | "Witness ring switch"
+                    | "Jagged"
+                    | "PCS opening"
+                    | "Verify RCS"
+                    | "Verify grand product"
+                    | "Verify multiclaim reduction"
+                    | "Verify ring switch"
+                    | "Verify jagged"
+                    | "Verify PCS"
+            ) || std::env::var_os("ZOLTRAAK_DETAILED_PROFILE").is_some())
     }
     fn new_span(&self, attrs: &Attributes<'_>) -> Id {
         let mut state = self.0.lock().unwrap();

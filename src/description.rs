@@ -58,6 +58,9 @@ pub type Tuple = Vec<WordSource>;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Component {
+    /// The exact local relation. The default uses the explicit quadratic layers.
+    #[serde(default, skip_serializing_if = "LocalRelation::is_quadratic")]
+    pub relation: LocalRelation,
     pub witness_words: u32,
     /// Affine map from committed witness bits to the first working state.
     pub initial: Vec<AffineBit>,
@@ -68,6 +71,22 @@ pub struct Component {
     pub left: Vec<Tuple>,
     /// Component inputs and consumed RAM states.
     pub right: Vec<Tuple>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalRelation {
+    #[default]
+    Quadratic,
+    /// Compact Keccak-f[1600] with a shared short-message formatter and input
+    /// difference, constant pin and zero padding. Intermediate states are implicit.
+    KeccakF1600,
+}
+
+impl LocalRelation {
+    fn is_quadratic(&self) -> bool {
+        *self == Self::Quadratic
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -235,41 +254,54 @@ impl Program {
             return Err(bad("version, components, or entry"));
         }
         for c in &self.components {
-            if c.witness_words == 0
-                || c.layers.is_empty()
-                || c.initial.is_empty()
-                || c.residual.is_empty()
-            {
-                return Err(bad("empty component"));
-            }
             let witness_bits = c.witness_words as usize * 64;
-            if c.initial
-                .iter()
-                .any(|row| row.terms.iter().any(|&i| i as usize >= witness_bits))
-            {
-                return Err(bad("initial matrix index"));
-            }
-            let mut width = c.initial.len();
-            for layer in &c.layers {
-                if layer.left.is_empty()
-                    || layer.left.len() != layer.right.len()
-                    || layer.left.len() != layer.add.len()
+            if c.relation == LocalRelation::KeccakF1600 {
+                #[cfg(not(feature = "flock"))]
+                return Err(bad("Keccak relation requires the Flock backend"));
+                #[cfg(feature = "flock")]
+                if witness_bits != crate::programs::keccak_flock::WORDS * 64
+                    || !c.initial.is_empty()
+                    || !c.layers.is_empty()
+                    || !c.residual.is_empty()
                 {
-                    return Err(bad("quadratic layer dimensions"));
+                    return Err(bad("compact Keccak geometry"));
                 }
-                for row in layer.left.iter().chain(&layer.right).chain(&layer.add) {
-                    if row.terms.iter().any(|&i| i as usize >= width) {
-                        return Err(bad("matrix index"));
-                    }
+            } else {
+                if c.witness_words == 0
+                    || c.layers.is_empty()
+                    || c.initial.is_empty()
+                    || c.residual.is_empty()
+                {
+                    return Err(bad("empty component"));
                 }
-                width = layer.left.len();
-            }
-            if c.residual.iter().any(|row| {
-                row.terms
+                if c.initial
                     .iter()
-                    .any(|&i| i as usize >= width + witness_bits)
-            }) {
-                return Err(bad("residual matrix index"));
+                    .any(|row| row.terms.iter().any(|&i| i as usize >= witness_bits))
+                {
+                    return Err(bad("initial matrix index"));
+                }
+                let mut width = c.initial.len();
+                for layer in &c.layers {
+                    if layer.left.is_empty()
+                        || layer.left.len() != layer.right.len()
+                        || layer.left.len() != layer.add.len()
+                    {
+                        return Err(bad("quadratic layer dimensions"));
+                    }
+                    for row in layer.left.iter().chain(&layer.right).chain(&layer.add) {
+                        if row.terms.iter().any(|&i| i as usize >= width) {
+                            return Err(bad("matrix index"));
+                        }
+                    }
+                    width = layer.left.len();
+                }
+                if c.residual.iter().any(|row| {
+                    row.terms
+                        .iter()
+                        .any(|&i| i as usize >= width + witness_bits)
+                }) {
+                    return Err(bad("residual matrix index"));
+                }
             }
             for port in c.left.iter().chain(&c.right) {
                 if port.is_empty()
@@ -443,7 +475,7 @@ impl Layout {
 pub(crate) fn proof_domain(digest: Digest) -> Digest {
     #[cfg(feature = "flock")]
     {
-        let mut domain = b"rcs/proof/v7/flock-master-a\0".to_vec();
+        let mut domain = b"rcs/proof/v10/flock-port-oracle-a\0".to_vec();
         domain.extend(digest.0);
         Digest(keccak256::hash(&domain))
     }

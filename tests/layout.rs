@@ -5,6 +5,7 @@ const DOMAIN: Digest = Digest([9; 32]);
 
 fn program() -> Program {
     let component = |witness_words, depth| Component {
+        relation: Default::default(),
         witness_words,
         initial: vec![AffineBit::wire(0)],
         layers: (0..depth)

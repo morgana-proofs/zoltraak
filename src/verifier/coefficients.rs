@@ -96,6 +96,8 @@ impl Columns {
 pub(crate) struct WordQuery<'a> {
     low: Vec<E>,
     high: &'a [E],
+    #[cfg(feature = "flock")]
+    mapping: Option<&'a [usize]>,
 }
 
 impl<'a> WordQuery<'a> {
@@ -104,10 +106,31 @@ impl<'a> WordQuery<'a> {
         Self {
             low: eq_kernel(low),
             high,
+            #[cfg(feature = "flock")]
+            mapping: None,
+        }
+    }
+
+    #[cfg(feature = "flock")]
+    pub(crate) fn mapped(&self, mapping: &'a [usize]) -> Self {
+        Self {
+            low: self.low.clone(),
+            high: self.high,
+            mapping: Some(mapping),
         }
     }
 
     fn at(&self, word: usize) -> E {
+        #[cfg(feature = "flock")]
+        let word = if let Some(mapping) = self.mapping {
+            let word = mapping.get(word).copied().unwrap_or(usize::MAX);
+            if word == usize::MAX {
+                return ZERO;
+            }
+            word
+        } else {
+            word
+        };
         let low = self.low[word & (self.low.len() - 1)];
         if self.high.is_empty() {
             low
@@ -229,8 +252,6 @@ impl TupleMap {
 
 /// No committed-input-width array is stored in a verifier claim.
 pub(crate) enum Coefficients<'a> {
-    #[cfg(feature = "flock")]
-    Bits(Vec<E>),
     Rows {
         map: &'a Columns,
         source: Arc<Vec<E>>,
@@ -253,15 +274,6 @@ impl Coefficients<'_> {
         packed: &mut E,
     ) {
         match self {
-            #[cfg(feature = "flock")]
-            Self::Bits(weights) => {
-                for (word, bits) in weights.chunks(64).enumerate() {
-                    let scale = scale * query.at(word);
-                    for (bit, &value) in bits.iter().enumerate() {
-                        out[bit] += scale * value;
-                    }
-                }
-            }
             Self::Rows {
                 map,
                 source,
@@ -317,7 +329,7 @@ impl PreparedBoundaryMaps {
             .components
             .iter()
             .map(|c| {
-                let width = c.layers.last().unwrap().left.len();
+                let width = c.layers.last().map_or(0, |layer| layer.left.len());
                 ComponentMaps {
                     initial: Columns::new(&c.initial, 0..64 * c.witness_words as usize, true),
                     output_state: Columns::new(&c.residual, 0..width, true),
@@ -613,6 +625,7 @@ mod tests {
         ]
         .concat();
         Component {
+            relation: Default::default(),
             witness_words: words,
             initial: vec![AffineBit::wire(0)],
             layers: vec![Layer {
@@ -755,4 +768,24 @@ mod tests {
         assert_eq!(opening.value, field(7));
         assert_eq!(packed, ZERO);
     }
+}
+
+#[cfg(all(test, feature = "flock"))]
+#[test]
+fn mapped_word_query_uses_dense_rank_and_zero_for_excluded_words() {
+    let point = [E::new(17, 31), E::new(41, 53)];
+    let query = WordQuery::new(&point);
+    let mapping = [0, usize::MAX, 2, usize::MAX, 1];
+    let mapped = query.mapped(&mapping);
+    for (word, &rank) in mapping.iter().enumerate() {
+        assert_eq!(
+            mapped.at(word),
+            if rank == usize::MAX {
+                ZERO
+            } else {
+                eq_index(&point, rank, ONE)
+            }
+        );
+    }
+    assert_eq!(mapped.at(999), ZERO);
 }

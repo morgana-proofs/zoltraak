@@ -10,6 +10,15 @@ use primitives::field::{F64, F128};
 
 struct PrefixWeight(Prefix);
 impl Weight for PrefixWeight {
+    fn message_span(&self) -> tracing::Span {
+        tracing::info_span!("Jagged sumcheck messages")
+    }
+    fn witness_fold_span(&self) -> tracing::Span {
+        tracing::info_span!("Jagged witness folds")
+    }
+    fn weight_fold_span(&self) -> tracing::Span {
+        tracing::info_span!("Jagged weight folds")
+    }
     fn at(&self, index: usize) -> F128 {
         self.0.at(index)
     }
@@ -29,6 +38,7 @@ pub(crate) fn prove(
     stack: &[F64],
     claim: &EvaluationClaim,
 ) -> EvaluationClaim {
+    let preparation = tracing::info_span!("Jagged preparation").entered();
     let point = native_point(&claim.point);
     let (x, yz) = point.split_at(layout.x - 6);
     let (y, z) = yz.split_at(layout.y);
@@ -57,6 +67,20 @@ pub(crate) fn prove(
                 .zip(&row)
             {
                 let scale = components[c] * w;
+                #[cfg(feature = "flock")]
+                {
+                    let (bulk, tail) = out.as_chunks_mut::<4>();
+                    for (out, weights) in bulk.iter_mut().zip(instance_weights.as_chunks::<4>().0) {
+                        *out = primitives::field::mul4(*weights, [scale; 4]);
+                    }
+                    for (out, &iw) in tail
+                        .iter_mut()
+                        .zip(&instance_weights[instance_weights.len() / 4 * 4..])
+                    {
+                        *out = scale * iw;
+                    }
+                }
+                #[cfg(not(feature = "flock"))]
                 for (out, &iw) in out.iter_mut().zip(instance_weights) {
                     *out = scale * iw;
                 }
@@ -64,9 +88,16 @@ pub(crate) fn prove(
         }
     }
     let mut values = Vec::with_capacity(layout.words + 1);
+    #[cfg(feature = "flock")]
+    {
+        values.resize(layout.words, F128::ZERO);
+        primitives::field::gf2_64x2::embed_slice(&stack[..layout.words], &mut values);
+    }
+    #[cfg(not(feature = "flock"))]
     values.extend(stack[..layout.words].iter().copied().map(F128::from));
     let mut witness = PaddedPolynomial::prefix(layout.stack_log, values);
     let mut weights = PrefixWeight(Prefix::from_vec(weights));
+    drop(preparation);
     let (point, value) = prove_product(ps, &mut witness, &mut weights);
     ps.add_scalar(value);
     EvaluationClaim {
@@ -92,6 +123,7 @@ mod tests {
             components: [1, 3, 5, 7]
                 .into_iter()
                 .map(|witness_words| Component {
+                    relation: Default::default(),
                     witness_words,
                     initial: vec![AffineBit::wire(0)],
                     layers: vec![Layer {

@@ -38,7 +38,7 @@ pub fn needs_boundary_opening(program: &Program, counts: &[u32], height: usize) 
         if n == 0 || c.layers.len() != height {
             return false;
         }
-        let width = c.layers.last().unwrap().left.len();
+        let width = c.layers.last().map_or(0, |layer| layer.left.len());
         c.residual
             .iter()
             .any(|row| row.terms.iter().any(|&j| j as usize >= width))
@@ -183,7 +183,7 @@ where
             continue;
         }
         let _span = crate::verifier::profile::span!("Verify output component", component_id = c);
-        let width = component.layers.last().unwrap().left.len();
+        let width = component.layers.last().map_or(0, |layer| layer.left.len());
         let mut out = vec![F::default(); width + 64 * component.witness_words as usize];
         let affine = {
             let _span = crate::verifier::profile::span!("Verify residual matrix");

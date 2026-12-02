@@ -18,8 +18,8 @@ pub const PROGRAM_DOMAIN: crate::Digest = crate::Digest([
 
 #[cfg(feature = "flock")]
 pub const PROGRAM_DOMAIN: crate::Digest = crate::Digest([
-    129, 180, 196, 158, 49, 214, 214, 104, 101, 111, 46, 136, 116, 97, 83, 141, 103, 78, 22, 13,
-    194, 203, 225, 61, 188, 0, 76, 191, 221, 218, 30, 5,
+    150, 71, 194, 242, 166, 59, 228, 99, 107, 79, 18, 234, 164, 115, 188, 203, 202, 23, 40, 215,
+    174, 59, 232, 223, 88, 38, 65, 117, 71, 30, 81, 181,
 ]);
 
 pub const COMPONENT_NAMES: [&str; 20] = [
@@ -44,7 +44,10 @@ pub const COMPONENT_NAMES: [&str; 20] = [
     "keccak_full",
     "keccak_permutation",
 ];
+#[cfg(not(feature = "flock"))]
 pub const KECCAK_COMPONENTS: std::ops::Range<usize> = 19..20;
+#[cfg(feature = "flock")]
+pub const KECCAK_COMPONENTS: std::ops::Range<usize> = 17..19;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

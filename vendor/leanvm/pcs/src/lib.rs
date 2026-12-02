@@ -19,3 +19,5 @@ mod whir_ntt_ext;
 mod xmul;
 
 pub use pack::LOG_PACKING;
+
+pub mod witness_stack;

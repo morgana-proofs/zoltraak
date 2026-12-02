@@ -11,6 +11,10 @@ mod leanvm;
 #[path = "support/profile.rs"]
 mod profile;
 
+#[cfg(feature = "flock-comparison")]
+#[path = "support/xmss_flock/mod.rs"]
+mod flock;
+
 use rcs::programs::xmss::{COMPONENT_NAMES, KECCAK_COMPONENTS, XmssProgram};
 use serde_json::json;
 use std::time::Instant;
@@ -38,6 +42,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     parallel::set_num_threads(threads);
     parallel::init();
     assert_eq!(parallel::num_threads(), threads);
+    if backend == "flock" {
+        assert!(!known_answers && !solve_only);
+        #[cfg(feature = "flock-comparison")]
+        return flock::run(count, repeats, threads, trace, fixture_offset);
+        #[cfg(not(feature = "flock-comparison"))]
+        return Err("build with --features flock-comparison".into());
+    }
     if backend == "leanvm" {
         assert!(
             !known_answers,
@@ -74,14 +85,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fixture_hash = keccak256::hash(&fixture_bytes);
     let started = Instant::now();
     let model = XmssProgram::new();
+    assert_eq!(
+        model.program.digest()?,
+        model.domain(),
+        "offline XMSS program domain"
+    );
     let verifier = rcs::Verifier::new(&model.program, model.domain())?;
     let compile_ms = started.elapsed().as_secs_f64() * 1000.;
     let profile = profile::Profile::default();
+    if trace {
+        tracing::subscriber::set_global_default(profile.clone()).expect("profile subscriber");
+    }
     let (mut samples, mut metadata, mut expected_bytes) = (Vec::new(), json!(null), None);
     let mut verification_once_ms = None;
     for run in 0..=if solve_only { 0 } else { repeats } {
-        let _guard =
-            (trace && run == repeats).then(|| tracing::subscriber::set_default(profile.clone()));
+        let _guard = trace.then(|| tracing::subscriber::set_default(profile.clone()));
+        let before = trace.then(|| profile.report());
         let started = Instant::now();
         let (statement, mut execution) = model.solve(&claims, &signatures)?;
         let solve_ms = started.elapsed().as_secs_f64() * 1000.;
@@ -132,18 +151,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let prove_ms = started.elapsed().as_secs_f64() * 1000.;
         metadata["shared_keccak"] = json!(execution.shared_keccak_statistics());
         let bytes = proof.to_bytes();
-        let verify_ms = if let Some(expected) = &expected_bytes {
+        let matched = if let Some(expected) = &expected_bytes {
             assert_eq!(
                 expected, &bytes,
                 "every repetition must equal the verified proof"
             );
-            None
+            true
         } else {
+            expected_bytes = Some(bytes.clone());
+            false
+        };
+        let verify_ms = if !matched || trace {
             let started = Instant::now();
             verifier.verify(&statement, &proof)?;
             let ms = started.elapsed().as_secs_f64() * 1000.;
-            expected_bytes = Some(bytes.clone());
             Some(ms)
+        } else {
+            None
         };
         let hash = keccak256::hash(&bytes);
         metadata["verified"] = json!(true);
@@ -154,7 +178,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         metadata["verification_once_ms"] = json!(verification_once_ms);
         if run > 0 {
-            samples.push(json!({"solve_ms":solve_ms,"prove_ms":prove_ms,"verify_ms":verify_ms,"total_ms":solve_ms+prove_ms}));
+            let mut sample = json!({"solve_ms":solve_ms,"prove_ms":prove_ms,"verify_ms":verify_ms,"total_ms":solve_ms+prove_ms});
+            if let Some(before) = before {
+                let after = profile.report();
+                let phases = after
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(name, v)| {
+                        let old = before.get(name).and_then(|v| v[1].as_f64()).unwrap_or(0.);
+                        (name.clone(), json!(v[1].as_f64().unwrap() - old))
+                    })
+                    .collect::<serde_json::Map<_, _>>();
+                sample["phases"] = json!(phases);
+            }
+            samples.push(sample);
         }
     }
     let spans = profile.report();

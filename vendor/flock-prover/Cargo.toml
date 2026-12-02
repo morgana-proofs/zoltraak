@@ -1,0 +1,36 @@
+[package]
+name = "flock-prover"
+autobins = false
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["Succinct Labs", "Benedikt Bunz", "William Wang"]
+description = "Apple-silicon-optimized end-to-end prover for Flock (R1CS over GF(2))."
+
+[features]
+# Forwarded to flock-core. See that crate's manifest for semantics.
+hash-count = ["flock-core/hash-count"]
+mul-count = ["flock-core/mul-count"]
+unsound-challenger = [
+    "flock-core/unsound-challenger",
+    "flock-transcript/unsound-challenger",
+]
+metal = ["flock-core/metal"]
+
+[dependencies]
+flock-core = { path = "../flock-core" }
+flock-field = { git = "https://github.com/succinctlabs/flock", rev = "d5050a6baaccec3270c0609dd74c9f8d75dd5f24" }
+flock-hash = { git = "https://github.com/succinctlabs/flock", rev = "d5050a6baaccec3270c0609dd74c9f8d75dd5f24" }
+flock-merkle = { git = "https://github.com/succinctlabs/flock", rev = "d5050a6baaccec3270c0609dd74c9f8d75dd5f24" }
+flock-multilinear = { git = "https://github.com/succinctlabs/flock", rev = "d5050a6baaccec3270c0609dd74c9f8d75dd5f24" }
+flock-transcript = { git = "https://github.com/succinctlabs/flock", rev = "d5050a6baaccec3270c0609dd74c9f8d75dd5f24" }
+rayon = "1.10"
+sha2 = { version = "0.10", features = ["asm"] }
+blake3 = { version = "1.5", features = ["rayon"] }
+serde = { version = "1", features = ["derive"] }
+bincode = "1.3"
+
+
+[dev-dependencies]
+flock-core = { path = "../flock-core", features = ["unsound-challenger"] }
+flock-transcript = { git = "https://github.com/succinctlabs/flock", rev = "d5050a6baaccec3270c0609dd74c9f8d75dd5f24", features = ["unsound-challenger"] }

@@ -1,152 +1,33 @@
 LeanVM kernels and public primitives
 
-Fork: https://github.com/morgana-proofs/leanVM
-Base revision: ce9e30424a0b2911817d3233c0ac7b3e513d91f5
-Pinned dependency revision: 43728bca6cfc589cff7c400f05775891d84f6ad0
+Source https://github.com/morgana-proofs/leanVM
+Revision used for the copied kernels: 43728bca6cfc589cff7c400f05775891d84f6ad0
 
-Fields, transcript, proof encoding, RMFE, power-basis arithmetic and PCS are
-Git dependencies on the fork's experimental prover and portable verifier.
-The fork exposes existing internal kernels through __generic and other public
-wrappers. Arithmetic remains upstream code.
+Fields, transcript, proof encoding, WHIR commitments and mixed openings come
+from the crates pinned in Cargo.toml. The tiled prover passes its bound bit slices directly
+to experimental_prover/pcs/src/stack_open.rs. The verifier uses the matching
+ring_switch and verify_stacked_opening interfaces.
 
-Product and sumcheck
+product_gkr.rs adapts experimental_prover/lean_vm_core/src/gkr.rs to two
+independent product roots and implicit identity padding. product_gkr/layout.rs
+supplies the occupied blocks and their logical equality weights to the same
+radix-four kernels. sumcheck.rs calls the experimental WHIR adjacent-dot and
+folding kernels.
 
-product_gkr.rs copies crates/experimental_prover/lean_vm_core/src/gkr.rs,
-adapted to two independent roots and explicit logical depth. Its quartic
-summands, vertical VPCLMUL groups, fused fold/message passes and product kernels
-are donor code. Equality tables use bounded low/high prefixes; other high
-factors are evaluated on demand. Product construction skips identity runs and
-keeps fixed ping-pong allocations with explicit live ranges.
+The following sources are under crates/experimental_prover/keccak_gkr/src
+in LeanVM unless another crate is identified.
 
-Component operation placement calls verifier::stack_offsets, as LeanVM leaf.rs
-does, with local port and instance dimensions. Fingerprint construction follows
-leaf.rs::LeafBlock: constants are absorbed once, mixed products accumulate
-unreduced, then reduce once. The fingerprint degree counts actual factors,
-including public boundaries; identity padding adds no degree.
+  packed/clmul.rs              clmul.rs, vector-width carry-less products
+  packed/products.rs           kernels.rs, the Boolean A*B + embed(1)*C variant
+  packed/products_gfni.rs      products_gfni.rs, the five-lane Keccak chi product
+  packed/table_maps.rs         table_maps.rs, field-row lookups
+  packed/groups.rs             prover.rs, grouped product sums and quad messages
+  packed/column_fold.rs        PCS BitFold and byte-column projection kernels
+  verifier/prover/chi          prover.rs, open.rs, witness.rs and skip_clmul.rs
 
-sumcheck.rs calls experimental WHIR adjacent_dots and fold_adjacent through the
-__adjacent_dots/__fold_adjacent wrappers. Prefix and dense-prefix folds use these
-kernels with fixed allocations and explicit zero tails.
+Paths beginning with verifier are relative to src. The Keccak prover schedules
+two twelve-round traces in adjacent packs and shares its base challenges with
+the R1CS and tuple proofs. It imports the fork's native GFNI skip, field tables,
+transpositions, Keccak linear maps and midpoint witness pass.
 
-Boolean GKR
-
-Source paths below are in crates/experimental_prover/keccak_gkr/src/ at the base
-revision above. Heavy kernels are copied or called directly.
-
-  src/prover/gkr/clmul.rs         <- clmul.rs, unchanged vector operations
-  kernels.rs                     <- kernels.rs, independent AB+embed(ones)*C
-  products_gfni.rs               <- products_gfni.rs, three operand planes
-  skip_gfni.rs                   <- skip_gfni.rs, two-factor cofactors
-  skip_clmul.rs                  <- skip_clmul.rs, weighted AND cofactors
-  table_maps.rs                  <- table_maps.rs, runtime wire counts
-  layer.rs                       <- prover.rs digit buckets, Rows/Round/Quad,
-                                    skip and fused tail
-  open.rs                        <- open.rs fold_packs, BitFold, round_values,
-                                    fold and prove_rounds, using original
-                                    committed input planes
-  mod.rs                         <- prover.rs layer/local challenge flow
-
-witness.rs calls donor transpose64 and eight-word XOR operations. Exact Keccak
-prefixes call positions::linear and use the whole-lane chi loop from donor
-witness.rs::block, with iota masked to live instances. Generic witnesses use
-native u16 blocks of sixteen instances. Affine entry and shared XOR plans use
-the sparse matrix passes described below. There is no production generic
-512-instance witness cache; a test-only wide evaluator supplies an independent
-oracle for native storage and kernels.
-
-A/B/C are affine views of one shared pool. PowerField::__quad_sums_views retains
-the donor arithmetic and gathers its sources from that pool. Linear C terms
-are absorbed into existing B sources where possible, with a sparse remainder.
-Short paths, cycles and shared-operand cofactors expose the donor factorization
-without component-ID dispatch. Mixed bit-level skip values remain pure AB;
-the complete product polynomial supplies binary values.
-
-compact.rs reuses the measured CLMUL product loop with affine indexed loads,
-BitFold weighted coefficients, bit_transpose_64bytes and the word_columns
-adapter to transpose_bytes16x16_per_lane256. Table images convert to the power
-basis once. column_fold.rs extracts gfni256::fold_columns_avx2 and its matrix
-builder from experimental primitives/bit_fold.rs, omitting the row-major cache.
-Short tables use the same kernel with two/four columns. Other CPUs use BitFold.
-The donor butterfly, cofactor/residue/CRT, CLMUL and portable paths handle short
-live groups with small XOR extensions and algebraic virtual-zero factors.
-
-Exhausted instance tails retain one operand row and a scalar scale. The donor
-PowerField::__quad_sums_views supplies the quadratic and linear summaries;
-virtual rounds update scalars and terminal conversion applies the scale once.
-Output claims enter at native component heights with independent queries.
-Absent component layers have no providers or identity extension. Known-zero
-final affine constraints still transpose into the authenticated input claim.
-Output batching uses beta^3 and accounts for projection degree 46+23=69.
-
-Shared scheduling
-
-The separate compact XMSS Keccak components retain their original committed
-frames. Their final round is proved separately; a product sumcheck and
-BitProjection reconcile the instance coordinates into one 23-round core.
-Entry maps bind the terminal functional to original witness words. Sixteen-
-instance alignment and public masks preserve inactive holes in the common cache.
-
-Product staging partitions existing cache-bounded batches. Underfilled GFNI
-accumulation partitions staged rows, with neighboring AVX2 columns in one task
-and paired AVX-512 rows. Skip partitions existing cycles, cofactor batches and
-affine masks, merges residues, then dispatches the original CRT independently.
-Local sumchecks partition adjacent pairs and sum donor local_round coefficients;
-folds use the same interp operations and fixed buffers.
-
-Built-in R1CS components share witness, product, skip, field-table, terminal and
-local-wire job queues. Worker inputs are plain borrowed slices; Rc component
-owners stay on the caller. Mixed G=2/4/8/16 kernels retain their original sizes.
-layer/tiles.rs schedules underfilled field-table passes in 128-wire ranges,
-using RowMaps::rows, PowerField::fold_row and PowerField::__quad_sums_views.
-Complete rows are published before nonlocal operand views read them. One-thread
-and sufficiently populated passes use the fused donor kernel.
-
-XMSS signature jobs use experimental_parallel::map_collect with the existing
-lean_xmss/keccak256 functions and WitnessPlan. They return Send frame lists;
-the caller merges in signature order and attaches ordinary component provers.
-
-Witness binding batches missing claim/component projections through bounded
-project_rows/BitFold queues, with at most sixteen word maps per worker. Input
-openings share four-position jobs across both native layouts, contracting low
-instance coordinates with field::mul_unreduced4 before writing final values.
-BitFold/ColumnFold map widths follow actual written packs; higher fixed-zero
-coordinates remain in eq_prefix run weights. Transposition and byte-map bodies
-are unchanged. The local word/component opening reuses donor kernels once.
-
-Ring switch and verifier maps
-
-ring_map.rs copies experimental pcs/src/ring_switch.rs::apply_map,
-coordinate_basis and RingFold::fold_products (mul4, BitFold, xor_into8).
-prover/ring_switch.rs supplies sparse rectangular storage, bounded equality
-prefixes and algebraic basis-image updates. The verifier calls the donor ring
-switch and Frobenius terminal weight directly. One packed evaluation enters
-jagging; no expanded 64-claim reconciliation is used.
-
-The exact Keccak matrix evaluator calls verifier::keccak::linear_transpose.
-Wire queries split into low bit and lane weights. Other Boolean matrices retain
-sparse public affine maps. Entry/exit/tuple functionals retain prepared column
-adjacencies; the final word query contracts directly into 64 bit weights.
-Aligned tuple words combine packed coefficients before basis expansion.
-
-Flock sparse matrix and jagged code
-
-Source: https://github.com/succinctlabs/flock
-Revision: daa0cf426563b01f9e744f6265ebae37c97afcb7
-Local extraction source: memarg-exploration/vendor/flock-boolean/crates/flock-core
-
-boolean.rs and gkr/witness.rs adapt r1cs.rs::flatten_csr/apply_strip64_csr and
-lincheck.rs::sparse_row_fold_alpha_batched. Affine constants use live masks.
-
-verifier/jagged_eval.rs extracts pcs/jagged.rs::point_bit, int_bit, transition,
-g_hat_eval_cd and g_hat_eval, adapting only field/equality-table names.
-Original pcs/jagged.rs SHA256:
-2bb38d7a48054b0142b10778e1265d7984d1fa85abf250a9a1ed3de3ad4bb600
-The evaluator runs once per dyadic instance block: low instance coordinates
-precede word coordinates, and fixed high instance bits select the block.
-The commitment flatten pass emits this order directly from original word slices.
-
-Licenses
-
-MIT OR Apache-2.0. LeanVM LICENSE-MIT/LICENSE-APACHE and Flock
-FLOCK-LICENSE-MIT/FLOCK-LICENSE-APACHE are retained in this directory. Scalar,
-AVX2/PCLMUL, GFNI, AVX-512 and NEON arithmetic branches remain donor code.
+LeanVM and Flock license notices are retained alongside these files.

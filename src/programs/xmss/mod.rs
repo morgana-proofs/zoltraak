@@ -9,13 +9,7 @@ mod witness;
 use crate::Program;
 use serde::{Deserialize, Serialize};
 
-/// Fixed Fiat-Shamir domain for this XMSS program, generated offline.
-pub const PROGRAM_DOMAIN: crate::Digest = crate::Digest([
-    166, 46, 144, 2, 245, 175, 139, 16, 194, 184, 58, 166, 84, 167, 248, 51, 174, 143, 33, 54, 199,
-    133, 219, 155, 209, 21, 213, 41, 224, 119, 101, 166,
-]);
-
-pub const COMPONENT_NAMES: [&str; 19] = [
+pub const COMPONENT_NAMES: [&str; 20] = [
     "verify_batch",
     "batch_next",
     "batch_done",
@@ -33,11 +27,10 @@ pub const COMPONENT_NAMES: [&str; 19] = [
     "leaf_carry",
     "leaf_plain",
     "leaf_finish",
-    "keccak_short",
-    "keccak_full",
+    "sponge_short",
+    "sponge_full",
+    "keccak_f",
 ];
-pub const KECCAK_COMPONENTS: std::ops::Range<usize> = 17..19;
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Claim {
@@ -57,37 +50,35 @@ impl Claim {
 }
 
 pub fn program() -> Program {
-    circuit::build().0
+    circuit::build()
+}
+
+fn prepare(program: &Program) -> crate::Result<crate::Verifier> {
+    let profile = crate::verifier::Profile {
+        boolean: crate::verifier::BooleanBackend::Rmfe16,
+        ..Default::default()
+    };
+    crate::Verifier::new(crate::verifier::Program::from_rcs(program, profile)?)
+}
+
+/// Prepare the fixed XMSS verifier without linking the prover.
+pub fn verifier() -> crate::Result<crate::Verifier> {
+    prepare(&program())
 }
 
 #[cfg(feature = "prover")]
 pub struct XmssProgram {
+    pub verifier: crate::Verifier,
     pub program: Program,
-    compiled: crate::prover::CompiledProgram,
-    functions: Vec<circuit::Function>,
-}
-
-#[cfg(feature = "prover")]
-impl Default for XmssProgram {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 #[cfg(feature = "prover")]
 impl XmssProgram {
-    pub fn new() -> Self {
-        let (program, functions) = circuit::build();
-        let compiled = crate::prover::CompiledProgram::new(&program, PROGRAM_DOMAIN);
-        Self {
+    pub fn new() -> crate::Result<Self> {
+        let program = program();
+        Ok(Self {
+            verifier: prepare(&program)?,
             program,
-            compiled,
-            functions,
-        }
-    }
-
-    /// Precomputed domain of the fixed program.
-    pub fn domain(&self) -> crate::Digest {
-        self.compiled.domain()
+        })
     }
 }

@@ -184,12 +184,27 @@ impl ComponentBuilder {
             expression,
         ));
     }
+    pub fn assert_product_zero(&mut self, a: AffineBit, b: AffineBit) {
+        self.assert_product_eq(a, b, AffineBit::default());
+    }
+    /// Constrain an existing affine expression to equal the product of two others.
+    pub fn assert_product_eq(&mut self, a: AffineBit, b: AffineBit, result: AffineBit) {
+        self.checks.push((a, b, result));
+    }
     pub fn product(&mut self, a: AffineBit, b: AffineBit) -> AffineBit {
         let out = self.allocate_bits(1).start;
         self.checks
             .push((a.clone(), b.clone(), AffineBit::wire(out)));
         self.recipes.push(Recipe::Product(out, a, b));
         AffineBit::wire(out)
+    }
+    /// Give a reused linear form a single witness bit.
+    pub fn linear(&mut self, value: AffineBit) -> AffineBit {
+        let bit = self.allocate_bits(1).start;
+        let out = AffineBit::wire(bit);
+        self.recipes.push(Recipe::Linear(bit, value.clone()));
+        self.assert_zero(out.clone().xor(value));
+        out
     }
     pub fn packed_word(&mut self, bits: impl IntoIterator<Item = AffineBit>) -> Word {
         let bits = bits.into_iter().collect::<Vec<_>>();
@@ -337,7 +352,6 @@ impl ComponentBuilder {
             self.assert_zero(AffineBit::constant(false));
         }
         let input = self.bits as usize;
-        let n = self.checks.len();
         let layer = Layer {
             left: self.checks.iter().map(|(a, _, _)| a.clone()).collect(),
             right: self.checks.iter().map(|(_, b, _)| b.clone()).collect(),
@@ -346,9 +360,7 @@ impl ComponentBuilder {
         CompiledComponent {
             component: Component {
                 witness_words: self.bits / 64,
-                initial: (0..input).map(|i| AffineBit::wire(i as u32)).collect(),
-                layers: vec![layer],
-                residual: (0..n).map(|i| AffineBit::wire(i as u32)).collect(),
+                relation: crate::description::Relation::R1cs { constraints: layer },
                 left: self.left,
                 right: self.right,
             },

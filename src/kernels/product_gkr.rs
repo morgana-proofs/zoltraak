@@ -6,8 +6,8 @@
 //! `Ṽ_0(ζ)`. Two binary levels are contracted at a time: a radix-four layer has
 //! relation `V_i(x)=∏_{a,b∈{0,1}}V_{i-2}(a,b,x)`. Its normalized eq-trick
 //! sumcheck has degree four. An odd-depth tree starts with one binary layer.
-//! Leaves and every layer are `E`-valued (the bus fingerprints mix `K`-columns
-//! into `E` upstream, [`crate::leaf`]).
+//! Leaves and every layer are `E`-valued. The bus fingerprints combine
+//! base-field columns in the extension field.
 //!
 //! With VPCLMULQDQ the large rounds run eight pairs of rows at a time in transposed form
 //! (`vertical`), and skip the runs of rows known to be the identity.
@@ -124,62 +124,8 @@ fn next_level(current: &[F128], ones: &[Range<usize>]) -> Vec<F128> {
     unsafe { primitives::assume_init_vec(next) }
 }
 
-/// A tree's leaves, with the two levels above them, which the leaf builder forms while
-/// the leaves are in cache, and its runs of identity leaves.
-#[derive(Clone)]
-struct Leaves {
-    pub values: Vec<F128>,
-    /// `fours[i] = ∏ values[4i..4i+4]`, and `sixteens` likewise over `fours`, an
-    /// incomplete last four-tuple padded with the identity.
-    pub(crate) fours: Vec<F128>,
-    pub(crate) sixteens: Vec<F128>,
-    /// Runs of identity leaves among `values`, sorted, which the GKR rounds above them
-    /// need neither read nor write.
-    pub ones: Vec<Range<usize>>,
-}
-
-impl Leaves {
-    fn new(values: Vec<F128>, ones: Ones) -> Self {
-        let fours = next_level(&values, &coarsen(&ones, 2));
-        let sixteens = next_level(&fours, &coarsen(&ones, 4));
-        Self {
-            values,
-            fours,
-            sixteens,
-            ones,
-        }
-    }
-}
-
-/// Build only the levels consumed by radix four: `0,2,4,…`, plus a final
-/// binary root when the logical depth is odd.
-fn build_layers(leaves: Leaves, mu: usize) -> Vec<Vec<F128>> {
-    // The leaf level alone is large at production sizes, and every level dies
-    // with the proof.
-    let mut layers: Vec<Vec<F128>> = (0..=mu).map(|_| Vec::new()).collect();
-    let identities = leaves.ones;
-    layers[0] = leaves.values;
-    let mut level = 0;
-    for (given, below) in [(2, leaves.fours), (4, leaves.sixteens)] {
-        if given <= mu {
-            layers[given] = below;
-            level = given;
-        }
-    }
-    while level + 2 <= mu {
-        let next = next_level(&layers[level], &coarsen(&identities, level + 2));
-        level += 2;
-        layers[level] = next;
-    }
-    if level < mu {
-        layers[mu] = match layers[level].as_slice() {
-            [root] => Vec::from_iter([*root]),
-            [left, right] => Vec::from_iter([*left * *right]),
-            _ => unreachable!("the final binary layer has at most two explicit nodes"),
-        };
-    }
-    layers
-}
+mod layout;
+pub(crate) use layout::Segments;
 
 /// `eq(vars, ·)` as the tensor product of a table over its low `lo_bits` variables
 /// and one over the rest. A sum against it weights each term by the low factor and
@@ -203,7 +149,15 @@ impl SplitEq {
     fn new(vars: &[F128]) -> Self {
         let lo_bits = vars.len().div_ceil(2).max(vars.len().min(3)).min(10);
         let (low, high) = vars.split_at(lo_bits);
-        let lo = eq_table(low);
+        Self::from_tables(
+            eq_table(low),
+            eq_table(&high[..high.len().min(10)]),
+            high[high.len().min(10)..].to_vec(),
+        )
+    }
+
+    fn from_tables(lo: Vec<F128>, hi: Vec<F128>, upper: Vec<F128>) -> Self {
+        let lo_bits = lo.len().ilog2() as usize;
         Self {
             #[cfg(all(
                 target_arch = "x86_64",
@@ -217,15 +171,16 @@ impl SplitEq {
                 .map(vertical::F128x8::from_array)
                 .collect(),
             lo,
-            hi: eq_table(&high[..high.len().min(10)]),
-            upper: high[high.len().min(10)..].to_vec(),
+            hi,
+            upper,
             lo_bits,
         }
     }
 
     #[inline(always)]
     fn high(&self, block: usize) -> F128 {
-        self.hi[block % self.hi.len()] * crate::prover::eq_index(&self.upper, block / self.hi.len())
+        self.hi[block % self.hi.len()]
+            * crate::verifier::prover::eq_index(&self.upper, block / self.hi.len())
     }
 
     /// `Σ_{p ∈ range} eq(p)·f(p)`, where `term(p, w)` is `f(p)` already weighted by `w`,
@@ -977,24 +932,11 @@ pub fn y_grind(step: usize, last: bool) -> u32 {
 /// Two independent identity-padded products, reduced to leaf claims at one point.
 pub(crate) fn prove_products(
     mu: usize,
-    values: [Vec<F128>; N_BUS_TREES],
-    ones: [Ones; N_BUS_TREES],
+    segments: [Segments; N_BUS_TREES],
     ps: &mut ProverState,
 ) -> (Vec<F128>, [F128; N_BUS_TREES]) {
-    let mut source = values.into_iter().zip(ones);
-    let leaves: [Leaves; N_BUS_TREES] = std::array::from_fn(|_| {
-        let (values, ones) = source.next().unwrap();
-        Leaves::new(values, ones)
-    });
-    assert!(
-        leaves
-            .iter()
-            .all(|lane| !lane.values.is_empty() && lane.values.len() <= 1 << mu),
-        "batched trees must be nonempty prefixes of the first tree's logical tree"
-    );
-    // In leaves; a layer's rows over level `l` are runs of `2^(l + 2)` leaves.
-    let identities = leaves.each_ref().map(|lane| lane.ones.clone());
-    let mut layers = leaves.map(|lane| build_layers(lane, mu));
+    let (layout, leaves) = layout::Layout::new(segments, mu);
+    let mut layers = layout.layers(leaves, mu);
     let roots: [F128; N_BUS_TREES] = std::array::from_fn(|tree| layers[tree][mu][0]);
     ps.add_scalar(roots[0]);
     ps.add_scalar(roots[1]);
@@ -1034,14 +976,24 @@ pub(crate) fn prove_products(
             QuaternaryLayerState::new(std::mem::take(&mut layers[tree][layer - 2]), width)
         });
         if SKIP_IDENTITY {
-            for (tree, ones) in trees.iter_mut().zip(&identities) {
-                tree.ones = coarsen(ones, layer);
+            for (side, tree) in trees.iter_mut().enumerate() {
+                tree.ones = layout.ones(side, layer);
             }
         }
+        let blocks = layout.block_rounds(layer, &point);
+        if let Some(b) = &blocks
+            && b.low == 0
+        {
+            b.expand(&mut trees);
+        }
+        let equality = |bound: usize| match &blocks {
+            Some(b) if bound < b.low => b.equality(&point[bound + 1..b.low]),
+            _ => SplitEq::new(&point[bound + 1..]),
+        };
         let mut round_point = Vec::with_capacity(round_count);
         // Round `j` weights its pairs by `eq(point[1 + j..], ·)`.
         let mut messages = if round_count > 0 {
-            let eq = SplitEq::new(&point[1..]);
+            let eq = equality(0);
             trees.each_ref().map(|tree| tree.round_message(&eq))
         } else {
             [[F128::ZERO; 4]; N_BUS_TREES]
@@ -1061,9 +1013,19 @@ pub(crate) fn prove_products(
             ps.grind(ROUND_GRIND);
             let challenge = ps.sample();
             round_point.push(challenge);
-            if round + 1 < round_count {
-                let eq = SplitEq::new(&point[2 + round..]);
-                messages = fold_and_message(&mut trees, challenge, &eq);
+            if let Some(b) = &blocks
+                && round + 1 == b.low
+            {
+                for tree in &mut trees {
+                    tree.fold(challenge);
+                }
+                b.expand(&mut trees);
+                if round + 1 < round_count {
+                    let eq = equality(round + 1);
+                    messages = trees.each_ref().map(|t| t.round_message(&eq));
+                }
+            } else if round + 1 < round_count {
+                messages = fold_and_message(&mut trees, challenge, &equality(round + 1));
             } else {
                 // The final round has no next message to weight, and needs the
                 // fold alone. Both kernels stay for that reason; `fold` is not dead.
@@ -1102,6 +1064,46 @@ mod tests {
     use crate::{Digest, E};
 
     #[test]
+    fn sparse_blocks_emit_the_dense_transcript() {
+        for (mu, empty_left) in [(13, false), (14, true), (15, false)] {
+            let segments = std::array::from_fn(|side| {
+                let mut runs = vec![];
+                if side == 1 || !empty_left {
+                    // Cross block boundaries, share a block between runs, and
+                    // occupy different high addresses on the two sides.
+                    for (a, n) in [
+                        (37 + 300 * side, 301),
+                        (4330, 19),
+                        (4511, 70),
+                        (7549 - 1600 * side, 311),
+                    ] {
+                        runs.push((
+                            a,
+                            (a..a + n)
+                                .map(|i| F128::new(i as u64 + 3, 11 * i as u64 + 7))
+                                .collect::<Vec<_>>(),
+                        ));
+                    }
+                }
+                runs
+            });
+            let dense = segments.each_ref().map(|side| {
+                let mut full = vec![F128::ONE; 1 << mu];
+                for (i, run) in side {
+                    full[*i..][..run.len()].copy_from_slice(run);
+                }
+                vec![(0, full)]
+            });
+            let prove = |input| {
+                let mut ps = ProverState::from_label(b"sparse product blocks");
+                let result = prove_products(mu, input, &mut ps);
+                (result, ps.into_proof().to_bytes())
+            };
+            assert_eq!(prove(segments), prove(dense), "depth {mu}");
+        }
+    }
+
+    #[test]
     fn donor_kernel_verifies_even_odd_and_implicit_identity_padding() {
         let shapes = (0..=10).map(|mu| (mu, (1usize << mu).min(101))).chain([
             (12, 4093),
@@ -1123,20 +1125,30 @@ mod tests {
                     .collect()
             });
             let mut ps = ProverState::from_label(b"product-kernel");
-            let ones = leaves.each_ref().map(|v| {
-                [3..8, 64..3456, 4096..8193]
-                    .into_iter()
-                    .map(|r| r.start..r.end.min(v.len()))
-                    .filter(|r| !r.is_empty())
-                    .collect()
+            let segments = leaves.each_ref().map(|v| {
+                let mut runs = Vec::new();
+                let mut i = 0;
+                while i < v.len() {
+                    let start = i;
+                    while i < v.len() && !identity(i) {
+                        i += 1;
+                    }
+                    if start < i {
+                        runs.push((start, v[start..i].to_vec()));
+                    }
+                    i += 1;
+                }
+                runs
             });
-            let (point, values) = prove_products(mu, leaves.clone(), ones, &mut ps);
+            let (point, values) = prove_products(mu, segments, &mut ps);
             for side in 0..2 {
                 let expected = F128::ONE
                     + leaves[side]
                         .iter()
                         .enumerate()
-                        .map(|(i, &v)| (v + F128::ONE) * crate::prover::eq_index(&point, i))
+                        .map(|(i, &v)| {
+                            (v + F128::ONE) * crate::verifier::prover::eq_index(&point, i)
+                        })
                         .sum::<F128>();
                 assert_eq!(values[side], expected, "mu {mu}, side {side}");
             }

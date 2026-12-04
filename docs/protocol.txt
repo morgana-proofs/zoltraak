@@ -1,305 +1,47 @@
-RCS v10
+Tiled proof protocol
 
-Build and use
+A source rcs::Program defines component IDs by their positions and specifies
+an entry component. Version 14 supports Boolean R1CS rows, native field R1CS
+rows and the fixed callable Keccak-f relation. A Boolean row checks A AND B XOR C
+on frame bits. Native rows use 64-bit words embedded in the 128-bit challenge
+field and admit extension-field coefficients. The call tuple starts with a tag
+and component ID. RAM and read-once cells have their own tags.
 
-The rcs package uses Git dependencies from https://github.com/morgana-proofs/leanVM,
-pinned to 43728bca6cfc589cff7c400f05775891d84f6ad0 in Cargo.toml. A local
-leanVM checkout is optional and ignored by Git. The fork exposes verifier
-reductions and existing packing/power-basis kernels. Fields, the transcript,
-proof encoding and WHIR remain upstream implementations. The prover uses the
-experimental tree. Rust 1.98.1 is selected by rust-toolchain.toml.
+rcs::verifier::Program::from_rcs lowers these relations and ports into a fixed
+eight-channel tensor. Verifier::new validates the tensor, prepares the fixed
+Keccak rows when present, and binds the program and profile to a Fiat–Shamir
+domain. Programs can also construct the tensor directly. Verifying an execution
+reuses the prepared key.
 
-  cargo test --release
-  cargo run --release --example keccak_merkle -- 2
-  cargo check --no-default-features
+The Statement supplies the component counts, entry input, public memories and
+inverse-rate parameter. The Header supplies the word and instance dimensions,
+tile descriptors and final RAM timestamps. A tile copies an aligned interval of
+the compact word or bit view into a component's local and instance coordinates.
+pack_frames constructs these intervals from per-component execution frames.
+The source index advances along instances first inside each local position.
 
-The example proves four 32-byte leaves and the internal Keccak-256 nodes. Each
-subtree height is a component. The public input is (root digest, first address),
-and each leaf consumes its address in the public read-once input. XMSS use and
-matched benchmarking are described in docs/xmss.txt.
+Verification order
 
-Description format
+  1. Bind the statement and header, read the WHIR commitment and its
+     out-of-domain evaluation.
+  2. Reduce the paired Keccak traces. Their base round shares challenges with
+     Boolean R1CS, native R1CS and the tuple-product frontier. The ordinary
+     and sixteen-instance RMFE Boolean profiles use the same common-point
+     interface. XMSS selects RMFE.
+  3. Reduce the operand claims through the fixed program tensor to one claim
+     on the logical witness and one weighted claim on the tensor.
+  4. Reduce the logical witness claim to the compact table with one quadratic
+     tiling sumcheck per nonempty view. The two Keccak endpoint queries join
+     the main bit query in this sumcheck. Its six low coordinates select bits
+     within a word. The verifier evaluates the tile map once per incoming
+     query and checks one common vector of 64 bit-slice evaluations.
+  5. Pass the slices and their word point to the stock ringswitch. WHIR batches
+     the resulting weight, any native-word opening, and the out-of-domain
+     opening. The prover rounds the live word prefix up to a whole WHIR lane
+     (at least one lane). Both openings use implicit zeros through the rest of
+     the logical word domain.
 
-Program::to_json/from_json is the versioned interchange format. Every index is
-an unsigned integer and every affine coefficient is Boolean. Unknown fields and
-versions are rejected. The ordered components array defines component IDs.
-
-Program = { version: 9, entry: u32, components: [Component] }
-Component = { witness_words: u32, initial: [AffineBit], layers: [Layer],
-              residual: [AffineBit], left: [Tuple], right: [Tuple] }
-Layer = { left: [AffineBit], right: [AffineBit], add: [AffineBit] }
-AffineBit = { constant: bool, terms: [u32] }
-Tuple = [WordSource]
-WordSource = { "witness": u32 } | { "constant": u64 } | { "affine": [AffineBit] }
-
-An affine tuple chunk contains at most 64 output bit rows. Their indices refer
-to arbitrary committed witness bits; omitted high rows are zero. This permits
-bit slices, XORs and fanout across witness-word boundaries. Aligned words and
-constants are compact representations of the same map.
-
-A layer's output g is left[g](state) AND right[g](state) XOR add[g](state).
-All three maps are affine over F2. initial maps committed witness bits to the
-first working state. residual maps [final state, committed witness bits] to
-zero constraints: witness bit j has index final_state_width + j, using the
-actual width rather than its storage padding. Components enter the reverse GKR
-walk at their native output height. Each layer uses only its active components,
-ordered by decreasing native height, and their actual maximum wire and instance
-widths. No identity extension is used. Every committed word supplies 64 Boolean
-inputs in polynomial-basis, least-significant-bit order. Unused bits must be
-constrained when component semantics require zeros.
-
-Raw Keccak has 24 layers of 1600 outputs. Its initial map selects the input
-lanes, and its residual map compares the final state with committed expected
-output lanes. Expected outputs are not carried through the rounds. Flat
-ComponentBuilder checks (a,b,c) compile directly into one A*B+C residual layer.
-
-Statement contains counts (one per component), public_input (entry argument
-words), initial_ram, final_ram, read_once, and log_inv_rate (1 through 4).
-Cells are vectors of u64 words; their array index is their address. Empty
-final_ram means all-zero cells with initial_ram's widths. The statement is
-canonically serialized and hashed into the Fiat-Shamir seed.
-The program uses a trusted, precomputed domain separator supplied by the verifier
-configuration. XMSS hardcodes PROGRAM_DOMAIN; generic callers supply a Digest
-to Verifier::new and CompiledProgram::new. Program::digest is an offline identifier
-generator and is never called by verification. Counts, memory widths, PCS rate
-and public values are bound through the statement digest.
-
-Construct Verifier::new(&program, domain) once, then reuse
-verifier.verify(&statement, &proof). Construction checks program structure and
-all matrix indices, and precomputes static dimensions, component widths/depths,
-port counts, the maximum program tuple width and the height-sorted GKR order. The verifier's immutable borrow
-keeps the public description consistent with this metadata. Per-proof layout
-work checks statement shapes, tuple cardinalities and bounds, and derives sizes,
-offsets and active depth from the instance counts. No program matrix is scanned
-for structural validation in the proof-verification path. CompiledProgram reuses
-the same static metadata for prover layouts. Each layout derives the adaptive
-GKR dimensions from this metadata and the public instance counts.
-
-The fixed verifier also prepares sparse column maps for affine entry/exit
-constraints and tuple descriptors. Committed-witness claims retain these maps
-and their source coefficients until the final word query, where they contract
-directly into 64 bit weights. Aligned tuple words share one packed coefficient
-before basis expansion. No declared-input-width coefficient rows are allocated
-by this verifier path; the word equality prefix is bounded to 256 entries.
-Working-state GKR coefficients retain their explicit circuit widths.
-
-This cache is PreparedBoundaryMaps, stored as Verifier::boundary_maps. It
-contains public program wiring and constants. multiclaim::reduce batches
-the pending linear-functional claims, folds instances then word/component
-coordinates, and returns a SliceClaim with 64 evaluations at one common
-point. Ring switching, jagged reduction and PCS discharge that opening.
-
-Tuple conventions
-
-The flag is always a separate F64 element, without bit-packing with an ID.
-
-  call/input: [0, component_id, argument_words...]
-  RAM state:  [1, address | (timestamp << 32), value_words...]
-  read once:  [2, address, value_words...]
-
-Calls and produced RAM states are left ports. Component inputs, consumed RAM
-states and read-once inputs are right ports. A read uses the same value on its
-consumed and produced sides; a coupled read/write supplies both values. There
-is no committed write column for a read. Unknown component IDs are unmatched
-tuple data and fail the argument.
-
-Virtual left tuples are the public entry input, every initial RAM cell at time
-zero, and every public read-once cell. Virtual right tuples are every final RAM
-cell at its announced last-write timestamp. The latter timestamps are bound
-before fingerprints. Short tuples are zero-extended. All sides use the same
-independent gamma per tuple word and one beta; an active fingerprint is
-beta + sum gamma[j] * tuple[j]. Padding fingerprints are the constant one, so
-their predictable product factor is one. Public cardinalities are checked.
-
-The product oracle uses the same aligned largest-first block stacking as LeanVM.
-Component c has local port variables ceil(log2(max(left_ports,right_ports))) and
-local instance variables ceil(log2(count[c])). Its power-of-two block is placed
-at an aligned offset; zero-count and portless components have no block. Both
-directions share these placements. The final identity suffix stays implicit.
-The terminal tuple transpose uses the block's high-coordinate selector, local
-port weights and local instance point. It pulls gamma[j] * X^b through each
-Boolean output-bit row. Known affine constants use the live instance prefix.
-The resulting bit-linear functional joins the Boolean GKR functionals directly;
-there is no separate selection sumcheck.
-
-Fingerprint grinding uses D=max(number of active left factors, number of active
-right factors), including the virtual entry, read-once and RAM boundaries.
-Each active fingerprint is affine in the jointly sampled (gamma[],beta), so
-each product has total degree at most its factor count and their difference
-has degree at most D. Identity padding contributes degree zero. For a valid
-cardinality, D=sum(count[c]*right_ports[c])+initial_ram.len(). The existing
-grinding_bits(D) rule retains the 125-bit target. The witness commitment and
-final RAM timestamps precede this challenge block.
-
-ComponentBuilder supplies distinct calls, dynamic calls, RAM accesses and
-read-once ports. Timestamp predicates and propagation are flat constraints
-with derived carries. They enforce unsigned 32-bit order and forbid overflow.
-call_with_token adds incoming/returned token arguments; the callee must bind
-its corresponding token arguments to its access sequence. The caller may fill
-the return token after solving the child. Each RAM access increments the token.
-Disconnected call-only cycles are permitted, as discussed for this project;
-this is the universal multiset formulation, without an extra call-depth field.
-
-Oracle reductions
-
-Verification reads one packed F64 witness commitment first, then its upstream
-OOD binding sample. All intermediate protocols are oracle reductions over E,
-the fork's quadratic F128 extension of F64. Each takes &mut ProofTranscript;
-reading a scalar automatically binds it. Incoming claims are never re-observed.
-
-1. The batched radix-four product GKR reduces the two permutation roots to
-   evaluations of the folded selection outputs at one shared point.
-2. The tuple maps transpose to one bit-linear witness functional, with local
-   instance equality weights and known affine constants removed.
-3. Parallel Boolean GKR starts with residuals only for the deepest live
-   components. At each component's native output height, its residual pulls
-   through the affine exit map into a working-state claim and, when needed,
-   a committed-witness boundary claim. Each boundary value is observed before
-   the fresh batching challenge that incorporates the new state claim.
-   Each quadratic layer
-   packs sixteen independent instances per RMFE polynomial, sending 47 product
-   coefficients. It skips four more pack coordinates with LeanVM's bit-level
-   kernel, then uses its power-basis tables and fused two-round tail. The wire
-   sumcheck leaves three independent operand evaluations. Its product is
-   embed(A)*embed(B) + embed(ones)*embed(C), exactly the donor's encoded
-   linear-term convention. The mixed bit-level skip values depend only on AB.
-   Ordinary steps use quadratic-in-beta random batching. When a new output
-   group enters, its claim takes beta^3 after the three operand values and
-   any new boundary value are bound. The shared embedding challenge grinds
-   for degree 46+23=69 on those steps; other steps keep degree 46. Then
-   the public affine matrices transpose their weights directly to a claim on
-   the preceding layer, including known constants over the active instances.
-   There is no separate linear-layer sumcheck or full F128 table per bit.
-   Active components share challenges, with component coordinates folded last.
-   Each layer has its own wire/instance/component extents. Each newly entering
-   output group draws an independent residual-row/component query; if its
-   instance extent grows, fresh high coordinates zero-extend the old claim.
-   Inactive components have no prover provider or public transpose. The
-   quadratic check, output initialization and transpose reuse equality tables.
-4. The affine entry map pulls the last state claim back to the committed
-   witness. Batch this functional, all native committed-output boundaries,
-   and the tuple functional after their values are bound. Sumcheck instances
-   first using per-instance bit-linear projections; normalize each component's
-   weights to its own power-of-two instance extent. At the common instance
-   point, combine the bit coefficients and evaluate the original packed input
-   planes once. The donor's word/component opening rounds yield ONE claim
-   containing 64 bit slices at a common word/instance/component point.
-5. Fully complete the donor ring switch on this claim. Its random two-stage
-   F2-linear map Phi gives target sum_b X^b Phi(slice[b]). A degree-two
-   sumcheck of the rectangular packed witness against Phi(eq(source_point,u))
-   returns one ordinary packed witness evaluation. The prover keeps Phi as a
-   prepared BitFold, updating its 128 basis images after each coordinate. It
-   uses the donor's batched multiply/map kernel, without expanding 64 full
-   witness-weight tables. The verifier uses the donor's Frobenius expression.
-   The packed jagged reduction then converts that ONE evaluation into one flat
-   witness evaluation. Dense storage is component-major. Each component's live
-   instances split into aligned, largest-first dyadic blocks, with instances
-   fastest within each block: flat = component_offset + witness_words*block_start
-   + word*block_count + local_instance. No words are added at block boundaries.
-   The terminal weight calls the unchanged Flock four-state branching program
-   once per block, concatenating low instance coordinates with word coordinates
-   and selecting the fixed high instance bits. Construction order is therefore
-   jagging -> ring switching -> permutation and components (order 2).
-6. The final upstream WHIR opening discharges that dense claim and its initial
-   OOD sample. The proof stream and Merkle phases must be consumed exactly.
-
-Coordinates and prover state
-
-The committed word order is component, dyadic instance block, word, local
-instance. Virtual multilinear coordinates remain little endian: word positions,
-instances, then component IDs. Witness objects, GKR storage, tuple maps and ring
-switching retain their logical indexing. The flatten pass emits the flat order.
-
-For component c with m witness words, split n instances into largest-first
-power-of-two blocks. A block of 2^s instances beginning at b maps (word j,
-local instance i) to component_offset + m*b + (j << s) + i. Its MLE sums
-
-eq(word,j) * eq(instance_low,i) * eq(flat,component_offset+m*b+(j<<s)+i)
-
-over j<m and i<2^s, multiplied by the component selector and
- eq(instance_high,b>>s). Shifting j by s and adding the fixed offset has a
-constant-state carry program. The verifier evaluates it once per block rather
-than summing over cells. There are popcount(count[c]) blocks for component c.
-
-The Boolean prover folds low instance coordinates first: up to four RMFE
-coordinates, up to four bit-level pack coordinates, remaining pack coordinates,
-then wire and component coordinates. Generic components store sixteen instances
-per block, one native u16 per shared wire. Exact standard 24-round Keccak
-prefixes use the donor's 512-instance blocks, eight u64 words per wire. This
-choice is compiled from public maps, not component IDs. Witness transpositions
-and byte maps reuse donor kernels. Affine constants are masked on inactive
-instances. Field tables retain a live row prefix and a separate padding row.
-Exhausted instance tails carry one row and a scalar scale; virtual folds update
-that scale rather than repeatedly multiplying all wire values.
-
-Programs with exact 24-round Keccak components and otherwise flat components
-admit a shared-core reduction. The final round is proved with separate output
-maps. A degree-two sumcheck reconciles instance indices into one sixteen-aligned
-pooled axis; the remaining 23 rounds share a native cache and prover. Component
-IDs, tuple ports and committed input/output words retain their original meaning.
-Public inactive-instance masks include holes inside pooled blocks.
-
-Terminal claims use original affine entry maps and shifted instance-equality
-functionals in joint witness binding. The verifier evaluates shifted equalities
-using a constant-memory binary-addition program, without scanning instances.
-A Boolean prover-mode scalar before the first GKR query selects the shared
-reduction or ordinary component proving for an eligible statement. The ordinary
-path supports arbitrary custom, non-Send component provers. Eligibility and both
-schedules follow fixed public metadata and counts; other mode values reject.
-
-The compact product pass uses the donor CLMUL A*B+C loop with affine indexed
-loads and BitFold coefficient accumulation. GFNI skipping reuses the existing
-cofactor/residue/CRT kernels on full and partial groups. Virtual-zero coordinates
-are extended algebraically; infinity values contain only AB. Table maps compose
-embedding, head folds and power-basis conversion once, then use donor byte maps.
-The non-GFNI path uses donor CLMUL/portable products, transposes and BitFold. Both
-native layouts enter the same live-prefix field tail. No production generic
-512-instance witness or boundary cache is materialized.
-
-Built-in R1CS components share witness, product, skip, field-table, terminal and
-local-wire job queues. Underfilled field-table passes partition by wire ranges,
-using the existing row-map/fold and quadratic-view kernels. Complete field rows
-are published before nonlocal operand views read them. One-thread passes retain
-the fused kernel. Generic component and layer overrides retain caller ownership.
-
-Missing binding projections share one bounded claim/component/word queue; each
-worker keeps at most sixteen maps live. Cached boundary projections are reused.
-Committed-input openings share four-position jobs across components and both
-native layouts. Each finishes the low-instance contraction with donor
-mul_unreduced4 before writing four final values. Fold maps use actual written
-packs/blocks, with unused query coordinates fixed to zero. Ring switching reads
-rectangular live word runs with implicit padding, completes its sumcheck, then
-passes one packed evaluation to jagging.
-
-Ping-pong allocations keep fixed lengths; live ranges and offsets describe each
-round. Execution::spawn installs an arbitrary ComponentWitness. witness_mut
-allows mutation and invalidates prepared data. spawn_batch constructs independent
-Send witnesses on the existing pool and preserves index order. DenseWitness
-holds committed words. CompiledProgram builds immutable plans and Execution::new
-shares them across executions. GenericComponentProver caches inputs and a shared
-linear-value pool per layer. Affine operand views apply live masks without
-caching complemented values separately.
-
-ComponentProver and QuadraticLayerProver permit arbitrary state and replacement
-of product, skip, tail and local sumcheck responses. PackedInputs exposes native
-16-instance and wide 512-instance boundary blocks without prescribing layer
-storage. A custom Keccak prover can reconstruct layers in reverse while keeping
-the verifier and boundary interface. Source provenance and kernel adaptations
-are recorded in src/kernels/UPSTREAM.
-
-Security and scope
-
-The target is the upstream 125-bit round-by-round security level. Fingerprint
-messages grind for the product degree, RMFE evaluation for degree 46, and
-batching/zerocheck messages for their degrees. Sumcheck uses characteristic-two
-coefficients and degree-based grinding. WHIR, its OOD sample and batching retain
-the upstream security parameters.
-
-Known-zero actual final affine constraints may use a zero provider: their C
-constraint still transposes to the preceding state and is authenticated by the
-input opening. Empty components have no providers. Verification does not assume
-witness constraints true. The proof is not zero knowledge. Reverse witness
-reconstruction remains an extension point. No Lean soundness proof or external
-security audit is claimed.
-
-The description and proof protocol version is 10. Only this version is accepted.
+Verifier::verify checks the proof and evaluates the tensor claim.
+Verifier::verify_core returns that obligation. The generic prove_fold, fold
+and decide_accumulator operations support batching tensor obligations for
+the same fixed program.

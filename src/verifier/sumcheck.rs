@@ -1,4 +1,10 @@
-use crate::claims::EvaluationClaim;
+/// An MLE evaluation on the indicated oracle. Incoming claims are already bound.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvaluationClaim {
+    pub point: Vec<E>,
+    pub value: E,
+}
+
 use crate::transcript::{ProofTranscript, poly_eval};
 use crate::{E, Result};
 

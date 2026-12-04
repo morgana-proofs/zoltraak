@@ -1,5 +1,5 @@
 use crate::Program;
-use crate::compiler::{Bits, ComponentBuilder as Builder, WitnessPlan, Word};
+use crate::compiler::{ComponentBuilder as Builder, Word};
 use crate::description::{AffineBit, Component, WordSource};
 
 pub(super) const ROOT: usize = 0;
@@ -18,56 +18,27 @@ pub(super) const PLAIN: usize = 15;
 pub(super) const FINISH: usize = 16;
 pub(super) const SHORT: usize = 17;
 pub(super) const FULL: usize = 18;
+pub(super) const PERMUTATION: usize = 19;
 
 // Each block supplies the next 17 rate words of the WOTS leaf hash. The first
 // rate block also contains the four-word prefix; alternate blocks carry one
 // endpoint word left over from a pair. Block seven contains only the padding.
 pub(super) const CHAIN_STARTS: [usize; 8] = [0, 7, 15, 24, 32, 41, 49, 58];
-#[cfg(feature = "prover")]
 pub(super) const CHAIN_COUNTS: [usize; 8] = [7, 8, 9, 8, 9, 8, 9, 0];
 pub(super) const FORMATTERS: [usize; 8] = [FIRST, CARRY, PLAIN, CARRY, PLAIN, CARRY, PLAIN, FINISH];
-
-#[cfg_attr(not(feature = "prover"), allow(dead_code))]
-pub(super) enum Locals {
-    None,
-    Root {
-        done: Bits,
-    },
-    Batch {
-        remaining: Word,
-        done: Bits,
-    },
-    Verify {
-        public_key: [Word; 4],
-        message: [Word; 4],
-        index: Word,
-        bottom_leaf: [Word; 2],
-        bottom_root: [Word; 2],
-        top_leaf: [Word; 2],
-    },
-    Wots {
-        randomizer: [Word; 2],
-        digest: [Word; 2],
-    },
-    WotsBlock {
-        values: [Word; 18],
-        ends: [Word; 18],
-    },
-    Chain {
-        next: [Word; 2],
-    },
-    Path {
-        sibling: [Word; 2],
-        next: [Word; 2],
-    },
-    State {
-        state: [Word; 25],
-    },
+pub(super) const fn block_successor(block: usize) -> usize {
+    if block + 1 == FORMATTERS.len() {
+        WOTS_DONE
+    } else {
+        WOTS_BLOCK
+    }
 }
-#[cfg_attr(not(feature = "prover"), allow(dead_code))]
-pub(super) struct Function {
-    pub plan: Option<WitnessPlan>,
-    pub locals: Locals,
+pub(super) const fn sponge_return(block: usize) -> usize {
+    if block + 1 == FORMATTERS.len() {
+        WOTS_DONE
+    } else {
+        FULL
+    }
 }
 
 fn bits(word: Word) -> impl Iterator<Item = AffineBit> {
@@ -98,16 +69,6 @@ fn fixed(b: &mut Builder, word: Word, start: u32, count: u32, value: u64) {
         );
     }
 }
-fn finish(b: Builder, locals: Locals) -> (Component, Function) {
-    let built = b.finish();
-    (
-        built.component,
-        Function {
-            plan: Some(built.witness),
-            locals,
-        },
-    )
-}
 fn call(b: &mut Builder, target: usize, args: impl IntoIterator<Item = Word>) {
     b.call(target as u32, &args.into_iter().collect::<Vec<_>>());
 }
@@ -115,10 +76,10 @@ fn call(b: &mut Builder, target: usize, args: impl IntoIterator<Item = Word>) {
 // Control and sponge-state messages use ordinary calls with distinct, constant
 // first arguments. Keeping these ports separate lets the state bypass the WOTS
 // controller, while its token binds the two messages at the next formatter.
-fn finish_control(b: Builder, locals: Locals) -> (Component, Function) {
-    let (mut component, function) = finish(b, locals);
+fn finish_control(b: Builder) -> Component {
+    let mut component = b.finish().component;
     component.right[0].insert(2, WordSource::Constant(0));
-    (component, function)
+    component
 }
 fn control_call(b: &mut Builder, target: WordSource, args: impl IntoIterator<Item = WordSource>) {
     let args = [WordSource::Constant(0)]
@@ -141,7 +102,7 @@ fn state_port(component: &mut Component, id: usize, token: Word, state: &[Word; 
     );
 }
 
-fn batch_root() -> (Component, Function) {
+fn batch_root() -> Component {
     let mut b = Builder::new(ROOT as u32, 1);
     zeros(&mut b, Word(0), 32);
     let done = b.allocate_bits(1);
@@ -150,9 +111,9 @@ fn batch_root() -> (Component, Function) {
         target.source(),
         &[WordSource::Constant(0), Word(0).source()],
     );
-    finish(b, Locals::Root { done })
+    b.finish().component
 }
-fn batch() -> (Component, Function) {
+fn batch() -> Component {
     let mut b = Builder::new(BATCH as u32, 2);
     zeros(&mut b, Word(0), 32);
     zeros(&mut b, Word(1), 32);
@@ -168,14 +129,14 @@ fn batch() -> (Component, Function) {
     let target = b.packed_word([done.bit(0).xor(constant(true)), done.bit(0)]);
     call(&mut b, VERIFY, [Word(0)]);
     b.dynamic_call(target, &[address, remaining]);
-    finish(b, Locals::Batch { remaining, done })
+    b.finish().component
 }
-fn batch_done() -> (Component, Function) {
+fn batch_done() -> Component {
     let mut b = Builder::new(BATCH_DONE as u32, 2);
     zeros(&mut b, Word(1), 0);
-    finish(b, Locals::None)
+    b.finish().component
 }
-fn verify() -> (Component, Function) {
+fn verify() -> Component {
     let mut b = Builder::new(VERIFY as u32, 1);
     let public_key = words::<4>(&mut b);
     let message = words::<4>(&mut b);
@@ -243,17 +204,7 @@ fn verify() -> (Component, Function) {
             .chain(top_leaf)
             .chain(public_key[..2].iter().copied()),
     );
-    finish(
-        b,
-        Locals::Verify {
-            public_key,
-            message,
-            index,
-            bottom_leaf,
-            bottom_root,
-            top_leaf,
-        },
-    )
+    b.finish().component
 }
 
 fn and(b: &mut Builder, a: AffineBit, c: AffineBit) -> AffineBit {
@@ -313,7 +264,7 @@ fn select_word(b: &mut Builder, selector: AffineBit, yes: WordSource, no: WordSo
         .collect::<Vec<_>>();
     b.packed_word(result)
 }
-fn wots() -> (Component, Function) {
+fn wots() -> Component {
     // claim address, pp, context, four message words, expected leaf.
     let mut b = Builder::new(WOTS as u32, 10);
     zeros(&mut b, Word(0), 32);
@@ -387,96 +338,104 @@ fn wots() -> (Component, Function) {
             Word(9).source(),
         ],
     );
-    finish(b, Locals::Wots { randomizer, digest })
+    b.finish().component
+}
+fn table_bit(selectors: &[AffineBit; 8], values: [usize; 8], bit: u32) -> AffineBit {
+    selectors
+        .iter()
+        .zip(values)
+        .filter(|(_, value)| (*value as u64 >> bit) & 1 != 0)
+        .fold(constant(false), |out, (selector, _)| {
+            out.xor(selector.clone())
+        })
 }
 fn table_word(b: &mut Builder, selectors: &[AffineBit; 8], values: [usize; 8]) -> Word {
-    b.packed_word((0..64).map(|i| {
-        selectors
-            .iter()
-            .zip(values)
-            .filter(|(_, value)| (*value as u64) >> i & 1 != 0)
-            .fold(constant(false), |out, (selector, _)| {
-                out.xor(selector.clone())
-            })
-    }))
+    b.packed_word((0..64).map(|i| table_bit(selectors, values, i)))
 }
-fn wots_block() -> (Component, Function) {
+
+// Check an unsigned byte addition to a two-bit digit, including the final
+// carry. The carry into each column is a linear form in the three words.
+fn check_digit_sum(
+    b: &mut Builder,
+    prev: [AffineBit; 8],
+    digit: [AffineBit; 2],
+    sum: [AffineBit; 8],
+) {
+    let d = |i: usize| digit.get(i).cloned().unwrap_or_default();
+    let carry = |i: usize| prev[i].clone().xor(d(i)).xor(sum[i].clone());
+    b.assert_zero(carry(0));
+    for (i, a) in prev.iter().enumerate() {
+        let cin = carry(i);
+        let cout = if i < 7 { carry(i + 1) } else { constant(false) };
+        if i < 2 {
+            // majority(a, b, c) = (a + c)(b + c) + c over F2.
+            b.assert_product_eq(
+                a.clone().xor(cin.clone()),
+                d(i).xor(cin.clone()),
+                cout.xor(cin),
+            );
+        } else {
+            b.assert_product_eq(a.clone(), cin, cout);
+        }
+    }
+}
+fn wots_block() -> Component {
     // token, pp, context, remaining digest, checksum, pending rate word, leaf.
     let mut b = Builder::new(WOTS_BLOCK as u32, 10);
     fixed(&mut b, Word(0), 3, 1, 0);
     zeros(&mut b, Word(6), 8);
     let values = words::<18>(&mut b);
     let ends = words::<18>(&mut b);
-    let selectors = std::array::from_fn::<_, 8, _>(|value| {
-        let mut out = constant(true);
+
+    // One selector per block, followed in the same word by nine two-bit
+    // digits. Disabled slots contribute zero to the checksum and call chain_3.
+    let flags = b.allocate_word();
+    let selectors = std::array::from_fn(|i| flags.bits().bit(i as u32));
+    b.assert_zero(
+        selectors
+            .iter()
+            .cloned()
+            .fold(constant(true), AffineBit::xor),
+    );
+    for (block, selector) in selectors.iter().enumerate() {
         for i in 0..3 {
-            out = and(
-                &mut b,
-                out,
-                Word(0).bits().bit(i).xor(constant(value >> i & 1 == 0)),
+            b.assert_product_zero(
+                selector.clone(),
+                Word(0).bits().bit(i).xor(constant((block >> i) & 1 != 0)),
             );
         }
-        out
-    });
-    let first = selectors[0].clone();
-    let carry_block = selectors[1]
-        .clone()
-        .xor(selectors[3].clone())
-        .xor(selectors[5].clone());
-    let plain = selectors[2]
-        .clone()
-        .xor(selectors[4].clone())
-        .xor(selectors[6].clone());
-    let active = selectors[7].clone().xor(constant(true));
-    let start = (0..6)
-        .map(|i| {
-            selectors
-                .iter()
-                .zip(CHAIN_STARTS)
-                .filter(|(_, value)| value >> i & 1 != 0)
-                .fold(constant(false), |out, (selector, _)| {
-                    out.xor(selector.clone())
-                })
-        })
-        .collect::<Vec<_>>();
-    let mut sum = (0..8).map(|i| Word(6).bits().bit(i)).collect::<Vec<_>>();
+    }
+    zeros(&mut b, flags, 26);
+    let prefixes = b.allocate_word(); // eight successive byte checksums
+    let sum = b.allocate_word(); // ninth checksum, passed to the next block
+    zeros(&mut b, sum, 8);
+    let mut prev = std::array::from_fn(|i| Word(6).bits().bit(i as u32));
     for i in 0..9 {
-        let enabled = match i {
-            0..7 => active.clone(),
-            7 => carry_block.clone().xor(plain.clone()),
-            _ => plain.clone(),
-        };
-        let digits = [0, 1].map(|j| {
-            and(
-                &mut b,
-                enabled.clone(),
-                Word(4).bits().bit((2 * i + j) as u32),
-            )
+        let enabled = table_bit(&selectors, CHAIN_COUNTS.map(|n| usize::from(i < n)), 0);
+        let digits = std::array::from_fn(|j| {
+            let k = (2 * i + j) as u32;
+            let bit = flags.bits().bit(8 + k);
+            b.assert_product_eq(enabled.clone(), Word(4).bits().bit(k), bit.clone());
+            bit
         });
-        let mut c = constant(false);
-        for (j, acc) in sum.iter_mut().enumerate() {
-            let digit = digits.get(j).cloned().unwrap_or_else(|| constant(false));
-            let next = acc.clone().xor(digit.clone()).xor(c.clone());
-            c = and(&mut b, acc.clone(), digit.clone()).xor(and(&mut b, acc.clone().xor(digit), c));
-            *acc = next;
-        }
-        b.assert_zero(c);
-        let digit = digits.map(|bit| bit.xor(enabled.clone()).xor(constant(true)));
-        let mut ordinal = Vec::new();
-        let mut c = constant(false);
-        for j in 0..6 {
-            let bit = start[j as usize].clone();
-            let add = constant(i >> j & 1 != 0);
-            ordinal.push(bit.clone().xor(add.clone()).xor(c.clone()));
-            c = and(&mut b, bit.clone(), add.clone()).xor(and(&mut b, bit.xor(add), c));
-        }
+        let next = std::array::from_fn(|j| {
+            if i < 8 {
+                prefixes.bits().bit((8 * i + j) as u32)
+            } else {
+                sum.bits().bit(j as u32)
+            }
+        });
+        check_digit_sum(&mut b, prev, digits.clone(), next.clone());
+        prev = next;
+        let position = digits.map(|d| d.xor(enabled.clone()).xor(constant(true)));
+        let ordinal = CHAIN_STARTS.map(|start| start + i);
         let context = b.packed_word(
             (0..33)
                 .map(|k| Word(3).bits().bit(k))
-                .chain(ordinal)
-                .chain(digit.clone()),
+                .chain((0..6).map(|k| table_bit(&selectors, ordinal, k)))
+                .chain(position.clone()),
         );
-        let target = b.packed_word(digit.into_iter().chain([constant(true)]));
+        let target = b.packed_word(position.into_iter().chain([constant(true)]));
         b.dynamic_call(
             target,
             &[
@@ -490,69 +449,57 @@ fn wots_block() -> (Component, Function) {
             ],
         );
     }
-    let sum = b.packed_word(sum);
-    let digest_bit = |i: usize| {
-        if i < 128 {
-            Word(4 + (i / 64) as u32).bits().bit((i % 64) as u32)
-        } else {
-            constant(false)
+
+    let remaining = words::<2>(&mut b);
+    let pending = b.allocate_word();
+    let first = selectors[0].clone();
+    let carry = selectors[1]
+        .clone()
+        .xor(selectors[3].clone())
+        .xor(selectors[5].clone());
+    let plain = selectors[2]
+        .clone()
+        .xor(selectors[4].clone())
+        .xor(selectors[6].clone());
+    let last = selectors[7].clone();
+    for (selector, shift) in [
+        (first.clone(), 14),
+        (carry.clone(), 16),
+        (plain.clone(), 18),
+        (last.clone(), 0),
+    ] {
+        for i in 0..128 {
+            let j = i + shift;
+            let source = if j < 128 {
+                Word(4 + j / 64).bits().bit(j % 64)
+            } else {
+                constant(false)
+            };
+            b.assert_product_zero(
+                selector.clone(),
+                remaining[(i / 64) as usize].bits().bit(i % 64).xor(source),
+            );
         }
-    };
-    let shifted = (0..128)
-        .map(|i| {
-            let original = digest_bit(i);
-            [
-                (first.clone(), 14),
-                (carry_block.clone(), 16),
-                (plain.clone(), 18),
-            ]
-            .into_iter()
-            .fold(original.clone(), |out, (selector, shift)| {
-                out.xor(and(
-                    &mut b,
-                    selector,
-                    digest_bit(i + shift).xor(original.clone()),
-                ))
-            })
-        })
-        .collect::<Vec<_>>();
-    let remaining = [
-        b.packed_word(shifted[..64].iter().cloned()),
-        b.packed_word(shifted[64..].iter().cloned()),
-    ];
-    let pending = (0..64)
-        .map(|i| {
-            and(&mut b, first.clone(), ends[13].bits().bit(i)).xor(and(
-                &mut b,
-                plain.clone(),
-                ends[17].bits().bit(i),
-            ))
-        })
-        .collect::<Vec<_>>();
-    let pending = b.packed_word(pending);
-    let mut low = Vec::new();
-    let mut c = constant(true);
-    for i in 0..3 {
-        let bit = Word(0).bits().bit(i);
-        low.push(bit.clone().xor(c.clone()));
-        c = and(&mut b, bit, c);
     }
-    low.push(c.clone());
+    for (selector, source) in [
+        (first, ends[13].source()),
+        (plain, ends[17].source()),
+        (carry.xor(last), WordSource::Constant(0)),
+    ] {
+        for i in 0..64 {
+            b.assert_product_zero(
+                selector.clone(),
+                pending.bits().bit(i).xor(source.bit(i as usize)),
+            );
+        }
+    }
+    let next_blocks = std::array::from_fn(|block| block + 1);
     let next_token = b.packed_word(
-        low.into_iter()
+        (0..4)
+            .map(|i| table_bit(&selectors, next_blocks, i))
             .chain((4..64).map(|i| Word(0).bits().bit(i))),
     );
-    let target = b.packed_word(
-        (0..4)
-            .map(|i| {
-                constant(WOTS_BLOCK >> i & 1 != 0).xor(if (WOTS_BLOCK ^ WOTS_DONE) >> i & 1 != 0 {
-                    c.clone()
-                } else {
-                    constant(false)
-                })
-            })
-            .collect::<Vec<_>>(),
-    );
+    let target = table_word(&mut b, &selectors, std::array::from_fn(block_successor));
     control_call(
         &mut b,
         target.source(),
@@ -572,11 +519,7 @@ fn wots_block() -> (Component, Function) {
         .map(Word::source),
     );
     let formatter = table_word(&mut b, &selectors, FORMATTERS);
-    let return_to = table_word(
-        &mut b,
-        &selectors,
-        [FULL, FULL, FULL, FULL, FULL, FULL, FULL, WOTS_DONE],
-    );
+    let return_to = table_word(&mut b, &selectors, std::array::from_fn(sponge_return));
     control_call(
         &mut b,
         formatter.source(),
@@ -593,9 +536,9 @@ fn wots_block() -> (Component, Function) {
         .chain(ends)
         .map(Word::source),
     );
-    finish_control(b, Locals::WotsBlock { values, ends })
+    finish_control(b)
 }
-fn wots_done() -> (Component, Function) {
+fn wots_done() -> Component {
     let mut b = Builder::new(WOTS_DONE as u32, 10);
     fixed(&mut b, Word(0), 0, 4, 8);
     zeros(&mut b, Word(4), 0);
@@ -604,19 +547,19 @@ fn wots_done() -> (Component, Function) {
     let state = words::<25>(&mut b);
     eq(&mut b, state[0], Word(8));
     eq(&mut b, state[1], Word(9));
-    let (mut component, function) = finish_control(b, Locals::State { state });
+    let mut component = finish_control(b);
     state_port(&mut component, WOTS_DONE, Word(0), &state);
-    (component, function)
+    component
 }
 
-fn chain(position: usize) -> (Component, Function) {
+fn chain(position: usize) -> Component {
     let mut b = Builder::new((CHAIN + position) as u32, 7);
     fixed(&mut b, Word(2), 39, 2, position as u64);
     zeros(&mut b, Word(2), 41);
     if position == 3 {
         eq(&mut b, Word(3), Word(5));
         eq(&mut b, Word(4), Word(6));
-        return finish(b, Locals::None);
+        return b.finish().component;
     }
     let next = words::<2>(&mut b);
     let address = hash_header(&mut b, Word(2), 1);
@@ -652,17 +595,17 @@ fn chain(position: usize) -> (Component, Function) {
             Word(6),
         ],
     );
-    finish(b, Locals::Chain { next })
+    b.finish().component
 }
 
-fn path(done: bool) -> (Component, Function) {
+fn path(done: bool) -> Component {
     let mut b = Builder::new(if done { PATH_DONE } else { PATH } as u32, 7);
     zeros(&mut b, Word(2), 38);
     if done {
         fixed(&mut b, Word(2), 33, 5, 16);
         eq(&mut b, Word(3), Word(5));
         eq(&mut b, Word(4), Word(6));
-        return finish(b, Locals::None);
+        return b.finish().component;
     }
     fixed(&mut b, Word(2), 37, 1, 0);
     let sibling = words::<2>(&mut b);
@@ -735,10 +678,10 @@ fn path(done: bool) -> (Component, Function) {
             Word(6),
         ],
     );
-    finish(b, Locals::Path { sibling, next })
+    b.finish().component
 }
 
-fn formatter(id: usize) -> (Component, Function) {
+fn formatter(id: usize) -> Component {
     // token, next token, return component, pp, context, pending word, endpoints.
     let mut b = Builder::new(id as u32, 25);
     let mut rate = Vec::with_capacity(17);
@@ -790,15 +733,11 @@ fn formatter(id: usize) -> (Component, Function) {
             .concat(),
         );
     }
-    finish_control(b, Locals::None)
+    finish_control(b)
 }
 
-fn keccak(full: bool) -> (Component, Function) {
-    let (id, witness_words, out_word, out_bits) = if full {
-        (FULL, 70, 45, 1600)
-    } else {
-        (SHORT, 11, 9, 128)
-    };
+fn sponge(full: bool) -> Component {
+    let (id, out_word) = if full { (FULL, 45) } else { (SHORT, 9) };
     let mut initial = vec![constant(false); 1600];
     if full {
         for lane in 0..25 {
@@ -832,9 +771,7 @@ fn keccak(full: bool) -> (Component, Function) {
         initial[10 * 64] = header.bit(51);
         initial[16 * 64 + 63] = constant(true);
     }
-    let mut layers = Vec::new();
-    super::super::keccak::append_rounds(&mut layers, 0);
-    let (left, right) = if full {
+    let (mut left, right) = if full {
         let reply = [
             WordSource::Constant(0),
             Word(0).source(),
@@ -869,43 +806,79 @@ fn keccak(full: bool) -> (Component, Function) {
             vec![
                 [WordSource::Constant(0), WordSource::Constant(id as u64)]
                     .into_iter()
-                    .chain((0..witness_words).map(WordSource::Witness))
+                    .chain((0..11).map(WordSource::Witness))
                     .collect(),
             ],
         )
     };
-    let component = Component {
-        witness_words,
-        initial,
-        layers,
-        residual: (0..out_bits)
-            .map(|j| AffineBit::wire(j).xor(AffineBit::wire(1600 + 64 * out_word + j)))
-            .collect(),
+    let input = initial
+        .chunks_exact(64)
+        .map(|bits| WordSource::Affine(bits.to_vec()));
+    left.push(
+        [
+            WordSource::Constant(0),
+            WordSource::Constant(PERMUTATION as u64),
+        ]
+        .into_iter()
+        .chain(input)
+        .chain((out_word..out_word + 25).map(WordSource::Witness))
+        .collect(),
+    );
+    Component {
+        witness_words: out_word + 25,
+        relation: crate::description::Relation::R1cs {
+            constraints: Default::default(),
+        },
         left,
         right,
-    };
-    (
-        component,
-        Function {
-            plan: None,
-            locals: Locals::None,
-        },
-    )
+    }
 }
 
-pub(super) fn build() -> (Program, Vec<Function>) {
-    let mut all = vec![batch_root(), batch(), batch_done(), verify()];
-    all.extend((0..4).map(chain));
-    all.extend([wots(), wots_block(), wots_done(), path(false), path(true)]);
-    all.extend((FIRST..=FINISH).map(formatter));
-    all.extend([keccak(false), keccak(true)]);
-    let (components, functions) = all.into_iter().unzip();
-    (
-        Program {
-            version: crate::PROTOCOL_VERSION,
-            entry: ROOT as u32,
-            components,
-        },
-        functions,
-    )
+pub(super) fn build() -> Program {
+    let mut components = vec![batch_root(), batch(), batch_done(), verify()];
+    components.extend((0..4).map(chain));
+    components.extend([wots(), wots_block(), wots_done(), path(false), path(true)]);
+    components.extend((FIRST..=FINISH).map(formatter));
+    components.extend([
+        sponge(false),
+        sponge(true),
+        crate::programs::keccak::callable_permutation(PERMUTATION),
+    ]);
+    Program {
+        version: crate::PROTOCOL_VERSION,
+        entry: ROOT as u32,
+        components,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn byte_checksum_accepts_exactly_the_nonoverflowing_sum() {
+        let mut b = Builder::new(0, 3);
+        check_digit_sum(
+            &mut b,
+            std::array::from_fn(|i| Word(0).bits().bit(i as u32)),
+            std::array::from_fn(|i| Word(1).bits().bit(i as u32)),
+            std::array::from_fn(|i| Word(2).bits().bit(i as u32)),
+        );
+        let component = b.finish().component;
+        let layer = component.local_r1cs().unwrap();
+        let [a, b, c] =
+            [&layer.left, &layer.right, &layer.add].map(|rows| WordSource::Affine(rows.clone()));
+        for prev in 0..=255 {
+            for digit in 0..=3 {
+                for sum in 0..=255 {
+                    let frame = [prev, digit, sum];
+                    assert_eq!(
+                        a.evaluate(&frame) & b.evaluate(&frame) == c.evaluate(&frame),
+                        prev + digit == sum,
+                        "{prev} + {digit} = {sum}"
+                    );
+                }
+            }
+        }
+    }
 }

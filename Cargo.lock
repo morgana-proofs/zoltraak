@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "aggregation"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 dependencies = [
  "claims",
  "fiat_shamir_prover",
@@ -25,7 +25,7 @@ dependencies = [
 [[package]]
 name = "allocator"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 dependencies = [
  "tikv-jemallocator",
 ]
@@ -43,7 +43,7 @@ dependencies = [
 [[package]]
 name = "claims"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 dependencies = [
  "lean_sphincs",
  "lean_xmss",
@@ -52,7 +52,7 @@ dependencies = [
 [[package]]
 name = "experimental_keccak_gkr"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 dependencies = [
  "experimental_parallel",
  "experimental_pcs",
@@ -65,7 +65,7 @@ dependencies = [
 [[package]]
 name = "experimental_lean_vm_core"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 dependencies = [
  "experimental_keccak_gkr",
  "experimental_parallel",
@@ -80,7 +80,7 @@ dependencies = [
 [[package]]
 name = "experimental_parallel"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 dependencies = [
  "libc",
 ]
@@ -88,7 +88,7 @@ dependencies = [
 [[package]]
 name = "experimental_pcs"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 dependencies = [
  "experimental_parallel",
  "experimental_primitives",
@@ -100,7 +100,7 @@ dependencies = [
 [[package]]
 name = "experimental_primitives"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 dependencies = [
  "experimental_parallel",
  "fiat_shamir_prover",
@@ -110,7 +110,7 @@ dependencies = [
 [[package]]
 name = "fiat_shamir_prover"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 dependencies = [
  "keccak256",
  "verifier",
@@ -125,7 +125,7 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 [[package]]
 name = "isa"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 dependencies = [
  "verifier",
 ]
@@ -139,12 +139,12 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 [[package]]
 name = "keccak256"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 
 [[package]]
 name = "lean_da"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 dependencies = [
  "keccak256",
  "stable_pcs",
@@ -156,7 +156,7 @@ dependencies = [
 [[package]]
 name = "lean_sphincs"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 dependencies = [
  "keccak256",
 ]
@@ -164,7 +164,7 @@ dependencies = [
 [[package]]
 name = "lean_xmss"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 dependencies = [
  "keccak256",
 ]
@@ -283,7 +283,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 [[package]]
 name = "stable_keccak_gkr"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 dependencies = [
  "fiat_shamir_prover",
  "stable_parallel",
@@ -296,7 +296,7 @@ dependencies = [
 [[package]]
 name = "stable_lean_vm_core"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 dependencies = [
  "fiat_shamir_prover",
  "isa",
@@ -311,12 +311,12 @@ dependencies = [
 [[package]]
 name = "stable_parallel"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 
 [[package]]
 name = "stable_pcs"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 dependencies = [
  "fiat_shamir_prover",
  "stable_parallel",
@@ -328,7 +328,7 @@ dependencies = [
 [[package]]
 name = "stable_primitives"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 dependencies = [
  "fiat_shamir_prover",
  "isa",
@@ -418,12 +418,12 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 [[package]]
 name = "verifier"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 
 [[package]]
 name = "zkdsl_compiler"
 version = "0.1.0"
-source = "git+https://github.com/morgana-proofs/leanVM?rev=43728bca6cfc589cff7c400f05775891d84f6ad0#43728bca6cfc589cff7c400f05775891d84f6ad0"
+source = "git+https://github.com/morgana-proofs/leanVM?rev=9f2d222a6ef7cc18530717ea45e81d01dc22d4cc#9f2d222a6ef7cc18530717ea45e81d01dc22d4cc"
 dependencies = [
  "isa",
  "keccak256",

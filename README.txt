@@ -1,59 +1,40 @@
-RCS
+Tiled RCS
 
-Recursive constraint systems over Boolean circuits, with one packed witness
-commitment. Components use affine A*B+C layers, ordinary calls, RAM and public
-read-once inputs. Proof verification is a sequence of oracle reductions ending
-in one WHIR opening. The current description and proof protocol is version 10.
+RCS proves executions of Boolean and native-word R1CS components with ordinary
+calls, public read-once inputs, RAM, and one optional Keccak-f[1600] component.
+The prover commits a single table of 64-bit words. The verifier checks the tiled
+reduction and opens that table with LeanVM's mixed WHIR and ringswitch protocol.
 
-The prover uses native 16-instance packs for generic components and the donor's
-512-instance kernels for exact 24-round Keccak components. Component and layer
-provers can be overridden without adding Send bounds to their owning objects.
+The XMSS application uses one standalone Keccak-f component for all of its
+hashes. Each valid signature makes 186 permutation calls. The component commits
+the round-12 midpoint and proves the two halves together.
 
 Build and check
 
-  RUSTFLAGS='-C target-cpu=native' cargo test --release --locked --all-features --all-targets
   cargo check --locked --no-default-features
-  cargo run --release --locked --example keccak_merkle -- 2
+  RUSTFLAGS='-C target-cpu=native' cargo test --release --locked --all-features --all-targets
+  cargo run --release --locked --example xmss -- --count 1 --known-answers
+  cargo run --locked --no-default-features --example program_domain -- xmss
 
-Rust 1.98.1 is selected by rust-toolchain.toml. LeanVM dependencies are pinned to
-https://github.com/morgana-proofs/leanVM at revision
-43728bca6cfc589cff7c400f05775891d84f6ad0. A local LeanVM checkout is unnecessary.
-Copied kernels and their licenses are recorded in src/kernels/UPSTREAM.
+The default prover feature enables witness generation and proof construction.
+A verifier-only application uses rcs::programs::xmss::verifier() to prepare
+the key once, then calls verify(statement, header, proof) for each batch.
+The program domain is computed during key preparation.
 
-Features
+Benchmarks
 
-  prover              Default: witness storage and the generic prover.
-  bench               XMSS examples use the donor Jemalloc allocator.
-  leanvm-comparison   Adds the matching LeanVM XMSS benchmark backend.
-  profile-verifier    Enables verifier tracing spans.
+  RUSTFLAGS='-C target-cpu=native' cargo build --release --locked --all-features --examples
+  target/release/examples/xmss --backend rcs --count 8 --threads 1 --repeats 3
+  target/release/examples/xmss --backend leanvm --count 8 --threads 1 --repeats 3
+  target/release/examples/verify_xmss --count 8 --repeats 5
+  python3 scripts/bench_xmss.py --output .local/xmss-comparison-new --counts 8 16 --threads 1 8 --fixtures 4 --repeats 3
 
-Without default features, the program description, compiler and verifier remain
-available. Program domains are generated offline and supplied to fixed verifier
-and prover configurations; verification does not serialize or hash the program.
+The rcs backend runs the tiled construction. The optional leanvm-comparison
+feature adds the upstream XMSS prover as a benchmark baseline. The bench
+feature enables its Jemalloc allocator. The profile-verifier feature enables
+phase timings. The comparison script runs matched fixtures and checks that
+proof bytes agree across repetitions and thread counts within each backend.
 
-Examples and benchmarks
-
-  keccak_merkle   End-to-end Keccak-256 Merkle tree proof.
-  xmss            Full private-signature XMSS batch proof and timings.
-  verify_xmss     Repeated verification and phase attribution.
-  program_domain  Offline domain generation for XMSS or a program JSON file.
-
-  RUSTFLAGS='-C target-cpu=native' cargo build --release --locked --all-features --example xmss
-  target/release/examples/xmss --count 16 --threads 8 --repeats 3
-  target/release/examples/xmss --backend leanvm --count 16 --threads 8 --repeats 3
-  python3 scripts/bench_xmss.py --output .local/xmss-comparison --counts 16 32 64 --threads 1 8 --fixtures 30 --repeats 3
-
-The comparison script runs matched fixtures sequentially in balanced, shuffled
-pairs. It verifies warmups, checks timed proof bytes and cross-thread hashes,
-and records raw samples and source/binary metadata. Times use Instant, with
-tracing and CPU affinity disabled by default.
-
-Documentation
-
-  docs/protocol.txt                Description format, reductions and kernels.
-  docs/xmss.txt                    XMSS components, witness flow and API.
-  docs/xmss-comparison-final.txt    Final comparison with LeanVM.
-
-Correctness tests cover generic Boolean maps, partial packs and blocks, padding,
-custom provers, tampered transcripts and witnesses, call/RAM/read-once semantics,
-Merkle proofs and the upstream XMSS verification-vector corpus.
+docs/protocol.txt describes the proof and the program interfaces.
+docs/xmss.txt describes signature dispatch and witness generation.
+src/kernels/UPSTREAM records the kernel sources and licenses.

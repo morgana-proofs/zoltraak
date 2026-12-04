@@ -1,132 +1,49 @@
-RCS batch leanXMSS verification
+Standalone XMSS verification
 
-The XMSS program has nineteen components: seventeen single-layer Boolean R1CS
-components, keccak_short and keccak_full. Both Keccak components declare the
-standard 24 rounds. Their separate output claims feed one shared 23-round core.
-The committed frames contain eleven words for keccak_short and seventy for
-keccak_full. Expected outputs are checked by affine exit maps.
+  let model = rcs::programs::xmss::XmssProgram::new()?;
+  let (statement, header, words) = model.solve(&claims, &signatures)?;
+  let proof = model.verifier.prove(&statement, &header, &words)?;
+  model.verifier.verify(&statement, &header, &proof)?;
 
-Interface and statement
+Verifier-only callers prepare the same key with rcs::programs::xmss::verifier().
+The public entry input is the batch length. Each public read-once cell holds
+one 32-byte public key and one 32-byte message, in that order, as eight
+little-endian words. Only the prover takes the signatures as inputs.
 
-  let model = rcs::programs::xmss::XmssProgram::new();
-  let verifier = rcs::Verifier::new(&model.program, model.domain())?;
-  let (statement, mut execution) = model.solve(&claims, &private_signatures)?;
-  let proof = rcs::prover::prove(&model.program, &statement, &mut execution)?;
-  verifier.verify(&statement, &proof)?;
+The program has 20 components. The first 17 handle the batch, signature,
+Winternitz chains, authentication paths and formatting. Two sponge adapters
+turn their requests into ordinary calls to the twentieth component, Keccak-f.
+The short adapter accepts the expected two-word digest. The full adapter
+absorbs a rate block into a 25-lane state and passes the result to the next
+formatter. Both call the same permutation with all 25 input and output lanes.
 
-Verifier-only applications use programs::xmss::program() and PROGRAM_DOMAIN.
-The domain is a fixed constant generated offline. Construct the Verifier once
-and reuse it; static wiring and layout metadata are prepared at construction.
+Signature flow
 
-Claim contains a 32-byte public key and a 32-byte message. Public input is the
-batch length. Read-once cell i contains the eight little-endian words of
-(public_key,message). Signatures are private witnesses allocated in the
-components that use their leaf index, randomizers, chain values and siblings.
-The program has no RAM, instruction pointer or opcode table. The RCS proof is
-not zero knowledge.
+  verify_batch walks the read-once cells in order.
+  verify_signature checks the bottom WOTS signature on the message, follows its
+    authentication path, then checks the top signature on the resulting root.
+  wots_root computes the message digest. Eight wots_block calls check its
+    digits and checksum and stream the chain endpoints into the leaf sponge.
+  path_next orders the current node and sibling by the leaf index and hashes
+    them. path_done binds the last node to the expected root.
 
-Scheme and component reuse
+Each of the two height-16 layers uses 58 two-bit WOTS+C chains with target digit
+sum 106. Each valid signature makes 136 chain, two message-digest, and 32 path
+permutations through the short adapter, plus 16 leaf-sponge permutations through
+the full adapter. This gives 186 calls independently of the message.
 
-The scheme matches the pinned lean_xmss implementation: two height-16 trees,
-16-byte nodes, 58 two-bit WOTS+C chains per layer, target digit sum 106, and six
-zero trailing digits. A valid layer takes 58*3-106=68 chain permutations,
-independently of the signed message. Native verification is an independent test
-oracle; the prover does not trust it as a substitute for circuit constraints.
+The solver walks each signature in machine words. A native Keccak-f call
+supplies both the hash result and the input and output lanes for its proof
+frame. The Winternitz controller packs its eight block selectors and nine
+two-bit digits into one word, then packs eight running checksum bytes into
+another. Its ninth checksum becomes the next block's input. The circuit
+checks the selectors, each addition and the final target of 106.
 
-Each valid signature uses 186 Keccak-f[1600] permutations:
+Workers return frames in signature order. Each permutation frame
+holds 25 expected output words followed by 25 input words. Packing adds the
+private 25-word round-12 midpoint, for 75 committed words per permutation.
+Both twelve-round halves are checked in one paired Keccak GKR.
 
-  keccak_short   170 calls: 136 chain, 2 message-digest and 32 path hashes.
-  keccak_full     16 calls: eight sponge rate blocks per WOTS leaf.
-
-Short hashes share one component. Leaf absorption and finalization share the
-other. No component embeds every chain or every sponge state. A wots_block
-handles one rate block's chain endpoints, giving sixteen reusable instances per
-signature. The rarely called controllers have small circuits or affine checks.
-
-Control flow
-
-  verify_batch(n)
-    batch_next(address,remaining) -> verify_signature(address), next batch
-    batch_done(address,0)
-  verify_signature(address)
-    read_once(address) -> public key and message
-    wots_root(message) -> bottom authentication path
-    wots_root(bottom root) -> top authentication path -> public-key root
-  wots_root
-    keccak_short(message), wots_block(block=0,digest,checksum=0)
-  wots_block
-    up to nine chain calls, leaf formatter, next block or wots_done
-  chain_0 / chain_1 / chain_2
-    keccak_short, next chain position
-  chain_3
-    compare chain endpoint
-  path_next / path_done
-    order current/sibling, keccak_short, advance level or compare root
-  leaf_first / leaf_carry / leaf_plain / leaf_finish
-    format seventeen rate words for keccak_full
-  keccak_full
-    join control and prior-state ports, permute, forward state
-  wots_done
-    check checksum=106, exhausted digits and final leaf prefix
-
-Each leaf has 120 message words: public parameters, domain address and 58 chain
-endpoints. The eight rate blocks consume 7,8,9,8,9,8,9,0 new chains. A pending
-word connects blocks that split an endpoint. Fourteen unused chain slots per
-layer call chain_3 with equal endpoints, adding no permutations.
-
-Control and state use ordinary call tuples with separate port arguments 0 and
-1. A token packs claim address, layer and block ordinal. The first formatter
-supplies the zero state; each full permutation supplies the next state port,
-and the last supplies wots_done. Control ports bind rate words, return IDs and
-successive tokens. Formatters do not copy the 25-word sponge state. The finite
-ordinal increases from zero to eight, so a disconnected state cycle cannot
-replace the initial zero state. Batch counters, chain positions and path levels
-have constrained bounds. Component IDs are tuple data, not host pointers.
-
-Witness and prover
-
-Independent signature jobs compute hashes natively and complete their small
-flat-circuit witnesses. Each returns Send frame lists. The caller merges them
-in signature order and attaches ordinary component provers. A fresh execution
-therefore preserves deterministic component instance order at every thread count.
-
-Generic components use native 16-instance caches; the exact Keccak components
-use the donor's bit-sliced 512-instance caches and heavy kernels. Their entry
-maps are evaluated separately, then states are pooled at sixteen-instance
-alignment. One shared GKR reduction reconciles the separate final-round queries.
-The original entry maps and shifted instance weights bind the terminal claim
-to each component's original committed words. Custom component provers can
-select the ordinary component reduction instead of the shared cache.
-
-The shared Keccak core, all built-in R1CS components, witness projections and
-committed-input openings expose common worker queues. Underfilled field-table
-passes partition by wire ranges. Opening folds use actual written pack counts
-and finish their low-instance contraction inside each job. These changes reuse
-the donor arithmetic, transposition and byte-map kernels.
-
-For n signatures the witness contains 8,165*n+5 live F64 words. Keccak contributes
-2,990*n words. The common cache has ceil(170*n/16)+n sixteen-instance packs.
-At 16/32/64 signatures it occupies 6/12/24 physical 512-instance blocks. Unused
-instance coordinates remain implicit in the argument.
-
-Checks and benchmarks
-
-Tests prove valid signatures, distinct tree indices, empty and parallel batches;
-reject altered public claims, invalid private signatures, corrupted hashes and
-routing tokens; and exercise non-Send component overrides. The complete upstream
-verification-vector corpus also checks tuple balance, control constraints and
-all shared Keccak frames against native verification.
-
-  RUSTFLAGS='-C target-cpu=native' cargo build --release --locked --all-features --example xmss --example verify_xmss
-  target/release/examples/xmss --count 16 --threads 8 --repeats 3
-  target/release/examples/xmss --backend leanvm --count 16 --threads 8 --repeats 3
-  target/release/examples/verify_xmss --count 8 --repeats 30
-  python3 scripts/bench_xmss.py --output .local/xmss-comparison --counts 16 32 64 --threads 1 8 --fixtures 30 --repeats 3
-
-Use --profile on xmss for diagnostic phase spans. Concurrent worker spans sum
-overlapping work and can distort witness-generation wall time through tracing
-locks; use ordinary solve_ms/total_ms samples for throughput comparisons.
-Fixtures are derived from native-valid known answers with distinct public roots.
-Fixture creation, compilation, serialization and verification are outside the
-primary timings. Signing is not measured. docs/xmss-comparison-final.txt records
-the final matched comparison, including proof checks and raw-artifact locations.
+tests/fixtures/xmss contains the upstream verification vectors. The tests
+compare native and proof verification, including malformed inputs, and check
+that changing the public statement, midpoint or output invalidates a proof.

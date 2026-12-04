@@ -1,8 +1,21 @@
 #![cfg(feature = "prover")]
 
-mod support;
 use rcs::compiler::{ComponentBuilder, Word};
-use rcs::prover::witness::DenseWitness;
+
+fn satisfied(component: &rcs::Component, words: &[u64]) -> bool {
+    let bit = |r: &rcs::description::AffineBit| {
+        r.terms.iter().fold(r.constant, |a, &i| {
+            a ^ (words[i as usize / 64] >> (i % 64) & 1 != 0)
+        })
+    };
+    let layer = component.local_r1cs().unwrap();
+    layer
+        .left
+        .iter()
+        .zip(&layer.right)
+        .zip(&layer.add)
+        .all(|((a, b), c)| bit(a) & bit(b) == bit(c))
+}
 
 #[test]
 fn flat_carry_constraints_match_unsigned_order_at_boundaries() {
@@ -21,10 +34,7 @@ fn flat_carry_constraints_match_unsigned_order_at_boundaries() {
         ] {
             let mut words = compiled.witness.allocate(&[a as u64, b as u64]);
             compiled.witness.complete(&mut words);
-            let witness = DenseWitness::new(words);
-            let valid = support::residuals(&compiled.component, &witness)
-                .iter()
-                .all(|&v| v == 0);
+            let valid = satisfied(&compiled.component, &words);
             assert_eq!(
                 valid,
                 if strict { a < b } else { a <= b },
@@ -43,8 +53,6 @@ fn timestamp_increment_rejects_wraparound() {
         let mut words = compiled.witness.allocate(&[t as u64]);
         compiled.witness.complete(&mut words);
         assert_eq!(next.read(&words), t.wrapping_add(1) as u64);
-        let witness = DenseWitness::new(words);
-        let residual = support::residuals(&compiled.component, &witness);
-        assert_eq!(residual.iter().all(|&v| v == 0), t != u32::MAX);
+        assert_eq!(satisfied(&compiled.component, &words), t != u32::MAX);
     }
 }

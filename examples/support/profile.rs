@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
 
@@ -13,29 +12,13 @@ pub struct Profile(Arc<Mutex<State>>);
 struct State {
     next: u64,
     names: HashMap<u64, &'static str>,
-    components: HashMap<u64, usize>,
     entered: HashMap<(std::thread::ThreadId, u64), Vec<Instant>>,
     totals: BTreeMap<&'static str, (usize, f64)>,
-    component_totals: BTreeMap<(usize, &'static str), (usize, f64)>,
-}
-#[derive(Default)]
-struct ComponentId(Option<usize>);
-impl Visit for ComponentId {
-    fn record_u64(&mut self, field: &Field, value: u64) {
-        if field.name() == "component_id" {
-            self.0 = Some(value as usize);
-        }
-    }
-    fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
 }
 impl Profile {
     pub fn report(&self) -> serde_json::Value {
         let state = self.0.lock().unwrap();
-        let mut report = serde_json::to_value(&state.totals).unwrap();
-        for (&(component, name), &total) in &state.component_totals {
-            report[format!("component/{component}/{name}")] = serde_json::json!(total);
-        }
-        report
+        serde_json::to_value(&state.totals).unwrap()
     }
 }
 impl Subscriber for Profile {
@@ -47,11 +30,6 @@ impl Subscriber for Profile {
         state.next += 1;
         let id = state.next;
         state.names.insert(id, attrs.metadata().name());
-        let mut component = ComponentId::default();
-        attrs.record(&mut component);
-        if let Some(component) = component.0 {
-            state.components.insert(id, component);
-        }
         Id::from_u64(id)
     }
     fn record(&self, _: &Id, _: &Record<'_>) {}
@@ -80,10 +58,5 @@ impl Subscriber for Profile {
         total.0 += 1;
         let elapsed = now.duration_since(started).as_secs_f64() * 1000.;
         total.1 += elapsed;
-        if let Some(&component) = state.components.get(&span.into_u64()) {
-            let total = state.component_totals.entry((component, name)).or_default();
-            total.0 += 1;
-            total.1 += elapsed;
-        }
     }
 }

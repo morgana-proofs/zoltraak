@@ -1,330 +1,411 @@
-use super::circuit::{self as c, Locals};
+use super::circuit as c;
 use super::{Claim, XmssProgram};
-use crate::compiler::Word;
-use crate::description::WordSource;
-use crate::prover::{
-    Execution,
-    witness::{ComponentWitness, DenseWitness},
-};
+use crate::verifier::{Header, pack_frames};
 use crate::{Error, Result, Statement};
 use lean_xmss::{LeanXmssSignature, internals as native};
 
-type Digest = [u8; 16];
+type Digest = [u64; 2];
+type State = [u64; 25];
 
-fn words(bytes: &[u8]) -> Vec<u64> {
-    bytes
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .map(|b| u64::from_le_bytes(*b))
-        .collect()
-}
-fn digest(state: &[u64]) -> Digest {
-    let mut out = [0; 16];
-    out[..8].copy_from_slice(&state[0].to_le_bytes());
-    out[8..].copy_from_slice(&state[1].to_le_bytes());
-    out
-}
-fn set(frame: &mut [u64], slots: &[Word], values: &[u64]) {
-    assert_eq!(slots.len(), values.len());
-    for (word, &value) in slots.iter().zip(values) {
-        frame[word.0 as usize] = value;
-    }
+fn words<const N: usize>(bytes: &[u8]) -> [u64; N] {
+    let (chunks, tail) = bytes.as_chunks::<8>();
+    assert!(tail.is_empty());
+    let chunks: &[[u8; 8]; N] = chunks.try_into().unwrap();
+    chunks.map(u64::from_le_bytes)
 }
 
-struct Solver<'a> {
-    model: &'a XmssProgram,
-    // Only these frames cross the worker boundary. Component provers stay local
-    // to the caller, following Execution::spawn_batch's existing contract.
-    frames: Vec<Vec<Box<dyn ComponentWitness + Send>>>,
+fn permute(mut state: State) -> State {
+    tracing::info_span!("Keccak evaluation").in_scope(|| keccak256::keccak_f(&mut state));
+    state
 }
-impl Solver<'_> {
-    fn new(model: &XmssProgram) -> Solver<'_> {
-        Solver {
-            model,
-            frames: (0..model.program.components.len())
-                .map(|_| Vec::new())
-                .collect(),
+
+fn short_input(pp: Digest, header: u64, payload: [u64; 6]) -> State {
+    let mut input = [0; 25];
+    input[..2].copy_from_slice(&pp);
+    input[2] = (header & ((1 << 37) - 1)) | (((header >> 37) & 0xff) << 55);
+    input[4..10].copy_from_slice(&payload);
+    input[6] ^= (header >> 45) & 0x3f;
+    input[10] = (header >> 51) & 1;
+    input[16] = 1 << 63;
+    input
+}
+
+#[derive(Clone, Copy)]
+struct Tree {
+    pp: Digest,
+    layer: u64,
+    epoch: u32,
+}
+
+impl Tree {
+    fn context(self) -> u64 {
+        u64::from(self.epoch) | (self.layer << 32)
+    }
+
+    fn header(self, index: u32, kind: u8) -> u64 {
+        u64::from(index) | (self.layer << 37) | (u64::from(kind) << 38)
+    }
+
+    fn leaf_address(self) -> u64 {
+        u64::from(self.epoch) | (self.layer << 55) | (u64::from(native::TWEAK_LEAF) << 56)
+    }
+
+    fn chain_context(self, ordinal: usize, position: usize) -> u64 {
+        self.context() | (((ordinal & 63) as u64) << 33) | ((position as u64) << 39)
+    }
+}
+
+struct Solver {
+    frames: Vec<Vec<Vec<u64>>>,
+}
+
+impl Solver {
+    fn new() -> Self {
+        Self {
+            frames: vec![Vec::new(); super::COMPONENT_NAMES.len()],
         }
     }
-    fn push(&mut self, id: usize, frame: Vec<u64>) {
-        self.frames[id].push(Box::new(DenseWitness::new(frame)));
+
+    fn short(&mut self, pp: Digest, header: u64, payload: [u64; 6]) -> Digest {
+        let input = short_input(pp, header, payload);
+        let output = permute(input);
+        self.frames[c::SHORT].push([pp.as_slice(), &[header], &payload, &output].concat());
+        self.frames[c::PERMUTATION].push([output, input].concat());
+        [output[0], output[1]]
     }
-    fn frame(&self, id: usize, args: &[u64]) -> Vec<u64> {
-        match &self.model.functions[id].plan {
-            Some(plan) => plan.allocate(args),
-            None => args.to_vec(),
+
+    fn chain_end(&mut self, tree: Tree, ordinal: usize, end: Digest) {
+        let context = tree.chain_context(ordinal, 3);
+        self.frames[c::CHAIN + 3].push([tree.pp.as_slice(), &[context], &end, &end].concat());
+    }
+
+    fn chain(&mut self, tree: Tree, ordinal: usize, from: usize, value: Digest) -> Digest {
+        let base_header = tree.header(tree.epoch, native::TWEAK_CHAIN) | ((ordinal as u64) << 45);
+        let header = |position: usize| base_header | ((position as u64) << 43);
+        let mut route = [[0; 2]; 4];
+        route[from] = value;
+        for position in from..3 {
+            let [lo, hi] = route[position];
+            route[position + 1] = self.short(tree.pp, header(position), [lo, hi, 0, 0, 1, 0]);
         }
-    }
-    fn complete(&self, id: usize, frame: &mut [u64]) {
-        if let Some(plan) = &self.model.functions[id].plan {
-            plan.complete(frame);
+        let end = route[3];
+        for position in from..3 {
+            let context = tree.chain_context(ordinal, position);
+            let next_context = tree.chain_context(ordinal, position + 1);
+            self.frames[c::CHAIN + position].push(
+                [
+                    tree.pp.as_slice(),
+                    &[context],
+                    &route[position],
+                    &end,
+                    &route[position + 1],
+                    &[header(position), next_context],
+                ]
+                .concat(),
+            );
         }
+        self.chain_end(tree, ordinal, end);
+        end
     }
-    fn calls(&self, id: usize, frame: &[u64]) -> Vec<(usize, Vec<u64>)> {
-        let read = |source: &WordSource| source.evaluate(frame);
-        self.model.program.components[id]
-            .left
-            .iter()
-            .map(|port| {
-                assert_eq!(read(&port[0]), 0);
-                (
-                    read(&port[1]) as usize,
-                    port[2..].iter().map(read).collect(),
-                )
-            })
-            .collect()
-    }
-    fn add(&mut self, id: usize, mut frame: Vec<u64>) {
-        self.complete(id, &mut frame);
-        // The controller already holds the native hash result. Materialize its
-        // common short-permutation frame from the actual circuit call, avoiding
-        // a second implementation of the address and padding conventions.
-        for (target, args) in self.calls(id, &frame) {
-            if target == c::SHORT {
-                let mut words = args;
-                words.resize(
-                    self.model.program.components[target].witness_words as usize,
-                    0,
-                );
-                self.push(target, words);
+
+    fn leaf_sponge(&mut self, tree: Tree, token: u64, ends: &[Digest; 58]) -> State {
+        // P | leaf address | 58 endpoints, followed by Keccak's pad10*1.
+        let mut blocks = [[0; 17]; c::FORMATTERS.len()];
+        let padded = blocks.as_flattened_mut();
+        let end = 4 + ends.as_flattened().len();
+        padded[..2].copy_from_slice(&tree.pp);
+        padded[2] = tree.leaf_address();
+        padded[4..end].copy_from_slice(ends.as_flattened());
+        padded[end] = 1;
+        *padded.last_mut().unwrap() |= 1 << 63;
+        let mut state = [0; 25];
+        for (block, rate) in blocks.iter().enumerate() {
+            let token = token + block as u64;
+            let return_to = c::sponge_return(block) as u64;
+            let mut input = state;
+            for (lane, &word) in input.iter_mut().zip(rate) {
+                *lane ^= word;
             }
+            let output = permute(input);
+            self.frames[c::FULL]
+                .push([&[return_to, token, token + 1][..], &state, rate, &output].concat());
+            self.frames[c::PERMUTATION].push([output, input].concat());
+            state = output;
         }
-        self.push(id, frame);
+        state
+    }
+
+    fn wots_blocks(
+        &mut self,
+        tree: Tree,
+        token: u64,
+        mut remaining: u128,
+        values: &[Digest; 58],
+        ends: &[Digest; 58],
+        state: State,
+    ) {
+        let mut checksum = 0u8;
+        let mut pending = 0;
+        let leaf = &state[..2];
+        for (block, &formatter) in c::FORMATTERS.iter().enumerate() {
+            let token = token + block as u64;
+            let start = c::CHAIN_STARTS[block];
+            let count = c::CHAIN_COUNTS[block];
+            let mut block_values = [[0; 2]; 9];
+            let mut block_ends = [[0; 2]; 9];
+            block_values[..count].copy_from_slice(&values[start..start + count]);
+            block_ends[..count].copy_from_slice(&ends[start..start + count]);
+            let return_to = c::sponge_return(block) as u64;
+            let mut format_frame = [
+                &[token, token + 1, return_to][..],
+                &tree.pp,
+                &[tree.context(), pending],
+                block_ends.as_flattened(),
+            ]
+            .concat();
+            if formatter == c::FIRST {
+                format_frame.push(tree.leaf_address());
+            }
+            self.frames[formatter].push(format_frame);
+
+            let control = [
+                token,
+                tree.pp[0],
+                tree.pp[1],
+                tree.context(),
+                remaining as u64,
+                (remaining >> 64) as u64,
+                u64::from(checksum),
+                pending,
+            ];
+            let digits = remaining as u64 & ((1 << (2 * count)) - 1);
+            let mut prefixes = [0; 8];
+            let mut calls = [[0; 2]; 9];
+            for (slot, call) in calls.iter_mut().enumerate() {
+                let digit = ((digits >> (2 * slot)) & 3) as u8;
+                checksum += digit;
+                if let Some(prefix) = prefixes.get_mut(slot) {
+                    *prefix = checksum;
+                }
+                let position = if slot < count { usize::from(digit) } else { 3 };
+                *call = [
+                    tree.chain_context(start + slot, position),
+                    (c::CHAIN + position) as u64,
+                ];
+            }
+            let checksums = [
+                (1 << block) | (digits << 8),
+                u64::from_le_bytes(prefixes),
+                u64::from(checksum),
+            ];
+            remaining >>= 2 * count;
+            pending = match formatter {
+                c::FIRST => block_ends[6][1],
+                c::PLAIN => block_ends[8][1],
+                _ => 0,
+            };
+            let next = c::block_successor(block) as u64;
+            let outputs = [
+                remaining as u64,
+                (remaining >> 64) as u64,
+                pending,
+                token + 1,
+                next,
+                formatter as u64,
+                return_to,
+            ];
+            self.frames[c::WOTS_BLOCK].push(
+                [
+                    control.as_slice(),
+                    leaf,
+                    block_values.as_flattened(),
+                    block_ends.as_flattened(),
+                    &checksums,
+                    calls.as_flattened(),
+                    &outputs,
+                ]
+                .concat(),
+            );
+        }
+        self.frames[c::WOTS_DONE].push(
+            [
+                &[
+                    token + 8,
+                    tree.pp[0],
+                    tree.pp[1],
+                    tree.context(),
+                    remaining as u64,
+                    (remaining >> 64) as u64,
+                    u64::from(checksum),
+                    pending,
+                ][..],
+                leaf,
+                &state,
+            ]
+            .concat(),
+        );
     }
 
     fn wots(
         &mut self,
         address: usize,
-        pp: &Digest,
-        layer: usize,
-        e: u32,
-        message: &[u8],
+        tree: Tree,
+        message: [u64; 4],
         signature: &native::LayerSignature,
     ) -> Digest {
-        let context = u64::from(e) | ((layer as u64) << 32);
-        let encoded = tracing::info_span!("Keccak evaluation")
-            .in_scope(|| native::message_digest(pp, layer, e, signature.randomizer(), message));
-        let codeword = std::array::from_fn::<_, 58, _>(|i| (encoded[i / 4] >> (2 * (i % 4))) & 3);
-        let mut routes = Vec::with_capacity(58);
-        let mut ends = [[0; 16]; 58];
-        for i in 0..58 {
-            let from = codeword[i] as usize;
-            let mut route = vec![signature.chain_values()[i]];
-            for step in from..3 {
-                route.push(
-                    tracing::info_span!("Keccak evaluation").in_scope(|| {
-                        native::chain(pp, layer, e, i, step, 1, *route.last().unwrap())
-                    }),
-                );
-            }
-            ends[i] = *route.last().unwrap();
-            routes.push(route);
-        }
-        let mut control = vec![(address as u64) << 5 | (layer as u64) << 4];
-        control.extend(words(pp));
-        control.push(context);
-        control.extend(words(&encoded));
-        control.extend([0; 4]); // checksum, pending word, expected leaf.
-        let mut state = [0u64; 25];
-        let mut blocks = Vec::with_capacity(8);
-        for block in 0..8 {
-            let mut frame = self.frame(c::WOTS_BLOCK, &control);
-            let Locals::WotsBlock {
-                values,
-                ends: end_slots,
-            } = &self.model.functions[c::WOTS_BLOCK].locals
-            else {
-                unreachable!()
-            };
-            let start = c::CHAIN_STARTS[block];
-            let count = c::CHAIN_COUNTS[block];
-            set(
-                &mut frame,
-                &values[..2 * count],
-                &words(signature.chain_values()[start..start + count].as_flattened()),
-            );
-            set(
-                &mut frame,
-                &end_slots[..2 * count],
-                &words(ends[start..start + count].as_flattened()),
-            );
-            self.complete(c::WOTS_BLOCK, &mut frame);
-            let calls = self.calls(c::WOTS_BLOCK, &frame);
-            // Slots outside this block's message are terminal, equal-value
-            // chain calls. They introduce no permutations or signature words.
-            for (target, args) in &calls[count..9] {
-                assert_eq!(*target, c::CHAIN + 3);
-                self.add(*target, self.frame(*target, args));
-            }
-            let (formatter, args) = &calls[10];
-            assert_eq!(*formatter, c::FORMATTERS[block]);
-            assert_eq!(args[0], 0);
-            let mut format_frame = self.frame(*formatter, &args[1..]);
-            self.complete(*formatter, &mut format_frame);
-            let permutation = self.calls(*formatter, &format_frame).remove(0);
-            assert_eq!((permutation.0, permutation.1[0]), (c::FULL, 0));
-            let args = &permutation.1;
-            let mut permutation_frame = args[1..4].to_vec();
-            permutation_frame.extend(state);
-            permutation_frame.extend_from_slice(&args[4..]);
-            for (out, &rate) in state.iter_mut().zip(&args[4..]) {
-                *out ^= rate;
-            }
-            tracing::info_span!("Keccak evaluation").in_scope(|| keccak256::keccak_f(&mut state));
-            permutation_frame.extend(state);
-            permutation_frame.resize(
-                self.model.program.components[c::FULL].witness_words as usize,
-                0,
-            );
-            self.push(c::FULL, permutation_frame);
-            self.add(*formatter, format_frame);
-            assert_eq!(calls[9].1[0], 0);
-            control = calls[9].1[1..].to_vec();
-            blocks.push(frame);
-        }
-        let leaf = digest(&state);
-        let leaf_words = words(&leaf);
-        for mut frame in blocks {
-            frame[8..10].copy_from_slice(&leaf_words);
-            self.add(c::WOTS_BLOCK, frame);
-        }
-        control[8..10].copy_from_slice(&leaf_words);
-        let mut done = self.frame(c::WOTS_DONE, &control);
-        let Locals::State { state: slots } = &self.model.functions[c::WOTS_DONE].locals else {
-            unreachable!()
-        };
-        set(&mut done, slots, &state);
-        self.add(c::WOTS_DONE, done);
-
-        let mut args = vec![address as u64];
-        args.extend(words(pp));
-        args.push(context);
-        args.extend(words(message));
-        args.resize(8, 0);
-        args.extend(leaf_words);
-        let mut root = self.frame(c::WOTS, &args);
-        let Locals::Wots { randomizer, digest } = &self.model.functions[c::WOTS].locals else {
-            unreachable!()
-        };
-        set(&mut root, randomizer, &words(signature.randomizer()));
-        set(&mut root, digest, &words(&encoded));
-        self.add(c::WOTS, root);
-
-        for i in 0..58 {
-            let start = codeword[i] as usize;
-            for (offset, value) in routes[i].iter().enumerate() {
-                let position = start + offset;
-                let ctx = context | ((i as u64) << 33) | ((position as u64) << 39);
-                let mut args = words(pp);
-                args.push(ctx);
-                args.extend(words(value));
-                args.extend(words(&ends[i]));
-                let mut frame = self.frame(c::CHAIN + position, &args);
-                if position < 3 {
-                    let Locals::Chain { next } = &self.model.functions[c::CHAIN + position].locals
-                    else {
-                        unreachable!()
-                    };
-                    set(&mut frame, next, &words(&routes[i][offset + 1]));
-                }
-                self.add(c::CHAIN + position, frame);
+        let token = (address as u64) << 5 | tree.layer << 4;
+        let randomizer: Digest = words(signature.randomizer());
+        let header =
+            tree.header(tree.epoch, native::TWEAK_MSG) | (u64::from(tree.layer == 0) << 51);
+        let low = [message[2], message[3], randomizer[0], randomizer[1]];
+        let high = [randomizer[0], randomizer[1], 1, 0];
+        let lanes = if tree.layer == 0 { low } else { high };
+        let first_perm = self.frames[c::PERMUTATION].len();
+        let encoded = self.short(
+            tree.pp,
+            header,
+            [
+                message[0], message[1], lanes[0], lanes[1], lanes[2], lanes[3],
+            ],
+        );
+        let digits = u128::from(encoded[0]) | (u128::from(encoded[1]) << 64);
+        // Unused controller slots call the terminal chain with equal zero values.
+        for (&start, &count) in c::CHAIN_STARTS.iter().zip(&c::CHAIN_COUNTS) {
+            for slot in count..9 {
+                self.chain_end(tree, start + slot, [0; 2]);
             }
         }
+        let values = signature.chain_values().map(|bytes| words(&bytes));
+        let ends = std::array::from_fn(|i| {
+            self.chain(tree, i, ((digits >> (2 * i)) & 3) as usize, values[i])
+        });
+        let state = self.leaf_sponge(tree, token, &ends);
+        // Preserve instance order: the eight leaf permutations precede the short
+        // hashes in the committed column. Only Vec handles move here.
+        self.frames[c::PERMUTATION][first_perm..].rotate_right(c::FORMATTERS.len());
+        self.wots_blocks(tree, token, digits, &values, &ends, state);
+        let leaf = [state[0], state[1]];
+        let selects: [[u64; 2]; 4] = std::array::from_fn(|i| [low[i] ^ lanes[i], lanes[i]]);
+        self.frames[c::WOTS].push(
+            [
+                &[address as u64][..],
+                &tree.pp,
+                &[tree.context()],
+                &message,
+                &leaf,
+                &randomizer,
+                &encoded,
+                &[header],
+                selects.as_flattened(),
+                &[token],
+            ]
+            .concat(),
+        );
         leaf
     }
 
     fn path(
         &mut self,
-        pp: &Digest,
-        layer: usize,
-        e: u32,
-        leaf: Digest,
-        siblings: &[Digest; 16],
+        tree: Tree,
+        mut value: Digest,
+        siblings: &[[u8; 16]; 16],
         expected: Option<Digest>,
     ) -> Digest {
-        let (mut index, mut value) = (e, leaf);
-        let mut steps = Vec::with_capacity(16);
+        let first_step = self.frames[c::PATH].len();
+        let mut index = tree.epoch;
         for (level, sibling) in siblings.iter().enumerate() {
-            let children = if index & 1 == 0 {
-                [value, *sibling]
+            let sibling: Digest = words(sibling);
+            let (left, right) = if index & 1 == 0 {
+                (value, sibling)
             } else {
-                [*sibling, value]
+                (sibling, value)
             };
-            let next = tracing::info_span!("Keccak evaluation").in_scope(|| {
-                native::th(
-                    pp,
-                    &native::tweak(
-                        native::TWEAK_NODE,
-                        native::layer_hi(layer, (level + 1) as u32),
-                        index >> 1,
-                    ),
-                    children.as_flattened(),
-                )
-            });
-            steps.push((index, value, *sibling, next));
+            let level = level as u64;
+            let context = u64::from(index) | (tree.layer << 32) | (level << 33);
             index >>= 1;
+            let next_context = u64::from(index) | (tree.layer << 32) | ((level + 1) << 33);
+            let header = tree.header(index, native::TWEAK_NODE) | ((level + 1) << 32);
+            let next = self.short(
+                tree.pp,
+                header,
+                [left[0], left[1], right[0], right[1], 1, 0],
+            );
+            let target = if level == 15 { c::PATH_DONE } else { c::PATH };
+            // The circuit stores the shared swap mask for each pair of lanes
+            // and the three nontrivial carries of the four-bit level increment.
+            let carries = (level & !(level + 1)) >> 1;
+            let swap: [[u64; 3]; 2] =
+                std::array::from_fn(|i| [value[i] ^ left[i], left[i], right[i]]);
+            self.frames[c::PATH].push(
+                [
+                    tree.pp.as_slice(),
+                    &[context],
+                    &value,
+                    &[0; 2],
+                    &sibling,
+                    swap.as_flattened(),
+                    &[carries, next_context],
+                    &next,
+                    &[header, target as u64],
+                ]
+                .concat(),
+            );
             value = next;
         }
-        let expected = expected.unwrap_or(value);
-        for (level, (index, current, sibling, next)) in steps.into_iter().enumerate() {
-            let context = u64::from(index) | ((layer as u64) << 32) | ((level as u64) << 33);
-            let mut args = words(pp);
-            args.push(context);
-            args.extend(words(&current));
-            args.extend(words(&expected));
-            let mut frame = self.frame(c::PATH, &args);
-            let Locals::Path {
-                sibling: slots,
-                next: next_slots,
-            } = &self.model.functions[c::PATH].locals
-            else {
-                unreachable!()
-            };
-            set(&mut frame, slots, &words(&sibling));
-            set(&mut frame, next_slots, &words(&next));
-            self.add(c::PATH, frame);
+        let root = expected.unwrap_or(value);
+        for frame in &mut self.frames[c::PATH][first_step..] {
+            frame[5..7].copy_from_slice(&root);
         }
-        let context = u64::from(e >> 16) | ((layer as u64) << 32) | (16u64 << 33);
-        let mut args = words(pp);
-        args.push(context);
-        args.extend(words(&value));
-        args.extend(words(&expected));
-        let frame = self.frame(c::PATH_DONE, &args);
-        self.add(c::PATH_DONE, frame);
+        let context = u64::from(index) | (tree.layer << 32) | (16 << 33);
+        self.frames[c::PATH_DONE].push([tree.pp.as_slice(), &[context], &value, &root].concat());
         value
     }
 
     fn verify(&mut self, address: usize, claim: &Claim, signature: &LeanXmssSignature) {
-        let pp: Digest = claim.public_key[16..].try_into().unwrap();
-        let root: Digest = claim.public_key[..16].try_into().unwrap();
+        let key: [u64; 4] = words(&claim.public_key);
+        let message = words(&claim.message);
         let index = signature.leaf_index();
-        let bottom = native::sig_bottom(signature);
-        let top = native::sig_top(signature);
-        let bottom_leaf = self.wots(address, &pp, 0, index, &claim.message, bottom);
-        let bottom_root = self.path(&pp, 0, index, bottom_leaf, bottom.path(), None);
-        let top_leaf = self.wots(address, &pp, 1, index >> 16, &bottom_root, top);
-        self.path(&pp, 1, index >> 16, top_leaf, top.path(), Some(root));
-        let mut frame = self.frame(c::VERIFY, &[address as u64]);
-        let Locals::Verify {
-            public_key,
-            message,
-            index: slot,
-            bottom_leaf: bl,
-            bottom_root: br,
-            top_leaf: tl,
-        } = &self.model.functions[c::VERIFY].locals
-        else {
-            unreachable!()
+        let bottom = Tree {
+            pp: [key[2], key[3]],
+            layer: 0,
+            epoch: index,
         };
-        set(&mut frame, public_key, &words(&claim.public_key));
-        set(&mut frame, message, &words(&claim.message));
-        set(&mut frame, &[*slot], &[u64::from(index)]);
-        set(&mut frame, bl, &words(&bottom_leaf));
-        set(&mut frame, br, &words(&bottom_root));
-        set(&mut frame, tl, &words(&top_leaf));
-        self.add(c::VERIFY, frame);
+        let top = Tree {
+            layer: 1,
+            epoch: index >> 16,
+            ..bottom
+        };
+        let bottom_sig = native::sig_bottom(signature);
+        let top_sig = native::sig_top(signature);
+        let bottom_leaf = self.wots(address, bottom, message, bottom_sig);
+        let bottom_root = self.path(bottom, bottom_leaf, bottom_sig.path(), None);
+        let top_leaf = self.wots(
+            address,
+            top,
+            [bottom_root[0], bottom_root[1], 0, 0],
+            top_sig,
+        );
+        self.path(top, top_leaf, top_sig.path(), Some([key[0], key[1]]));
+        self.frames[c::VERIFY].push(
+            [
+                &[address as u64][..],
+                &key,
+                &message,
+                &[u64::from(index)],
+                &bottom_leaf,
+                &bottom_root,
+                &top_leaf,
+                &[top.context()],
+            ]
+            .concat(),
+        );
     }
+}
+
+// The batch adder stores its 32-bit result and the carry out of each bit.
+fn increment_frame(value: u32) -> u64 {
+    let next = value + 1;
+    u64::from(next) | (u64::from(value & !next) << 32)
 }
 
 impl XmssProgram {
@@ -334,77 +415,162 @@ impl XmssProgram {
         &self,
         claims: &[Claim],
         signatures: &[LeanXmssSignature],
-    ) -> Result<(Statement, Execution)> {
+    ) -> Result<(Statement, Header, Vec<u64>)> {
+        let (statement, frames) = self.solve_frames(claims, signatures)?;
+        let (header, words) = pack_frames(self.verifier.program(), &frames, vec![])?;
+        Ok((statement, header, words))
+    }
+
+    /// Generate per-component frames in signature order, before witness packing.
+    pub fn solve_frames(
+        &self,
+        claims: &[Claim],
+        signatures: &[LeanXmssSignature],
+    ) -> Result<(Statement, Vec<Vec<Vec<u64>>>)> {
         let _span = tracing::info_span!("Solve XMSS").entered();
-        if claims.len() != signatures.len() || claims.len() > u32::MAX as usize {
+        let total = claims.len();
+        if total != signatures.len() || total > u32::MAX as usize {
             return Err(Error::Statement("XMSS batch shape"));
         }
-        let mut solver = Solver::new(self);
-        let mut root = solver.frame(c::ROOT, &[claims.len() as u64]);
-        let Locals::Root { done } = &self.functions[c::ROOT].locals else {
-            unreachable!()
-        };
-        done.write(&mut root, claims.is_empty() as u64);
-        solver.add(c::ROOT, root);
+        let mut solver = Solver::new();
+        let root_target = if total == 0 { c::BATCH_DONE } else { c::BATCH };
+        solver.frames[c::ROOT].push(vec![
+            total as u64,
+            u64::from(total == 0),
+            root_target as u64,
+        ]);
+        solver.frames[c::BATCH_DONE].push(vec![total as u64, 0]);
         let dispatcher = tracing::dispatcher::get_default(Clone::clone);
         let mut batches = tracing::info_span!("XMSS signatures").in_scope(|| {
-            // The donor collector returns results in input order, independently
-            // of which worker finishes first. No cryptographic kernel changes.
-            parallel::map_collect(claims.len(), |i| {
+            parallel::map_collect(total, |address| {
                 tracing::dispatcher::with_default(&dispatcher, || {
-                    let mut solver = Solver::new(self);
-                    let mut frame = solver.frame(c::BATCH, &[i as u64, (claims.len() - i) as u64]);
-                    let Locals::Batch { remaining, done } = &self.functions[c::BATCH].locals else {
-                        unreachable!()
+                    let mut solver = Solver::new();
+                    let remaining = (total - address - 1) as u32;
+                    let target = if remaining == 0 {
+                        c::BATCH_DONE
+                    } else {
+                        c::BATCH
                     };
-                    frame[remaining.0 as usize] = (claims.len() - i - 1) as u64;
-                    done.write(&mut frame, (i + 1 == claims.len()) as u64);
-                    solver.add(c::BATCH, frame);
-                    solver.verify(i, &claims[i], &signatures[i]);
+                    solver.frames[c::BATCH].push(vec![
+                        address as u64,
+                        u64::from(remaining) + 1,
+                        u64::from(remaining),
+                        increment_frame(remaining),
+                        increment_frame(address as u32),
+                        address as u64 + 1,
+                        u64::from(remaining == 0),
+                        target as u64,
+                    ]);
+                    solver.verify(address, &claims[address], &signatures[address]);
                     solver.frames
                 })
             })
         });
-        let frame = solver.frame(c::BATCH_DONE, &[claims.len() as u64, 0]);
-        solver.add(c::BATCH_DONE, frame);
-        let mut execution = Execution::new(&self.compiled);
         tracing::info_span!("XMSS merge").in_scope(|| {
-            for (component, (state, header)) in execution
-                .components
-                .iter_mut()
-                .zip(solver.frames)
-                .enumerate()
-            {
-                // Fresh execution: no prepared provider or cache to invalidate.
-                // Root/done have distinct components from all signature frames.
-                state.instances.reserve_exact(
-                    header.len() + batches.iter().map(|b| b[component].len()).sum::<usize>(),
-                );
-                state.instances.extend(
-                    header
-                        .into_iter()
-                        .chain(batches.iter_mut().flat_map(|b| b[component].drain(..)))
-                        .map(|w| -> Box<dyn ComponentWitness> { w }),
-                );
+            for (id, instances) in solver.frames.iter_mut().enumerate() {
+                instances.reserve(batches.iter().map(|batch| batch[id].len()).sum());
+                for batch in &mut batches {
+                    instances.append(&mut batch[id]);
+                }
             }
         });
-        let counts = execution
-            .components
+        let counts = solver
+            .frames
             .iter()
-            .map(|s| {
-                u32::try_from(s.instances.len())
-                    .map_err(|_| Error::Statement("XMSS component count"))
+            .map(|rows| {
+                u32::try_from(rows.len()).map_err(|_| Error::Statement("XMSS component count"))
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Result<_>>()?;
         let statement = Statement {
             counts,
-            public_input: vec![claims.len() as u64],
-            initial_ram: Vec::new(),
-            final_ram: Vec::new(),
+            public_input: vec![total as u64],
+            initial_ram: vec![],
+            final_ram: vec![],
             read_once: claims.iter().map(Claim::words).collect(),
             log_inv_rate: 1,
         };
-        self.compiled.layout(&statement)?;
-        Ok((statement, execution))
+        Ok((statement, solver.frames))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::description::{AffineBit, WordSource};
+
+    #[test]
+    fn wots_block_binds_the_selected_tag_and_forwarded_words() {
+        let tree = Tree {
+            pp: [5, 7],
+            layer: 1,
+            epoch: 123,
+        };
+        let ends = std::array::from_fn(|i| [i as u64, !(i as u64)]);
+        let mut solver = Solver::new();
+        solver.wots_blocks(
+            tree,
+            16,
+            0xbeef_dead_1029_febc_5a65_7890_7654_3210,
+            &[[0; 2]; 58],
+            &ends,
+            [0; 25],
+        );
+        let program = super::super::program();
+        let component = &program.components[c::WOTS_BLOCK];
+        let rows = component.local_r1cs().unwrap();
+        let satisfied = |frame: &[u64]| {
+            let bit = |row: &AffineBit| {
+                row.terms.iter().fold(row.constant, |v, &i| {
+                    v ^ (frame[i as usize / 64] >> (i % 64) & 1 != 0)
+                })
+            };
+            rows.left
+                .iter()
+                .zip(&rows.right)
+                .zip(&rows.add)
+                .all(|((a, b), c)| bit(a) & bit(b) == bit(c))
+        };
+        // Nine chain calls precede the control call. Its arguments 4..8
+        // carry the shifted digest, outgoing checksum and pending sponge lane.
+        let next_args = &component.left[9][3..];
+        for (block, frame) in solver.frames[c::WOTS_BLOCK].iter_mut().enumerate() {
+            for tag in 0..8 {
+                frame[0] = 16 + tag;
+                assert_eq!(satisfied(frame), tag as usize == block);
+            }
+            frame[0] = 16 + block as u64;
+            for source in &next_args[4..8] {
+                let WordSource::Witness(word) = *source else {
+                    unreachable!()
+                };
+                for mask in [1, 1 << 63] {
+                    frame[word as usize] ^= mask;
+                    assert!(!satisfied(frame));
+                    frame[word as usize] ^= mask;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_hash_lanes_match_the_affine_call_on_every_basis_bit() {
+        let program = super::super::program();
+        let port = &program.components[c::SHORT].left[0][2..27];
+        let check = |words: [u64; 9]| {
+            let input = short_input(
+                [words[0], words[1]],
+                words[2],
+                words[3..].try_into().unwrap(),
+            );
+            for (lane, source) in input.into_iter().zip(port) {
+                assert_eq!(lane, source.evaluate(&words));
+            }
+        };
+        check([0; 9]);
+        for i in 0..9 * 64 {
+            let mut words = [0; 9];
+            words[i / 64] = 1 << (i % 64);
+            check(words);
+        }
     }
 }

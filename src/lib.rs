@@ -8,6 +8,7 @@ pub mod boolean;
 pub mod claims;
 pub mod compiler;
 pub mod description;
+pub mod dsl;
 pub mod error;
 pub mod gkr_layout;
 pub mod programs;

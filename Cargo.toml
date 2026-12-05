@@ -39,6 +39,14 @@ required-features = ["prover"]
 name = "verify_xmss"
 required-features = ["bench", "profile-verifier"]
 
+[[example]]
+name = "xmss_witness"
+required-features = ["bench"]
+
+[[example]]
+name = "aggregate_witness"
+required-features = ["bench"]
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

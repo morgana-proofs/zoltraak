@@ -4,6 +4,41 @@
 mod fixture;
 
 use rcs::programs::xmss::XmssProgram;
+
+#[test]
+fn dsl_batches_visit_the_same_components_and_permutations() {
+    parallel::set_num_threads(4);
+    let reference = XmssProgram::new().unwrap();
+    let dsl = rcs::programs::xmss::dsl::XmssProgram::new().unwrap();
+    let (claims, signatures): (Vec<_>, Vec<_>) = fixture::batch_from(51, 17).into_iter().unzip();
+    let perm = reference
+        .program
+        .components
+        .iter()
+        .position(|c| c.is_keccak())
+        .unwrap();
+    for n in [0, 1, 5, 16, 17] {
+        let (expected, mut reference_rows) = reference
+            .solve_frames(&claims[..n], &signatures[..n])
+            .unwrap();
+        let (statement, mut rows) = dsl.solve_frames(&claims[..n], &signatures[..n]).unwrap();
+        assert_eq!(statement, expected);
+        let (header, words) =
+            rcs::verifier::pack_frames(dsl.verifier.program(), &rows, vec![]).unwrap();
+        rows[perm].sort_unstable();
+        reference_rows[perm].sort_unstable();
+        assert_eq!(rows[perm], reference_rows[perm]);
+        if n == 0 || n == 17 {
+            let proof = dsl.verifier.prove(&statement, &header, &words).unwrap();
+            dsl.verifier.verify(&statement, &header, &proof).unwrap();
+            if n > 0 {
+                let mut wrong = statement;
+                wrong.read_once[n - 1][4] ^= 1;
+                assert!(dsl.verifier.verify(&wrong, &header, &proof).is_err());
+            }
+        }
+    }
+}
 #[test]
 fn signature_jobs_preserve_component_prefixes_and_bind_the_entire_batch() {
     parallel::set_num_threads(4);

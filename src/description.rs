@@ -1,6 +1,7 @@
 //! Component relations, public statements and source program validation.
 //! JSON is the interchange format; serializing this structure is canonical.
 
+pub(crate) mod projection;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 
@@ -84,15 +85,28 @@ pub struct Component {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", deny_unknown_fields)]
 pub enum Relation {
-    R1cs { constraints: Layer },
+    R1cs {
+        constraints: Layer,
+    },
+    /// One physical frame. The first boolean_words are addressed by bit in
+    /// both matrices. The remaining words occupy one native coordinate each.
+    MixedR1cs {
+        boolean_words: u32,
+        constraints: Layer,
+        rows: Vec<FieldRow>,
+    },
     Keccak,
-    FieldR1cs { rows: Vec<FieldRow> },
+    FieldR1cs {
+        rows: Vec<FieldRow>,
+    },
 }
 
 impl Component {
     pub fn local_r1cs(&self) -> Option<&Layer> {
         match &self.relation {
-            Relation::R1cs { constraints } => Some(constraints),
+            Relation::R1cs { constraints } | Relation::MixedR1cs { constraints, .. } => {
+                Some(constraints)
+            }
             _ => None,
         }
     }
@@ -146,7 +160,20 @@ impl Program {
             if c.witness_words == 0 {
                 return Err(bad("empty witness"));
             }
-            let witness_bits = c.witness_words as usize * 64;
+            let bit_words = match c.relation {
+                Relation::MixedR1cs { boolean_words, .. } => {
+                    if boolean_words > c.witness_words
+                        || u64::from(boolean_words) * 64
+                            + u64::from(c.witness_words - boolean_words)
+                            > u64::from(u32::MAX)
+                    {
+                        return Err(bad("mixed frame dimensions"));
+                    }
+                    boolean_words
+                }
+                _ => c.witness_words,
+            };
+            let witness_bits = bit_words as usize * 64;
             if let Some(layer) = c.local_r1cs()
                 && (layer.left.len() != layer.right.len()
                     || layer.left.len() != layer.add.len()
@@ -160,13 +187,17 @@ impl Program {
             {
                 return Err(bad("local R1CS matrix dimensions"));
             }
-            if let Relation::FieldR1cs { rows } = &c.relation {
+            if let Relation::FieldR1cs { rows } | Relation::MixedR1cs { rows, .. } = &c.relation {
+                let columns = match c.relation {
+                    Relation::MixedR1cs { .. } => bit_words * 64 + (c.witness_words - bit_words),
+                    _ => c.witness_words,
+                };
                 if rows.is_empty()
                     || rows
                         .iter()
                         .flatten()
                         .flat_map(|row| &row.terms)
-                        .any(|&(column, _)| column >= c.witness_words)
+                        .any(|&(column, _)| column >= columns)
                 {
                     return Err(bad("field R1CS matrix dimensions"));
                 }
@@ -179,12 +210,24 @@ impl Program {
                         WordSource::Affine(rows) => {
                             rows.len() > 64
                                 || rows.iter().any(|row| {
-                                    row.terms.iter().any(|&i| i as usize >= witness_bits)
+                                    row.terms
+                                        .iter()
+                                        .any(|&i| u64::from(i) >= 64 * u64::from(c.witness_words))
                                 })
                         }
                     })
                 {
                     return Err(bad("selection matrix index"));
+                }
+                if matches!(c.relation, Relation::MixedR1cs { .. })
+                    && port.iter().any(|s| {
+                        projection::Projection::new(s)
+                            .bits
+                            .iter()
+                            .any(|(bit, _)| bit / 64 >= bit_words)
+                    })
+                {
+                    return Err(bad("partial bit access on a native-only word"));
                 }
             }
         }

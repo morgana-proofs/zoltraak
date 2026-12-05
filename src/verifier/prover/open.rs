@@ -7,7 +7,7 @@ pub(super) fn universal(
     ops: &tensor::Operands,
     y: &[F128],
     z0: &[F128],
-) -> (LocalPoint, F128) {
+) -> LocalPoint {
     let eqy = eq_table(y);
     let eqz = eq_table(z0);
     let maps = tables::InstanceProjection::new(y);
@@ -106,18 +106,16 @@ pub(super) fn universal(
     ps.add_scalar(m);
     let ex = eq_table(&u[1..]);
     let ez = eq_table(&z);
-    let mut views = [F128::ZERO; 2];
-    for (j, col) in columns.iter().enumerate() {
-        views[usize::from(s.program.components[j].view == View::Bit)] +=
-            ez[j] * poly::dot(&ex, col);
+    ps.add_scalar(
+        columns
+            .iter()
+            .zip(ez)
+            .map(|(col, w)| w * poly::dot(&ex[..col.len()], col))
+            .sum(),
+    );
+    LocalPoint {
+        a: scalars(&u[1..]),
+        y: scalars(y),
+        z: scalars(&z),
     }
-    ps.add_scalar(views[0] + views[1]);
-    (
-        LocalPoint {
-            a: scalars(&u[1..]),
-            y: scalars(y),
-            z: scalars(&z),
-        },
-        views[0],
-    )
 }

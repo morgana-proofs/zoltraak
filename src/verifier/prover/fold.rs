@@ -1,128 +1,160 @@
-//! Batched section-14 sumcheck. T stays sparse. Each claim weight is a
-//! four-axis tensor product (three such products for the eight-channel
-//! functional), so a round needs only its one-dimensional axis tables.
+//! A single quadratic sumcheck for all incoming claims. In the row rounds use
+//! (A R_i) against L_i. At the common row point r, switch to the single
+//! A^T eq_r against the sum of the updated column weights L_i(r) R_i.
+mod axis;
+mod matrix;
+mod weights;
+use self::{
+    axis::{Product, Weight, WeightedVector},
+    matrix::Matrix,
+    weights::Functional,
+};
 use super::*;
-use crate::verifier::tensor::{Accumulator, TemplateClaim};
-use std::collections::BTreeMap;
-struct Term {
-    scale: F128,
-    axes: [Vec<F128>; 4],
+use crate::verifier::{
+    Accumulator, FoldChild, TemplateClaim,
+    round_matrix::{MATRIX_BITS, WIRE_BITS},
+};
+pub(in crate::verifier) use matrix::FoldMatrices;
+
+struct MatrixProduct<'a> {
+    matrix: Matrix<'a>,
+    product: Product<'a>,
+    columns: Option<Vec<Weight>>,
+    padding: F128,
 }
-impl Term {
-    fn at(&self, mut index: u128) -> F128 {
-        let mut v = self.scale;
-        for t in &self.axes {
-            v *= t[index as usize & (t.len() - 1)];
-            index >>= t.len().ilog2();
-        }
-        v
-    }
-}
-fn terms(p: &Program, old: &[Accumulator], fresh: &[TemplateClaim], sc: &[F128]) -> Vec<Term> {
-    let mut out = vec![];
-    for (q, &scale) in old.iter().zip(sc) {
-        let (o, q) = q.point.split_at(3);
-        let (a, q) = q.split_at(p.output_bits as usize);
-        let (u, z) = q.split_at(1 + p.input_bits as usize);
-        out.push(Term {
-            scale,
-            axes: [o, a, u, z].map(|a| eq_table(&native_point(a))),
-        });
-    }
-    for (q, &scale) in fresh.iter().zip(&sc[old.len()..]) {
-        let source = eq_table(&native_point(&q.u));
-        let z = eq_table(&native_point(&q.z0))
+impl<'a> MatrixProduct<'a> {
+    fn new(matrix: Matrix<'a>, claims: Vec<Functional>) -> Self {
+        let (vectors, columns) = claims
             .into_iter()
-            .zip(eq_table(&native_point(&q.z)))
-            .map(|(a, b)| a * b)
-            .collect::<Vec<_>>();
-        let stride = 1 << p.words();
-        let slots_used = 1 << p.slots();
-        let slots = eq_table(&native_point(&q.operands.slot));
-        let tuple = (0..1 << p.output_bits)
-            .map(|i| {
-                if i / stride >= slots_used {
-                    F128::ZERO
-                } else {
-                    q.operands
-                        .gamma
-                        .get(i % stride)
-                        .copied()
-                        .map(native)
-                        .unwrap_or(F128::ZERO)
-                        * slots[i / stride]
-                }
+            .map(|f| {
+                let rhs = matrix.columns().restrict(&f.column);
+                (
+                    WeightedVector {
+                        values: matrix.apply(&rhs),
+                        weights: f.rows,
+                    },
+                    f.column,
+                )
             })
-            .collect();
-        for (channels, rows) in [
-            (0..3, eq_table(&native_point(&q.operands.native))),
-            (3..6, eq_table(&native_point(&q.operands.boolean))),
-            (6..8, tuple),
-        ] {
-            let mut ops = vec![F128::ZERO; 8];
-            for i in channels {
-                ops[i] = native(q.operands.scales[i]);
-            }
-            out.push(Term {
-                scale,
-                axes: [ops, rows, source.clone(), z.clone()],
-            });
+            .unzip();
+        Self {
+            matrix,
+            product: Product::new(matrix.rows(), vectors),
+            columns: Some(columns),
+            padding: F128::ONE,
         }
     }
-    out
+    fn value(&self) -> F128 {
+        self.product.vectors[0].value()
+    }
+    fn message(&self) -> [F128; 3] {
+        if self.product.done() {
+            let v = &self.product.vectors[0];
+            [
+                self.padding * v.value() * v.weight(),
+                F128::ZERO,
+                F128::ZERO,
+            ]
+        } else {
+            self.product.message()
+        }
+    }
+    fn bind(&mut self, r: F128) {
+        if self.product.done() {
+            self.padding *= F128::ONE + r;
+            return;
+        }
+        self.product.bind(r);
+        if self.product.done()
+            && let Some(mut weights) = self.columns.take()
+        {
+            for (w, row) in weights.iter_mut().zip(&self.product.vectors) {
+                w.scale *= row.weight();
+            }
+            let rows = self.matrix.rows();
+            let common = rows.restrict(&rows.equality(&self.product.point));
+            let values = self.matrix.transpose(&common);
+            self.product = Product::new(
+                self.matrix.columns(),
+                vec![WeightedVector { values, weights }],
+            );
+        }
+    }
+}
+fn sumcheck(mut ps: ProverState, mut matrices: Vec<MatrixProduct<'_>>, rounds: usize) -> Proof {
+    for _ in 0..rounds {
+        let mut poly = [F128::ZERO; 3];
+        for m in &matrices {
+            let p = m.message();
+            poly[0] += p[0];
+            poly[2] += p[2];
+        }
+        ps.add_round_poly(&poly, false);
+        let r = ps.sample();
+        for m in &mut matrices {
+            m.bind(r);
+        }
+    }
+    for m in matrices {
+        ps.add_scalar(m.value());
+    }
+    ps.into_proof()
 }
 impl Verifier {
+    fn prepared_fold(&self) -> &FoldMatrices {
+        self.fold_matrices.get_or_init(|| FoldMatrices::new(self))
+    }
     pub fn prove_fold(&self, inherited: &[Accumulator], fresh: &[TemplateClaim]) -> Result<Proof> {
-        let p = self.program();
         let mut ps = ProverState::new(self.id.words(), self.fold_digest(inherited, fresh)?.words());
-        let mut terms = terms(
-            p,
-            inherited,
-            fresh,
-            &ps.sample_vec(inherited.len() + fresh.len()),
-        );
-        let mut init = BTreeMap::new();
-        for e in self.entries() {
-            let source = e.column.map_or(1, |x| 2 * u128::from(x));
-            let z = e.component as u128;
-            let index =
-                ((((z << (1 + p.input_bits)) | source) << p.output_bits | u128::from(e.row)) << 3)
-                    | e.channel as u128;
-            *init.entry(index).or_insert(F128::ZERO) += native(e.value());
-        }
-        let mut t: Vec<_> = init.into_iter().collect();
-        for (axis, bits) in [3, p.output_bits as usize, 1 + p.input_bits as usize, p.z()]
-            .into_iter()
-            .enumerate()
-        {
-            for _ in 0..bits {
-                let mut it = t.iter().copied().peekable();
-                let mut pairs = vec![];
-                let mut msg = [F128::ZERO; 3];
-                while let Some((i, v)) = it.next() {
-                    let j = i >> 1;
-                    let mut pair = [F128::ZERO; 2];
-                    pair[i as usize & 1] = v;
-                    if it.peek().is_some_and(|(k, _)| *k >> 1 == j) {
-                        pair[1] = it.next().unwrap().1;
-                    }
-                    let weight = |b| terms.iter().map(|term| term.at((j << 1) | b)).sum::<F128>();
-                    let h0 = weight(0);
-                    let dh = h0 + weight(1);
-                    let dv = pair[0] + pair[1];
-                    msg[0] += h0 * pair[0];
-                    msg[2] += dh * dv;
-                    pairs.push((j, pair[0], dv));
-                }
-                ps.add_round_poly(&msg, false);
-                let r = ps.sample();
-                t = pairs.into_iter().map(|(i, v, d)| (i, v + r * d)).collect();
-                for term in &mut terms {
-                    poly::fold(&mut term.axes[axis], r);
-                }
+        let weights = ps.sample_vec(inherited.len() + fresh.len());
+        let p = self.program();
+        let matrix = self.prepared_fold().tensor(p, !fresh.is_empty());
+        let terms = inherited
+            .iter()
+            .zip(&weights)
+            .map(|(q, &w)| Functional::inherited(matrix, p, q, w))
+            .chain(
+                fresh
+                    .iter()
+                    .zip(&weights[inherited.len()..])
+                    .map(|(q, &w)| Functional::fresh(matrix, p, q, w)),
+            )
+            .collect();
+        Ok(sumcheck(
+            ps,
+            vec![MatrixProduct::new(matrix, terms)],
+            p.tensor_dimension(),
+        ))
+    }
+    pub fn prove_child_fold(&self, children: &[FoldChild]) -> Result<Proof> {
+        let mut ps = ProverState::new(self.id.words(), self.node_fold_digest(children)?.words());
+        let p = self.program();
+        let prepared = self.prepared_fold();
+        let t = prepared.tensor(p, true);
+        let k = Matrix::Keccak(&prepared.wires);
+        let mut tensor = Vec::new();
+        let mut keccak = Vec::new();
+        for child in children {
+            let w = ps.sample_vec(child.arity());
+            tensor.push(Functional::inherited(t, p, &child.inherited.tensor, w[0]));
+            tensor.push(Functional::fresh(t, p, &child.fresh.tensor, w[1]));
+            keccak.push(Functional::point(
+                k,
+                &child.inherited.keccak_point,
+                WIRE_BITS,
+                w[2],
+            ));
+            for (q, &weight) in child.fresh.keccak.iter().zip(&w[3..]) {
+                keccak.push(Functional::round(k, q, weight));
             }
         }
-        ps.add_scalar(t.first().map_or(F128::ZERO, |v| v.1));
-        Ok(ps.into_proof())
+        Ok(sumcheck(
+            ps,
+            vec![MatrixProduct::new(t, tensor), MatrixProduct::new(k, keccak)],
+            p.tensor_dimension().max(MATRIX_BITS),
+        ))
     }
 }
+
+#[cfg(test)]
+mod tests;

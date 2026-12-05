@@ -50,6 +50,66 @@ fn permutation(backend: BooleanBackend, damaged: bool) {
 fn checkpointed_keccak_with_ordinary_r1cs() {
     permutation(BooleanBackend::Ordinary, false);
 }
+
+#[test]
+fn all_children_and_rounds_share_one_matrix_sumcheck() {
+    use rcs::verifier::FoldChild;
+    let perm = rcs::programs::keccak::callable_permutation(0);
+    let source = rcs::Program {
+        version: rcs::PROTOCOL_VERSION,
+        entry: 0,
+        components: vec![perm],
+    };
+    let key = rcs::Verifier::new(verifier::Program::from_rcs(&source, Profile::default()).unwrap())
+        .unwrap();
+    let old = key.empty_matrix_pair().unwrap();
+    key.decide_pair(&old).unwrap();
+    let mut children = Vec::new();
+    for salt in [7, 19] {
+        let input = std::array::from_fn::<_, 25, _>(|j| (j as u64 + 13) * salt);
+        let mut output = input;
+        keccak256::keccak_f(&mut output);
+        let statement = st(vec![1], [input, output].concat());
+        let (header, words) =
+            pack_frames(key.program(), &[vec![[output, input].concat()]], vec![]).unwrap();
+        let proof = key.prove(&statement, &header, &words).unwrap();
+        let eager = key.child_obligations(&statement, &header, &proof).unwrap();
+        assert_eq!(eager.keccak.len(), 12);
+        let advice = eager.keccak.iter().map(|r| r.value).collect::<Vec<_>>();
+        let fresh = key
+            .defer_child(&statement, &header, &proof, &advice)
+            .unwrap();
+        assert_eq!(eager.keccak, fresh.keccak);
+        assert!(
+            key.defer_child(&statement, &header, &proof, &advice[..11])
+                .is_err()
+        );
+        let mut bad = advice;
+        bad[11] += rcs::transcript::ONE;
+        assert!(key.defer_child(&statement, &header, &proof, &bad).is_err());
+        children.push(FoldChild {
+            inherited: old.clone(),
+            fresh,
+        });
+    }
+    let proof = key.prove_child_fold(&children).unwrap();
+    let pair = key.fold_children(&children, &proof).unwrap();
+    key.decide_pair(&pair).unwrap();
+    assert_eq!(
+        proof.stream.len(),
+        2 * key.program().tensor_dimension().max(22) + 2
+    );
+    assert!(key.fold_children(&children[..1], &proof).is_err());
+    children[0].inherited = pair.clone();
+    let next = key.prove_child_fold(&children).unwrap();
+    key.decide_pair(&key.fold_children(&children, &next).unwrap())
+        .unwrap();
+    children.swap(0, 1);
+    assert!(key.fold_children(&children, &next).is_err());
+    let mut bad = pair;
+    bad.keccak_value += rcs::transcript::ONE;
+    assert!(key.decide_pair(&bad).is_err());
+}
 #[test]
 fn checkpointed_keccak_with_rmfe_r1cs() {
     permutation(BooleanBackend::Rmfe16, false);
@@ -197,6 +257,19 @@ fn mixed_views_batched_rounds_and_accumulation() {
         let p = v.prove(&st, &h, &w).unwrap();
         let q = v.verify_core(&st, &h, &p).unwrap();
         v.decide_fresh(&q).unwrap();
+        // This program finishes its tensor coordinates before the carried
+        // Keccak matrix. The remaining joint rounds bind its zero-padding.
+        assert!(v.program().tensor_dimension() < 22);
+        let children = [verifier::FoldChild {
+            inherited: v.empty_matrix_pair().unwrap(),
+            fresh: verifier::ChildObligations {
+                tensor: q.clone(),
+                keccak: vec![],
+            },
+        }];
+        let joint = v.prove_child_fold(&children).unwrap();
+        v.decide_pair(&v.fold_children(&children, &joint).unwrap())
+            .unwrap();
         let f = v.prove_fold(&[], std::slice::from_ref(&q)).unwrap();
         let acc = v.fold(&[], std::slice::from_ref(&q), &f).unwrap();
         v.decide_accumulator(&acc).unwrap();
@@ -235,8 +308,20 @@ fn both_views_can_read_the_unwritten_zero_suffix() {
         v.verify(&st, &h, &implicit).unwrap();
         let mut explicit = live.to_vec();
         explicit.resize(1 << h.word_bits, 0);
-        assert_eq!(implicit, v.prove(&st, &h, &explicit).unwrap());
+        assert_eq!(implicit, v.prove_owned(&st, &h, explicit).unwrap());
     }
+}
+
+#[test]
+fn overlapping_tiles_add_in_each_view_of_the_shared_opening() {
+    let (key, st, mut header, words) = two_component(BooleanBackend::Rmfe16);
+    let repeated = header.tiles.clone();
+    header.tiles.extend(repeated.iter().copied());
+    let cancelled = key.prove(&st, &header, &words).unwrap();
+    assert!(key.verify(&st, &header, &cancelled).is_err());
+    header.tiles.extend(repeated);
+    let restored = key.prove_owned(&st, &header, words).unwrap();
+    key.verify(&st, &header, &restored).unwrap();
 }
 
 #[test]
@@ -249,6 +334,7 @@ fn initial_support_includes_affine_only_components() {
         output_bits: 1,
         tuple_words: 2,
         components: vec![Component {
+            boolean_words: None,
             view: View::Word,
             keccak: false,
             slots: [0, 1],
@@ -383,6 +469,7 @@ fn subword_tile_binds_a_single_bit_inside_a_committed_word() {
         output_bits: 2,
         tuple_words: 3,
         components: vec![Component {
+            boolean_words: None,
             view: View::Bit,
             keccak: false,
             slots: [0, 1],

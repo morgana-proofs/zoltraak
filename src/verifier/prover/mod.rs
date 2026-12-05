@@ -6,12 +6,14 @@ mod layer;
 mod open;
 mod pack;
 pub use pack::pack_frames;
+pub(crate) use pack::{KeccakInputBlocks, pack_recursive_frames};
 mod poly;
 mod prefix;
 mod tables;
 mod tiles;
 use super::{shape::Shape, *};
 use crate::transcript::grinding_bits;
+pub(super) use fold::FoldMatrices;
 use primitives::{
     field::{F64, F128},
     multilinear::eq_table,
@@ -28,17 +30,39 @@ fn scalars(v: &[F128]) -> Vec<E> {
 }
 impl Verifier {
     pub fn prove(&self, st: &Statement, header: &Header, words: &[u64]) -> Result<Proof> {
+        self.prove_words(st, header, std::borrow::Cow::Borrowed(words))
+    }
+
+    /// Transfers the packed witness buffer directly to the commitment and opening.
+    pub fn prove_owned(&self, st: &Statement, header: &Header, words: Vec<u64>) -> Result<Proof> {
+        self.prove_words(st, header, std::borrow::Cow::Owned(words))
+    }
+
+    fn prove_words(
+        &self,
+        st: &Statement,
+        header: &Header,
+        words: std::borrow::Cow<'_, [u64]>,
+    ) -> Result<Proof> {
         let s = Shape::new(self, st, header)?;
         let n = 1 << header.word_bits;
-        shape::ensure(words.len() <= n, "tiled witness exceeds word table")?;
+        let live = words.len();
+        shape::ensure(live <= n, "tiled witness exceeds word table")?;
         let parts = tracing::info_span!("Tiled scatter and linear maps")
-            .in_scope(|| tables::scatter(&s, words));
-        let mut stack: Vec<_> = words.iter().copied().map(F64).collect();
+            .in_scope(|| tables::scatter(&s, &words));
         let rate = st.log_inv_rate as usize;
-        let lane = 1 << (s.stack - leanvm_verifier::INITIAL_FOLDING_FACTOR);
         // WHIR commits whole lanes. Every subsequent lane is implicitly zero.
-        let written = words.len().max(1).next_multiple_of(lane);
-        stack.resize(written, F64::ZERO);
+        let written = stack_words(live, s.stack);
+        let mut stack = match words {
+            std::borrow::Cow::Owned(buf) => buf,
+            std::borrow::Cow::Borrowed(slice) => {
+                let mut buf = Vec::with_capacity(written);
+                buf.extend_from_slice(slice);
+                buf
+            }
+        };
+        stack.resize(written, 0);
+        let stack: Vec<_> = stack.into_iter().map(F64).collect();
         let (commitment, committed) = tracing::info_span!("Tiled commitment").in_scope(|| {
             pcs::whir::commit(
                 &stack,
@@ -54,28 +78,30 @@ impl Verifier {
             .in_scope(|| prefix::prove(&mut ps, &s, &parts));
         let (ops, y, z, endpoints) = tracing::info_span!("Tiled common quadratic layer")
             .in_scope(|| layer::prove(&mut ps, &s, &parts, prefix));
-        let (r, word) = tracing::info_span!("Tiled universal contraction")
+        let r = tracing::info_span!("Tiled universal contraction")
             .in_scope(|| open::universal(&mut ps, &s, &parts, &ops, &y, &z));
         drop(parts);
-        let (mut claims, ring) = tracing::info_span!("Initial tiling").in_scope(|| {
-            tiles::claims(
-                &mut ps,
-                &s,
-                &stack[..words.len()],
-                &r,
-                word,
-                endpoints.as_ref(),
-            )
-        });
-        claims.push(ood);
+        let ring = tracing::info_span!("Initial tiling")
+            .in_scope(|| tiles::claims(&mut ps, &s, &stack[..live], &r, endpoints.as_ref()));
         let config = pcs::whir::config_for_rate(s.stack, rate).unwrap();
         tracing::info_span!("Tiled PCS opening").in_scope(|| {
             pcs::stack_open::open_batch_mixed_whir_stacked(
-                &mut ps, s.stack, stack, committed, &config, &claims, &ring,
+                &mut ps,
+                s.stack,
+                stack,
+                committed,
+                &config,
+                &[ood],
+                &ring,
             )
         });
         Ok(ps.into_proof())
     }
+}
+
+fn stack_words(live: usize, stack_log: usize) -> usize {
+    let lane = 1 << (stack_log - leanvm_verifier::INITIAL_FOLDING_FACTOR);
+    live.max(1).next_multiple_of(lane)
 }
 
 pub(crate) fn native(x: crate::E) -> F128 {

@@ -1,7 +1,7 @@
 //! The initial tiling sumcheck in the compact source coordinates.
 use super::*;
 use crate::verifier::shape::offset;
-use pcs::stack_open::{RingSwitchClaim, RingSwitchOpen, StackClaim};
+use pcs::stack_open::{RingSwitchClaim, RingSwitchOpen};
 use primitives::bit_fold::{BLOCK, BitFold};
 
 mod product;
@@ -17,6 +17,17 @@ struct Piece {
 fn pieces(s: &Shape, v: View, queries: &[(&LocalPoint, F128)]) -> Vec<Piece> {
     use crate::verifier::prover::eq_index;
     let mut out = vec![];
+    // On the six bit coordinates k, scale * eq(point, k) equals X^k.
+    // These tile selectors reconstruct native words inside the same bit opening.
+    let basis = if v == View::Word {
+        std::array::from_fn::<_, 6, _>(|i| {
+            let x = F64(tiling::basis_power(i));
+            F128::from(x * (F64::ONE + x).inv())
+        })
+        .to_vec()
+    } else {
+        vec![]
+    };
     for &(r, w) in queries {
         let (x, y, z) = (native_point(&r.a), native_point(&r.y), native_point(&r.z));
         for t in s.header.tiles.iter().filter(|t| t.view == v) {
@@ -32,9 +43,13 @@ fn pieces(s: &Shape, v: View, queries: &[(&LocalPoint, F128)]) -> Vec<Piece> {
                 );
             if weight != F128::ZERO {
                 out.push(Piece {
-                    base: t.source_offset as usize,
-                    point: [&y[..b], &x[..a]].concat(),
-                    scale: weight,
+                    base: (t.source_offset as usize) << basis.len(),
+                    point: [&basis[..], &y[..b], &x[..a]].concat(),
+                    scale: if v == View::Word {
+                        weight.mul_base(F64(u64::MAX))
+                    } else {
+                        weight
+                    },
                 });
             }
         }
@@ -135,49 +150,29 @@ pub(super) fn claims(
     s: &Shape,
     stack: &[F64],
     r: &LocalPoint,
-    word: F128,
     endpoints: Option<&[keccak::Opening; 2]>,
-) -> (Vec<StackClaim>, RingSwitchOpen) {
+) -> RingSwitchOpen {
     let width = usize::from(s.header.word_bits);
-    let has = [View::Word, View::Bit].map(|v| s.header.tiles.iter().any(|t| t.view == v));
-    if has == [true, true] {
-        ps.add_scalar(word);
-    }
-    let extra = endpoints
-        .into_iter()
-        .flatten()
-        .map(|(r, _)| (r, ps.sample()))
-        .collect::<Vec<_>>();
-    let mut claims = vec![];
-    if has[0] {
-        let mut values = Vec::with_capacity(stack.len().next_multiple_of(2));
-        values.extend(stack.iter().copied().map(F128::from));
-        let (point, v) = word_product(ps, width, pieces(s, View::Word, &[(r, F128::ONE)]), values);
-        ps.add_scalar(v);
-        claims.push(StackClaim::Point {
-            offset: 0,
-            low_point: point,
-            value: v,
-        });
-    }
-    let mut ring = RingSwitchOpen {
-        offset: 0,
-        claims: vec![],
+    let mut q = vec![(r, F128::ONE)];
+    q.extend(
+        endpoints
+            .into_iter()
+            .flatten()
+            .map(|(r, _)| (r, ps.sample())),
+    );
+    let mut tiles = pieces(s, View::Word, &q[..1]);
+    tiles.extend(pieces(s, View::Bit, &q));
+    // Keep the six-bit window for short or heavily fragmented commitments.
+    // The wider window projects 256 field elements per piece.
+    let claim = if width >= 2 && stack.len() / 256 >= tiles.len().max(1) {
+        bits::<4, 32>(ps, stack, width, tiles)
+    } else {
+        bits::<1, 8>(ps, stack, width, tiles)
     };
-    if has[1] {
-        let mut q = vec![(r, F128::ONE)];
-        q.extend(extra);
-        let pieces = pieces(s, View::Bit, &q);
-        // Keep the six-bit window for short or heavily fragmented commitments.
-        // The wider window projects 256 field elements per piece.
-        let claim = if width >= 2 && stack.len() / 256 >= pieces.len().max(1) {
-            bits::<4, 32>(ps, stack, width, pieces)
-        } else {
-            bits::<1, 8>(ps, stack, width, pieces)
-        };
-        ring.claims.push(claim);
+    RingSwitchOpen {
+        offset: 0,
+        claims: vec![claim],
     }
-    (claims, ring)
 }
 
 #[cfg(test)]

@@ -32,7 +32,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unzip();
     let model = XmssProgram::new()?;
     let (statement, header, words) = model.solve(&claims, &signatures)?;
-    let proof = model.verifier.prove(&statement, &header, &words)?;
+    let committed_words = words.len();
+    let proof = model.verifier.prove_owned(&statement, &header, words)?;
     let started = Instant::now();
     let verifier = rcs::programs::xmss::verifier()?;
     let prepare_verifier_ms = started.elapsed().as_secs_f64() * 1000.;
@@ -81,7 +82,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "program_domain":verifier.program_id().0,
             "security_bits":leanvm_verifier::SECURITY_BITS,"log_inv_rate":statement.log_inv_rate,
             "proof_bytes":bytes.len(),"proof_hash":hash,"verified":true,
-            "layout":{"words":words.len(),"stack_log":usize::from(header.word_bits).max(leanvm_verifier::MIN_STACKED_LOG),
+            "layout":{"words":committed_words,"stack_log":usize::from(header.word_bits).max(leanvm_verifier::MIN_STACKED_LOG),
                 "tiles":header.tiles.len(),"instance_bits":header.instance_bits},
             "components":components,"unprofiled_ms":unprofiled,"profiled":profiled
         }))?

@@ -402,6 +402,17 @@ impl Solver {
     }
 }
 
+/// Populate only the signature subtree, at its actual public address in a parent.
+pub(in crate::programs) fn signature_frames(
+    address: usize,
+    claim: &Claim,
+    signature: &LeanXmssSignature,
+) -> Vec<Vec<Vec<u64>>> {
+    let mut w = Solver::new();
+    w.verify(address, claim, signature);
+    w.frames
+}
+
 // The batch adder stores its 32-bit result and the carry out of each bit.
 fn increment_frame(value: u32) -> u64 {
     let next = value + 1;

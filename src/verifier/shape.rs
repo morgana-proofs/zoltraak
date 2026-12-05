@@ -37,9 +37,35 @@ pub enum View {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Component {
     pub view: View,
+    /// In a mixed frame, the first N packed words supply bit columns; the rest supply native columns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boolean_words: Option<u32>,
     /// The unique callable Keccak-f component commits 25 lanes each for input, midpoint and output.
     pub keccak: bool,
     pub slots: [u32; 2],
+}
+impl Component {
+    pub(crate) fn bit_end(&self, width: usize) -> u64 {
+        self.boolean_words.map_or_else(
+            || {
+                if self.view == View::Bit {
+                    1u64 << width
+                } else {
+                    0
+                }
+            },
+            |n| u64::from(n) * 64,
+        )
+    }
+    pub(super) fn view_at(&self, x: u64) -> View {
+        self.boolean_words.map_or(self.view, |n| {
+            if x < u64::from(n) * 64 {
+                View::Bit
+            } else {
+                View::Word
+            }
+        })
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
@@ -142,6 +168,12 @@ impl Program {
         )?;
         for c in &self.components {
             ensure(
+                c.boolean_words.is_none_or(|n| {
+                    !c.keccak && c.view == View::Bit && u64::from(n) * 64 <= 1u64 << self.input_bits
+                }),
+                "mixed component layout",
+            )?;
+            ensure(
                 !c.keccak
                     || (c.view == View::Bit
                         && self.input_bits >= 13
@@ -168,12 +200,16 @@ impl Program {
             )?;
             ensure(!c.keccak, "Keccak component has fixed gates and call port")?;
             match e.channel {
-                Channel::A | Channel::B | Channel::C => {
-                    ensure(c.view == View::Word, "native channel component")?
-                }
+                Channel::A | Channel::B | Channel::C => ensure(
+                    c.view == View::Word || c.boolean_words.is_some(),
+                    "native channel component",
+                )?,
                 Channel::BitA | Channel::BitB | Channel::BitC => {
                     ensure(
-                        c.view == View::Bit && (e.value() == ZERO || e.value() == ONE),
+                        c.view == View::Bit
+                            && e.column
+                                .is_none_or(|x| c.view_at(u64::from(x)) == View::Bit)
+                            && (e.value() == ZERO || e.value() == ONE),
                         "Boolean channel coefficient",
                     )?;
                 }
@@ -190,7 +226,7 @@ impl Program {
         Ok(())
     }
     pub(super) fn identity(&self) -> Result<Digest> {
-        let mut bytes = b"Morglir/tiled-RCS/0.2/keccak-12-12/mixed-whir/key\0".to_vec();
+        let mut bytes = b"Morglir/tiled-RCS/0.2/keccak-12-12/bit-tiling/key\0".to_vec();
         serde_json::to_writer(&mut bytes, self)?;
         Ok(Digest(keccak256::hash(&bytes)))
     }
@@ -233,7 +269,7 @@ pub(super) fn blocks(n: u64) -> impl Iterator<Item = (usize, u64)> {
         .filter(move |&h| n >> h & 1 != 0)
         .map(move |h| (h, offset(n, h)))
 }
-pub(super) fn offset(n: u64, h: usize) -> u64 {
+pub(crate) fn offset(n: u64, h: usize) -> u64 {
     n & ((u64::MAX << h) << 1)
 }
 pub(super) struct Shape<'a> {
@@ -246,10 +282,11 @@ pub(super) struct Shape<'a> {
     pub stack: usize,
     pub slot_bits: usize,
 }
+pub(crate) const HEADER_DOMAIN: &[u8] = b"Morglir/tiled-RCS/0.2/keccak-12-12/bit-tiling/header\0";
 impl Header {
-    pub(super) fn digest(&self, st: &Statement) -> Digest {
+    pub(crate) fn digest(&self, st: &Statement) -> Digest {
         let mut bytes = st.transcript_bytes();
-        bytes.extend(b"Morglir/tiled-RCS/0.2/keccak-12-12/mixed-whir/header\0");
+        bytes.extend(HEADER_DOMAIN);
         bytes.extend([self.word_bits, self.instance_bits]);
         bytes.extend((self.tiles.len() as u64).to_le_bytes());
         for t in &self.tiles {
@@ -309,11 +346,15 @@ impl<'a> Shape<'a> {
         )?;
         for tile in &h.tiles {
             let c = tile.component as usize;
+            let component = program
+                .components
+                .get(c)
+                .ok_or(Error::Statement("tiled source component"))?;
+            tile.local.validate(usize::from(program.input_bits))?;
+            let last = tile.local.offset + ((1u64 << tile.local.free_bits) - 1);
             ensure(
-                program
-                    .components
-                    .get(c)
-                    .is_some_and(|c| c.view == tile.view),
+                component.view_at(tile.local.offset) == tile.view
+                    && component.view_at(last) == tile.view,
                 "tiled source view",
             )?;
             let b = usize::from(tile.instance_bits);
@@ -321,7 +362,6 @@ impl<'a> Shape<'a> {
                 b <= y && u64::from(st.counts[c]) >> b & 1 != 0,
                 "noncanonical tiled instance block",
             )?;
-            tile.local.validate(usize::from(program.input_bits))?;
             if program.components[c].keccak {
                 let end = tile.local.offset + (1u64 << tile.local.free_bits);
                 // The gaps zero-extend each 1600-bit state to its 11-bit wire axis.

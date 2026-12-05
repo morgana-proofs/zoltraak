@@ -98,7 +98,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             break;
         }
         let start = Instant::now();
-        let proof = model.verifier.prove(&statement, &header, &words)?;
+        let proof = model.verifier.prove_owned(&statement, &header, words)?;
         let prove_ms = start.elapsed().as_secs_f64() * 1000.;
         let bytes = proof.to_bytes();
         if let Some(expected) = &verified_bytes {

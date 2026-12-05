@@ -51,6 +51,7 @@ pub(super) struct Part {
     pub channels: [Vec<Values>; 6],
 }
 enum Map {
+    Mixed(Box<Map>, Box<Map>),
     Constant(F128),
     Boolean {
         constant: bool,
@@ -71,6 +72,34 @@ enum BitTerms {
     Weighted(Vec<usize>, crate::kernels::packed::BitColumnWeights),
 }
 impl Map {
+    fn for_component(
+        c: &super::super::Component,
+        channel: usize,
+        constant: F128,
+        terms: Vec<(usize, F128)>,
+    ) -> Self {
+        let Some(prefix) = c.boolean_words else {
+            return Self::compile(c.view, channel, constant, terms);
+        };
+        if (3..6).contains(&channel) {
+            return Self::compile(View::Bit, channel, constant, terms);
+        }
+        let (bits, words): (Vec<_>, Vec<_>) = terms
+            .into_iter()
+            .partition(|(x, _)| *x < 64 * prefix as usize);
+        if bits.is_empty() {
+            return Self::compile(View::Word, channel, constant, words);
+        }
+        let bit = Self::compile(View::Bit, channel, constant, bits);
+        if words.is_empty() {
+            bit
+        } else {
+            Self::Mixed(
+                Box::new(bit),
+                Box::new(Self::compile(View::Word, channel, F128::ZERO, words)),
+            )
+        }
+    }
     fn compile(view: View, channel: usize, constant: F128, terms: Vec<(usize, F128)>) -> Self {
         if (3..6).contains(&channel) {
             return Self::Boolean {
@@ -108,27 +137,44 @@ impl Map {
             .collect();
         Self::Tuple { constant, blocks }
     }
-    fn apply(&self, p: &Part) -> Values {
-        let bits = |x| p.bits(x);
+    fn apply(&self, p: &Part, first: usize, n: usize) -> Values {
+        // Work chunks start on packed-word boundaries. Only the last can
+        // include a partial word. An absent source column is identically zero.
+        let bits = |x| {
+            let col = p.bits(x);
+            col.get(first / 64..first / 64 + n.div_ceil(64))
+                .unwrap_or_default()
+        };
         match self {
+            Self::Mixed(bits, words) => {
+                let (Values::Fields(mut a), Values::Fields(b)) =
+                    (bits.apply(p, first, n), words.apply(p, first, n))
+                else {
+                    unreachable!("mixed affine row")
+                };
+                for (x, y) in a.iter_mut().zip(b) {
+                    *x += y;
+                }
+                Values::Fields(a)
+            }
             Self::Constant(v) => Values::Constant(*v),
             Self::Boolean { constant, columns } => {
-                let mut out = vec![if *constant { u64::MAX } else { 0 }; p.n.div_ceil(64)];
+                let mut out = vec![if *constant { u64::MAX } else { 0 }; n.div_ceil(64)];
                 for &x in columns {
                     for (a, &b) in out.iter_mut().zip(bits(x)) {
                         *a ^= b;
                     }
                 }
-                if !p.n.is_multiple_of(64) {
-                    *out.last_mut().unwrap() &= (1 << (p.n % 64)) - 1;
+                if !n.is_multiple_of(64) {
+                    *out.last_mut().unwrap() &= (1 << (n % 64)) - 1;
                 }
                 Values::Bits(out)
             }
             Self::Native { constant, terms } => {
-                let mut out = vec![*constant; p.n];
+                let mut out = vec![*constant; n];
                 for &(x, w) in terms {
                     if let Some(Column::Words(col)) = p.input.get(x) {
-                        for (a, &b) in out.iter_mut().zip(col) {
+                        for (a, &b) in out.iter_mut().zip(&col[first..first + n]) {
                             *a += w.mul_base(b);
                         }
                     }
@@ -136,7 +182,7 @@ impl Map {
                 Values::Fields(out)
             }
             Self::Tuple { constant, blocks } => {
-                let mut out = vec![*constant; p.n];
+                let mut out = vec![*constant; n];
                 for block in blocks {
                     let columns = match block {
                         BitTerms::Small(terms) => {
@@ -212,7 +258,7 @@ impl PreparedMaps {
                     rows.next()
                         .unwrap()
                         .into_iter()
-                        .map(|(constant, terms)| Map::compile(c.view, ch, constant, terms))
+                        .map(|(constant, terms)| Map::for_component(c, ch, constant, terms))
                         .collect()
                 })
             })
@@ -225,18 +271,34 @@ impl PreparedMaps {
         &self,
         c: usize,
         channel: usize,
-        start: usize,
+        row: usize,
         p: &Part,
         gamma: &[F128],
         beta: F128,
-    ) -> Vec<F128> {
-        let rows = self.components[c][channel].get(start..).unwrap_or_default();
+        first: usize,
+        out: &mut [F128],
+    ) {
+        let rows = self.components[c][channel].get(row..).unwrap_or_default();
         let mut constant = beta;
         let mut words = Vec::new();
+        let mut native = Vec::new();
         let mut fields = Vec::new();
         for (map, &g) in rows.iter().zip(gamma) {
             match map {
                 Map::Constant(v) => constant += g * *v,
+                Map::Native { constant: v, terms } => {
+                    constant += g * *v;
+                    for &(x, coefficient) in terms {
+                        if let Some(Column::Words(col)) = p.input.get(x) {
+                            let weight = if coefficient == F128::ONE {
+                                g
+                            } else {
+                                g * coefficient
+                            };
+                            native.push((F128x8::splat(weight), &col[first..first + out.len()]));
+                        }
+                    }
+                }
                 Map::Tuple {
                     constant: v,
                     blocks,
@@ -253,7 +315,7 @@ impl PreparedMaps {
                     }
                 }
                 _ => {
-                    let Values::Fields(v) = map.apply(p) else {
+                    let Values::Fields(v) = map.apply(p, first, out.len()) else {
                         unreachable!("tuple coordinate must be a field map")
                     };
                     fields.push((F128x8::splat(g), v));
@@ -263,9 +325,12 @@ impl PreparedMaps {
         // Each transposition produces 64 base-field words. Consume them here
         // and reduce the mixed products once per fingerprint, as in LeanVM's
         // leaf builder. Extension-valued maps keep their full coefficients.
-        let mut out = vec![constant; p.n];
+        if words.is_empty() && native.is_empty() && fields.is_empty() {
+            out.fill(constant);
+            return;
+        }
         const INSTANCES: usize = 512;
-        parallel::chunks_mut(&mut out, INSTANCES, |job, dst| {
+        for (job, dst) in out.chunks_mut(INSTANCES).enumerate() {
             let start = job * INSTANCES;
             let mut acc = [Prod8::ZERO; INSTANCES / 8];
             let sums = &mut acc[..dst.len().div_ceil(8)];
@@ -273,12 +338,23 @@ impl PreparedMaps {
                 for (b, group) in sums.chunks_mut(8).enumerate() {
                     let mut packed = [0; 64];
                     for (dst, col) in packed.iter_mut().zip(columns) {
-                        *dst = col.get(start / 64 + b).copied().unwrap_or(0);
+                        *dst = col.get((first + start) / 64 + b).copied().unwrap_or(0);
                     }
                     donor::__generic::transpose64(&mut packed);
                     for (sum, v) in group.iter_mut().zip(packed.as_chunks::<8>().0) {
                         *sum ^= g.mul_base_unreduced(F64x8::from_array(&v.map(F64)));
                     }
+                }
+            }
+            for (g, col) in &native {
+                let (full, tail) = col[start..][..dst.len()].as_chunks::<8>();
+                for (sum, values) in sums.iter_mut().zip(full) {
+                    *sum ^= g.mul_base_unreduced(F64x8::from_array(values));
+                }
+                if !tail.is_empty() {
+                    let mut values = [F64::ZERO; 8];
+                    values[..tail.len()].copy_from_slice(tail);
+                    sums[full.len()] ^= g.mul_base_unreduced(F64x8::from_array(&values));
                 }
             }
             for (g, row) in &fields {
@@ -296,8 +372,7 @@ impl PreparedMaps {
                 let v = F128x8::splat(constant) + sum.reduce_lanes();
                 d.copy_from_slice(&v.to_array()[..d.len()]);
             }
-        });
-        out
+        }
     }
 }
 pub(super) fn scatter(s: &Shape, source: &[u64]) -> Vec<Part> {
@@ -318,7 +393,7 @@ pub(super) fn scatter(s: &Shape, source: &[u64]) -> Vec<Part> {
             Part {
                 n,
                 input: (0..if n == 0 { 0 } else { width[i] })
-                    .map(|_| Column::new(c.view, n))
+                    .map(|x| Column::new(c.view_at(x as u64), 0))
                     .collect(),
                 channels: std::array::from_fn(|j| {
                     (0..if n == 0 {
@@ -332,37 +407,73 @@ pub(super) fn scatter(s: &Shape, source: &[u64]) -> Vec<Part> {
             }
         })
         .collect::<Vec<_>>();
+    // Group by destination columns so allocation and writes happen on the same
+    // worker. Tiles with the same instance exponent may overlap and add by XOR.
+    const COLUMNS: usize = 32;
+    let mut groups: Vec<_> = width
+        .iter()
+        .map(|&w| vec![Vec::new(); w.div_ceil(COLUMNS)])
+        .collect();
     for t in &s.header.tiles {
-        let p = &mut parts[t.component as usize];
-        let b = usize::from(t.instance_bits);
-        let n = 1usize << b;
-        let y = offset(p.n as u64, b) as usize;
-        for u in 0..1 << t.local.free_bits {
-            let j = t.source_offset as usize + n * u;
-            match &mut p.input[t.local.offset as usize + u] {
-                Column::Words(out) => {
-                    for (out, &v) in out[y..y + n]
-                        .iter_mut()
-                        .zip(source.get(j..).unwrap_or_default())
-                    {
-                        *out += F64(v);
-                    }
-                }
-                Column::Bits(out) if n < 64 => {
-                    let word = source.get(j / 64).copied().unwrap_or_default();
-                    out[y / 64] ^= ((word >> (j % 64)) & ((1u64 << n) - 1)) << (y % 64);
-                }
-                Column::Bits(out) => {
-                    for (out, &v) in out[y / 64..(y + n) / 64]
-                        .iter_mut()
-                        .zip(source.get(j / 64..).unwrap_or_default())
-                    {
-                        *out ^= v;
-                    }
-                }
-            }
+        let start = t.local.offset as usize;
+        let end = start + (1usize << t.local.free_bits);
+        for group in &mut groups[t.component as usize][start / COLUMNS..end.div_ceil(COLUMNS)] {
+            group.push(t);
         }
     }
+    let mut jobs = Vec::new();
+    for (p, groups) in parts.iter_mut().zip(&groups) {
+        for (g, (cols, tiles)) in p.input.chunks_mut(COLUMNS).zip(groups).enumerate() {
+            jobs.push((g * COLUMNS, p.n, cols, tiles));
+        }
+    }
+    parallel::chunks_mut(&mut jobs, 1, |_, job| {
+        let (first, count, columns, tiles) = &mut job[0];
+        for (i, column) in columns.iter_mut().enumerate() {
+            let x = *first + i;
+            let (out, bit): (&mut [u64], _) = match column {
+                Column::Bits(bits) => {
+                    if tiles.is_empty() {
+                        continue;
+                    }
+                    bits.resize(count.div_ceil(64), 0);
+                    (bits, true)
+                }
+                Column::Words(words) => {
+                    words.resize(*count, F64::ZERO);
+                    (primitives::cast_slice_mut(words), false)
+                }
+            };
+            let mut seen = 0u64;
+            for t in tiles.iter() {
+                let start = t.local.offset as usize;
+                if x < start || x - start >= 1 << t.local.free_bits {
+                    continue;
+                }
+                let b = usize::from(t.instance_bits);
+                let n = 1usize << b;
+                let y = offset(*count as u64, b) as usize;
+                let j = t.source_offset as usize + n * (x - start);
+                if bit && n < 64 {
+                    let w = source.get(j / 64).copied().unwrap_or_default();
+                    out[y / 64] ^= ((w >> (j % 64)) & ((1u64 << n) - 1)) << (y % 64);
+                    continue;
+                }
+                let shift = 6 * usize::from(bit);
+                let src = source.get(j >> shift..).unwrap_or_default();
+                let len = src.len().min(n >> shift);
+                let dst = &mut out[y >> shift..][..len];
+                if seen & (1 << b) == 0 {
+                    dst.copy_from_slice(&src[..len]);
+                } else {
+                    for (d, w) in dst.iter_mut().zip(src) {
+                        *d ^= w;
+                    }
+                }
+                seen |= 1 << b;
+            }
+        }
+    });
     let jobs =
         maps.components
             .iter()
@@ -376,7 +487,7 @@ pub(super) fn scatter(s: &Shape, source: &[u64]) -> Vec<Part> {
             .collect::<Vec<_>>();
     let values = parallel::map_collect(jobs.len(), |i| {
         let (c, _, _, f) = jobs[i];
-        f.apply(&parts[c])
+        f.apply(&parts[c], 0, parts[c].n)
     });
     for ((c, j, r, _), v) in jobs.into_iter().zip(values) {
         parts[c].channels[j][r] = v;
@@ -475,19 +586,18 @@ impl Part {
     }
     pub fn projections(&self, eq: &[F128], map: &InstanceProjection, limit: usize) -> Vec<F128> {
         let columns = &self.input[..self.input.len().min(limit)];
-        if matches!(columns.first(), Some(Column::Bits(_))) {
-            self.bit_projections(0, limit, map)
-        } else {
-            columns
-                .iter()
-                .map(|v| match v {
-                    Column::Words(words) => {
-                        eq.iter().zip(words).map(|(&w, &x)| w.mul_base(x)).sum()
-                    }
-                    _ => unreachable!(),
-                })
-                .collect()
-        }
+        let split = columns.partition_point(|c| matches!(c, Column::Bits(_)));
+        let mut out = map.columns(&columns[..split], self.n);
+        out.extend(columns[split..].iter().map(|col| {
+            let Column::Words(words) = col else {
+                unreachable!("native frame suffix")
+            };
+            eq.iter()
+                .zip(words)
+                .map(|(&w, &x)| w.mul_base(x))
+                .sum::<F128>()
+        }));
+        out
     }
 }
 
@@ -550,7 +660,10 @@ mod tests {
                     input,
                     channels: Default::default(),
                 };
-                let values = maps.fingerprints(0, 6, 0, &part, &gamma, beta);
+                let mut values = vec![F128::ZERO; n];
+                for (i, dst) in values.chunks_mut(512).enumerate() {
+                    maps.fingerprints(0, 6, 0, &part, &gamma, beta, 512 * i, dst);
+                }
                 for (i, v) in values.into_iter().enumerate() {
                     let mut expected = beta;
                     for j in 0..4 {

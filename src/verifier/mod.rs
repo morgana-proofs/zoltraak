@@ -11,6 +11,8 @@
 //! round shares challenges with ordinary Boolean and native R1CS and the
 //! tuple-product frontier. The initial tiling authenticates the endpoints
 //! with the other witness claim in one bit-view ringswitch and WHIR opening.
+pub(crate) mod accumulation;
+pub use accumulation::{FoldChild, MatrixPair};
 mod keccak;
 mod program;
 #[cfg(feature = "prover")]
@@ -20,15 +22,20 @@ pub use prover::pack_frames;
 pub(crate) mod product;
 mod quadratic;
 mod rmfe;
-mod shape;
+pub(crate) mod round_matrix;
+pub use round_matrix::RoundMatrixClaim;
+pub(crate) mod shape;
 mod sumcheck;
 mod tensor;
 mod tiling;
+pub(crate) use tiling::basis_power;
+#[cfg(feature = "prover")]
+pub(crate) mod whir_trace;
 
 use crate::{
     Digest, E, Proof, Result, Statement,
     error::require,
-    transcript::{ONE, ProofTranscript, ZERO, dot, eq_eval, eq_index, eq_kernel, grinding_bits},
+    transcript::{ONE, ProofTranscript, dot, eq_index, eq_kernel, grinding_bits},
 };
 use shape::Shape;
 pub use shape::{
@@ -36,12 +43,19 @@ pub use shape::{
 };
 pub use tensor::{Accumulator, TemplateClaim};
 use tiling::LocalPoint;
+#[derive(Clone, Debug)]
+pub struct ChildObligations {
+    pub tensor: TemplateClaim,
+    pub keccak: Vec<RoundMatrixClaim>,
+}
 pub struct Verifier {
     program: Program,
     id: Digest,
     fixed: Vec<Entry>,
     #[cfg(feature = "prover")]
     maps: std::sync::OnceLock<prover::PreparedMaps>,
+    #[cfg(feature = "prover")]
+    fold_matrices: std::sync::OnceLock<prover::FoldMatrices>,
 }
 fn query(t: &mut ProofTranscript, n: usize) -> Result<Vec<E>> {
     t.grind_check(grinding_bits(n as u128))?;
@@ -63,6 +77,8 @@ impl Verifier {
             fixed,
             #[cfg(feature = "prover")]
             maps: Default::default(),
+            #[cfg(feature = "prover")]
+            fold_matrices: Default::default(),
         })
     }
     fn entries(&self) -> impl Iterator<Item = &Entry> {
@@ -83,18 +99,75 @@ impl Verifier {
         header: &Header,
         proof: &Proof,
     ) -> Result<TemplateClaim> {
+        Ok(self
+            .reduce_child(statement, header, proof, None, None)?
+            .tensor)
+    }
+    /// Recovers the twelve round-matrix evaluations for an honest child's advice.
+    pub fn child_obligations(
+        &self,
+        statement: &Statement,
+        header: &Header,
+        proof: &Proof,
+    ) -> Result<ChildObligations> {
+        self.reduce_child(statement, header, proof, None, None)
+    }
+    /// Verifies the proof conditional on T and the returned K obligations.
+    pub fn defer_child(
+        &self,
+        statement: &Statement,
+        header: &Header,
+        proof: &Proof,
+        advice: &[E],
+    ) -> Result<ChildObligations> {
+        self.reduce_child(statement, header, proof, Some(advice), None)
+    }
+    #[cfg(feature = "prover")]
+    pub(crate) fn trace_child(
+        &self,
+        statement: &Statement,
+        header: &Header,
+        proof: &Proof,
+        trace: &mut round_matrix::ChildTrace,
+    ) -> Result<ChildObligations> {
+        let checked = self.child_obligations(statement, header, proof)?;
+        let advice = checked.keccak.iter().map(|q| q.value).collect::<Vec<_>>();
+        self.reduce_child(statement, header, proof, Some(&advice), Some(trace))?;
+        Ok(checked)
+    }
+    fn reduce_child(
+        &self,
+        statement: &Statement,
+        header: &Header,
+        proof: &Proof,
+        advice: Option<&[E]>,
+        trace: Option<&mut round_matrix::ChildTrace>,
+    ) -> Result<ChildObligations> {
+        let mut projections = round_matrix::Projections {
+            advice,
+            trace: trace.map(|v| (proof.stream.as_slice(), v)),
+            ..Default::default()
+        };
         let s = Shape::new(self, statement, header)?;
-        let mut t = ProofTranscript::new(proof, self.id, header.digest(statement), true);
+        let mut t = ProofTranscript::new(
+            proof,
+            self.id,
+            header.digest(statement),
+            projections.trace.is_none(),
+        );
         let root = Digest::from_halves(t.next_scalar()?, t.next_scalar()?);
         let ood = leanvm_verifier::read_ood(&mut t, s.stack, leanvm_verifier::OOD_GRINDING_BITS)?;
-        let prefix = keccak::read(&mut t, &s)?;
+        let prefix = keccak::read(&mut t, &s, &mut projections)?;
+        if let Some((_, trace)) = &mut projections.trace {
+            trace.prefix_end = t.stream_offset();
+        }
         let quadratic::Reduction {
             operands,
             y,
             z0,
             value,
             endpoints,
-        } = quadratic::reduce(&mut t, &s, prefix)?;
+        } = quadratic::reduce(&mut t, &s, prefix, &mut projections)?;
         let linear = sumcheck::verify(&mut t, value, 1 + s.x() + s.z(), 2)?;
         let mut u = linear.point;
         let z = u.split_off(1 + s.x());
@@ -118,9 +191,25 @@ impl Verifier {
             z,
             value: m,
         };
-        close(&mut t, &s, root, ood, &logical, p, endpoints)?;
+        close(
+            &mut t,
+            &s,
+            root,
+            ood,
+            &logical,
+            p,
+            endpoints,
+            projections.trace.as_mut().map(|(_, t)| &mut **t),
+        )?;
         t.finish()?;
-        Ok(claim)
+        require(
+            advice.is_none_or(|v| v.len() == projections.claims.len()),
+            "Keccak matrix advice length",
+        )?;
+        Ok(ChildObligations {
+            tensor: claim,
+            keccak: projections.claims,
+        })
     }
 }
 #[cfg_attr(
@@ -135,86 +224,61 @@ fn close(
     r: &LocalPoint,
     p: E,
     endpoints: Option<[keccak::Opening; 2]>,
+    mut trace: Option<&mut round_matrix::ChildTrace>,
 ) -> Result<()> {
-    let views = [View::Word, View::Bit].map(|v| s.header.tiles.iter().any(|tile| tile.view == v));
     let width = usize::from(s.header.word_bits);
-    let word = if views == [true, true] {
-        t.next_scalar()?
-    } else if views[0] {
-        p
-    } else {
-        ZERO
-    };
-    if views == [false, false] {
-        require(p == ZERO, "empty initial tiling")?;
-    }
-    let mut claims: Vec<leanvm_verifier::StackClaim> = vec![];
     let extra = endpoints
         .into_iter()
         .flatten()
         .map(|(r, v)| (r, v, t.sample()))
         .collect::<Vec<_>>();
-    if !views[1] {
+    if s.header.tiles.is_empty() {
+        require(p == crate::transcript::ZERO, "empty initial tiling")?;
+    }
+    if !extra.is_empty() && !s.header.tiles.iter().any(|tile| tile.view == View::Bit) {
         require(
-            extra.iter().all(|(_, v, _)| *v == ZERO),
+            extra.iter().all(|(_, v, _)| *v == crate::transcript::ZERO),
             "empty Keccak bit witness",
         )?;
     }
-    let mut bit = None;
-    for (view, exists, target) in [
-        (View::Word, views[0], word),
-        (View::Bit, views[1], p + word),
-    ] {
-        if !exists {
-            continue;
+    let target = p + E::sum(extra.iter().map(|(_, v, w)| *v * *w));
+    let open = sumcheck::verify(t, target, width + 6, 2)?;
+    let v = t.next_scalar()?;
+    let mut eval = |kind, view, p: &LocalPoint, source: &[E]| {
+        let value = s.initial(view, p, source);
+        if let Some(trace) = trace.as_deref_mut() {
+            trace.tiling.push(round_matrix::TileEvaluation {
+                kind,
+                axes: [p.a.clone(), p.y.clone(), p.z.clone(), source.to_vec()],
+                value,
+            });
         }
-        let extra = if view == View::Bit { &extra[..] } else { &[] };
-        let target = target + E::sum(extra.iter().map(|(_, v, w)| *v * *w));
-        let open = sumcheck::verify(t, target, width + 6 * usize::from(view == View::Bit), 2)?;
-        let v = t.next_scalar()?;
-        require(
-            open.value
-                == (s.initial(view, r, &open.point)
-                    + E::sum(
-                        extra
-                            .iter()
-                            .map(|(r, _, w)| *w * s.initial(view, r, &open.point)),
-                    ))
-                    * v,
-            "initial tiling",
-        )?;
-        if view == View::Word {
-            claims.push((
-                Box::new(move |x| eq_eval(&x[..width], &open.point) * eq_index(&x[width..], 0)),
-                v,
-            ));
-        } else {
-            let slices = t.next_scalars(64)?;
-            require(
-                dot(&eq_kernel(&open.point[..6]), &slices) == v,
-                "tiled bit slices",
-            )?;
-            bit = Some((open.point[6..].to_vec(), slices));
-        }
+        value
+    };
+    let (low, words) = open.point.split_at(6);
+    let mut weight = tiling::word_basis(low) * eval(0, View::Word, r, words)
+        + eval(1, View::Bit, r, &open.point);
+    for (i, (q, _, mix)) in extra.iter().enumerate() {
+        weight += *mix * eval(i + 2, View::Bit, q, &open.point);
     }
+    require(open.value == weight * v, "initial tiling")?;
+    let slices = t.next_scalars(64)?;
+    require(dot(&eq_kernel(low), &slices) == v, "tiled bit slices")?;
     #[cfg(feature = "profile-verifier")]
-    let _pcs = tracing::info_span!("Verify mixed WHIR opening").entered();
-    if let Some((point, slices)) = bit {
-        // WHIR gives the first batching power to the ring-switched weight.
-        let (target, weight) = leanvm_verifier::ring_switch::ring_switch(point, &slices, t)?;
-        claims.insert(
-            0,
-            (
-                Box::new(move |x| weight(&x[..width]) * eq_index(&x[width..], 0)),
-                target,
-            ),
-        );
-    } else {
-        // The mixed opener samples its map even for a word-only batch.
-        t.grind_check(leanvm_verifier::BATCH_GRINDING_BITS)?;
-        t.samples(16);
+    let _pcs = tracing::info_span!("Verify WHIR opening").entered();
+    let (target, weight) = leanvm_verifier::ring_switch::ring_switch(words.to_vec(), &slices, t)?;
+    let claims: [leanvm_verifier::StackClaim; 2] = [
+        (
+            Box::new(move |x| weight(&x[..width]) * eq_index(&x[width..], 0)),
+            target,
+        ),
+        ood,
+    ];
+    #[cfg(feature = "prover")]
+    if let Some(collector) = trace {
+        collector.whir = whir_trace::read(t, root, s.stack, s.statement.log_inv_rate as usize)?;
+        return Ok(());
     }
-    claims.push(ood);
     leanvm_verifier::verify_stacked_opening(
         t,
         root,

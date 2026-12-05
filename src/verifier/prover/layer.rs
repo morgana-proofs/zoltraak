@@ -38,46 +38,51 @@ struct PackedRow {
     operands: Vec<[u32; 3]>,
 }
 fn embedded(parts: &[Part]) -> Vec<PackedRow> {
-    let mut out = vec![];
-    for (c, p) in parts.iter().enumerate() {
+    let jobs: Vec<_> = parts
+        .iter()
+        .enumerate()
+        .flat_map(|(c, part)| {
+            let rows = part.channels[3..6].iter().map(Vec::len).max().unwrap();
+            (0..rows).map(move |row| (c, part, row))
+        })
+        .collect();
+    parallel::map_collect(jobs.len(), |i| {
+        let (component, p, row) = jobs[i];
         let ch = &p.channels[3..6];
-        for row in 0..ch.iter().map(Vec::len).max().unwrap() {
-            if ch.iter().all(|col| {
-                col.get(row)
-                    .is_none_or(|r| r.bits().iter().all(|&v| v == 0))
-            }) {
-                continue;
-            }
-
-            let mut operands = Vec::with_capacity(p.n.div_ceil(16));
-            for block in 0..p.n.div_ceil(512) {
-                let vals: [_; 3] = std::array::from_fn(|j| {
-                    let mut v = [0; 8];
-                    if let Some(r) = ch[j].get(row) {
-                        let words = r.bits();
-                        let tail = &words[8 * block..];
-                        let n = tail.len().min(8);
-                        v[..n].copy_from_slice(&tail[..n]);
-                    }
-                    kernels::embed(&v)
-                });
-                let [aa, bb, cc] = vals;
-                operands.extend(
-                    aa.into_iter()
-                        .zip(bb)
-                        .zip(cc)
-                        .take(p.n.div_ceil(16) - 32 * block)
-                        .map(|((a, b), c)| [a, b, c]),
-                );
-            }
-            out.push(PackedRow {
-                component: c,
-                row,
-                operands,
-            });
+        if ch.iter().all(|col| {
+            col.get(row)
+                .is_none_or(|r| r.bits().iter().all(|&v| v == 0))
+        }) {
+            return None;
         }
-    }
-    out
+        let mut operands = Vec::with_capacity(p.n.div_ceil(16));
+        for block in 0..p.n.div_ceil(512) {
+            let [aa, bb, cc] = std::array::from_fn(|j| {
+                let mut v = [0; 8];
+                if let Some(r) = ch[j].get(row) {
+                    let words = &r.bits()[8 * block..];
+                    let n = words.len().min(8);
+                    v[..n].copy_from_slice(&words[..n]);
+                }
+                kernels::embed(&v)
+            });
+            operands.extend(
+                aa.into_iter()
+                    .zip(bb)
+                    .zip(cc)
+                    .take(p.n.div_ceil(16) - 32 * block)
+                    .map(|((a, b), c)| [a, b, c]),
+            );
+        }
+        Some(PackedRow {
+            component,
+            row,
+            operands,
+        })
+    })
+    .into_iter()
+    .flatten()
+    .collect()
 }
 fn rmfe_products(rows: &[PackedRow], w: &Weight) -> Vec<F128> {
     parallel::map_reduce_with_state(
@@ -138,17 +143,17 @@ fn packed_boolean(
     let xi = ps.sample();
     let mu = basis::mu_at(xi);
     let evaluate = basis::PolyEval::new(xi, 3);
-    let rows = rows
-        .into_iter()
-        .map(|r| Row {
+    let rows = parallel::map_collect(rows.len(), |i| {
+        let r = &rows[i];
+        Row {
             index: r.row << s.z() | r.component,
             values: r
                 .operands
-                .into_iter()
+                .iter()
                 .map(|v| v.map(|x| evaluate.eval(&[u64::from(x)])))
                 .collect(),
-        })
-        .collect();
+        }
+    });
     (
         Cubic::new(
             [s.y() - 4, s.z(), s.a(), 0],
@@ -199,44 +204,81 @@ fn bus(ps: &mut ProverState, s: &Shape, parts: &[Part], low: usize) -> Bus {
         .maps
         .get()
         .expect("scatter prepares all component maps");
-    let mut rows: [Vec<Row>; 2] = [vec![], vec![]];
-    let mut trees: [crate::kernels::product_gkr::Segments; 2] = Default::default();
-    for (side, groups) in rows.iter_mut().enumerate() {
-        for (c, p) in parts.iter().enumerate() {
-            if p.n == 0 {
-                continue;
-            }
+    let mut pairs = Vec::new();
+    for side in 0..2 {
+        for (c, p) in parts.iter().enumerate().filter(|(_, p)| p.n != 0) {
             let slots = s.program.components[c].slots[side] as usize;
             for parent in 0..slots.div_ceil(2) {
-                let children: [Vec<F128>; 2] = std::array::from_fn(|j| {
-                    let slot = 2 * parent + j;
-                    if slot >= slots {
-                        return vec![ONE; p.n];
-                    }
-                    maps.fingerprints(c, 6 + side, slot << width, p, &gamma, beta)
-                });
-                for l in 0..(1 << low).min(p.n) {
-                    let values = (l..p.n)
-                        .step_by(1 << low)
-                        .map(|i| {
-                            let a = children[0][i] + ONE;
-                            let b = children[1][i] + ONE;
-                            [a, b, a + b]
-                        })
-                        .collect();
-                    groups.push(Row {
-                        index: ((l << upper | parent) << s.z()) | c,
-                        values,
-                    });
-                }
-                let [mut left, right] = children;
-                for (v, r) in left.iter_mut().zip(right) {
-                    *v *= r;
-                }
-                let first = (parent << s.z() | c) << s.y();
-                trees[side].push((first, left));
+                pairs.push((side, c, parent, p.n, 2 * parent + 1 < slots));
             }
         }
+    }
+    let mut pairs = parallel::map_collect(pairs.len(), |i| {
+        let (side, c, parent, n, has_right) = pairs[i];
+        // Every live slot is overwritten by its fingerprint job. A missing
+        // sibling is the product identity and needs no column.
+        (
+            side,
+            c,
+            parent,
+            [vec![ZERO; n], vec![ZERO; if has_right { n } else { 0 }]],
+        )
+    });
+    // Share a single dispatch across components, slots and instance blocks.
+    const BLOCK: usize = 2048;
+    let mut jobs = Vec::new();
+    for (side, c, parent, children) in &mut pairs {
+        let slots = s.program.components[*c].slots[*side] as usize;
+        for (j, child) in children.iter_mut().enumerate() {
+            let slot = 2 * *parent + j;
+            if slot < slots {
+                for (i, dst) in child.chunks_mut(BLOCK).enumerate() {
+                    jobs.push((*c, 6 + *side, slot << width, i * BLOCK, dst));
+                }
+            }
+        }
+    }
+    parallel::chunks_mut(&mut jobs, 1, |_, job| {
+        let (c, channel, row, first, dst) = &mut job[0];
+        maps.fingerprints(*c, *channel, *row, &parts[*c], &gamma, beta, *first, dst);
+    });
+    let jobs: Vec<_> = pairs
+        .iter()
+        .flat_map(|(side, c, parent, [left, right])| {
+            (0..(1 << low).min(left.len()))
+                .map(move |l| (*side, ((l << upper | parent) << s.z()) | c, l, left, right))
+        })
+        .collect();
+    let lifted = parallel::map_collect(jobs.len(), |j| {
+        let (side, index, l, left, right) = jobs[j];
+        let values = (l..left.len())
+            .step_by(1 << low)
+            .map(|i| {
+                let a = left[i] + ONE;
+                let b = right.get(i).map_or(ZERO, |&v| v + ONE);
+                [a, b, a + b]
+            })
+            .collect();
+        (side, Row { index, values })
+    });
+    let mut rows: [Vec<Row>; 2] = Default::default();
+    for (side, row) in lifted {
+        rows[side].push(row);
+    }
+    let mut products = Vec::new();
+    for (_, _, _, [left, right]) in &mut pairs {
+        products.extend(left.chunks_mut(BLOCK).zip(right.chunks(BLOCK)));
+    }
+    parallel::chunks_mut(&mut products, 1, |_, job| {
+        let (left, right) = &mut job[0];
+        for (v, &r) in left.iter_mut().zip(right.iter()) {
+            *v *= r;
+        }
+    });
+    let mut trees: [crate::kernels::product_gkr::Segments; 2] = Default::default();
+    for (side, c, parent, [left, _]) in pairs {
+        let first = (parent << s.z() | c) << s.y();
+        trees[side].push((first, left));
     }
     let (point, _) = tracing::info_span!("Tiled upper product tree")
         .in_scope(|| crate::kernels::product_gkr::prove_products(s.y() + s.z() + upper, trees, ps));

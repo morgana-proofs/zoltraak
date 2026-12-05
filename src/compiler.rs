@@ -1,6 +1,8 @@
 //! Thin compilation of call ports, read-once inputs, and Spice timestamp checks.
 //! Free witness bits remain mutable; the plan fills only derived auxiliary bits.
 
+pub(crate) mod field;
+
 use crate::description::{AffineBit, Component, Layer, WordSource};
 
 #[derive(Clone, Copy, Debug)]

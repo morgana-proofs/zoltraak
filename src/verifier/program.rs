@@ -28,8 +28,13 @@ impl Program {
             };
             let slots = [c.left.len() as u32, c.right.len() as u32];
             let keccak = c.is_keccak();
+            let boolean_words = match c.relation {
+                Relation::MixedR1cs { boolean_words, .. } => Some(boolean_words),
+                _ => None,
+            };
             components.push(Component {
                 view,
+                boolean_words,
                 slots,
                 keccak,
             });
@@ -38,8 +43,11 @@ impl Program {
                 max_input = max_input.max(keccak::OUTPUT + keccak::BITS);
                 continue;
             }
-            max_input =
-                max_input.max(c.witness_words as usize * if view == View::Bit { 64 } else { 1 });
+            let width = boolean_words.map_or_else(
+                || c.witness_words as usize * if view == View::Bit { 64 } else { 1 },
+                |n| n as usize * 64 + (c.witness_words - n) as usize,
+            );
+            max_input = max_input.max(width);
             let mut emit = |channel, row: usize, column, coefficient| {
                 if coefficient != [0; 2] {
                     tensor.push(Entry {
@@ -68,7 +76,7 @@ impl Program {
                     }
                 }
             }
-            if let Relation::FieldR1cs { rows } = &c.relation {
+            if let Relation::FieldR1cs { rows } | Relation::MixedR1cs { rows, .. } = &c.relation {
                 max_output = max_output.max(rows.len());
                 for (j, row) in rows.iter().enumerate() {
                     for (ch, r) in [Channel::A, Channel::B, Channel::C].into_iter().zip(row) {
@@ -83,6 +91,12 @@ impl Program {
                 for (j, tuple) in side.iter().enumerate() {
                     for (i, source) in tuple.iter().enumerate() {
                         let row = (j << word_bits) + i;
+                        if let Some(prefix) = boolean_words {
+                            let p = crate::description::projection::Projection::new(source);
+                            p.terms(prefix, |i| i, |col, w| emit(ch, row, Some(col), [w, 0]));
+                            emit(ch, row, None, [p.constant, 0]);
+                            continue;
+                        }
                         match (view, source) {
                             (_, WordSource::Constant(v)) => emit(ch, row, None, [*v, 0]),
                             (View::Word, WordSource::Witness(col)) => {

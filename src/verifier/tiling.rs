@@ -5,6 +5,17 @@ use crate::{
     transcript::{ONE, eq_index, prefix_weight},
 };
 
+/// Multilinear extension of the polynomial-basis coefficient at bit index k.
+/// The i-th factor selects between 1 and X^(2^i) in the base field.
+pub(crate) const fn basis_power(i: usize) -> u64 {
+    1u64 << (1 << i)
+}
+pub(super) fn word_basis(low: &[E]) -> E {
+    debug_assert_eq!(low.len(), 6);
+    low.iter().enumerate().fold(ONE, |w, (i, &r)| {
+        w * (ONE + r * E::new(basis_power(i) ^ 1, 0))
+    })
+}
 /// One equality tree per chunk. Its level for a suffix of length k starts at 2^k−1.
 pub(super) struct Suffix {
     width: usize,
@@ -143,6 +154,16 @@ mod tests {
         (0..n)
             .map(|i| E::new((seed + i as u64) * 3129, seed * 671 + i as u64))
             .collect()
+    }
+    #[test]
+    fn native_word_selector_interpolates_the_polynomial_basis() {
+        let coefficients: Vec<_> = (0..64).map(|k| E::new(1u64 << k, 0)).collect();
+        for r in [point(6, 13), point(6, 123)] {
+            assert_eq!(
+                word_basis(&r),
+                crate::transcript::dot(&crate::transcript::eq_kernel(&r), &coefficients)
+            );
+        }
     }
     #[test]
     fn interval_levels_match_direct_equality() {

@@ -205,6 +205,7 @@ pub(super) fn reduce(
     t: &mut ProofTranscript,
     s: &Shape,
     prefix: Option<super::keccak::Prefix>,
+    projections: &mut super::round_matrix::Projections,
 ) -> Result<Reduction> {
     let tau = LocalPoint::from_rounds(super::query(t, s.a() + s.y() + s.z())?, s.a(), s.y());
     let q = LocalPoint::from_rounds(super::query(t, s.a() + s.y() + s.z())?, s.a(), s.y());
@@ -235,9 +236,13 @@ pub(super) fn reduce(
                 common.round(t, None)?;
             }
         }
-        Some(super::keccak::base(t, s, k, |t, axis, v, eq| {
-            common.with_keccak(t, axis, v, eq)
-        })?)
+        Some(super::keccak::base(
+            t,
+            s,
+            k,
+            projections,
+            |t, axis, v, eq| common.with_keccak(t, axis, v, eq),
+        )?)
     } else {
         None
     };

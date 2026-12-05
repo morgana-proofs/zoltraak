@@ -3,8 +3,15 @@
 //! The program has no RAM, instruction pointer, opcode table or signature input cells.
 
 mod circuit;
+pub(in crate::programs) const VERIFY_SIGNATURE: usize = circuit::VERIFY;
+pub(in crate::programs) const KECCAK_PERMUTATION: usize = circuit::PERMUTATION;
+#[cfg(feature = "prover")]
+pub(in crate::programs) const SHORT_HASH: usize = circuit::SHORT;
+pub mod dsl;
 #[cfg(feature = "prover")]
 mod witness;
+#[cfg(feature = "prover")]
+pub(in crate::programs) use witness::signature_frames;
 
 use crate::Program;
 use serde::{Deserialize, Serialize};

@@ -981,19 +981,19 @@ pub(crate) fn prove_products(
             }
         }
         let blocks = layout.block_rounds(layer, &point);
-        if let Some(b) = &blocks
-            && b.low == 0
-        {
+        let mut grid = 0;
+        if let Some(b) = blocks.first().filter(|b| b.low == 0) {
             b.expand(&mut trees);
+            grid += 1;
         }
-        let equality = |bound: usize| match &blocks {
-            Some(b) if bound < b.low => b.equality(&point[bound + 1..b.low]),
-            _ => SplitEq::new(&point[bound + 1..]),
+        let equality = |grid: usize, bound: usize| match blocks.get(grid) {
+            Some(b) => b.equality(&point[bound + 1..b.low]),
+            None => SplitEq::new(&point[bound + 1..]),
         };
         let mut round_point = Vec::with_capacity(round_count);
         // Round `j` weights its pairs by `eq(point[1 + j..], ·)`.
         let mut messages = if round_count > 0 {
-            let eq = equality(0);
+            let eq = equality(grid, 0);
             trees.each_ref().map(|tree| tree.round_message(&eq))
         } else {
             [[F128::ZERO; 4]; N_BUS_TREES]
@@ -1013,19 +1013,20 @@ pub(crate) fn prove_products(
             ps.grind(ROUND_GRIND);
             let challenge = ps.sample();
             round_point.push(challenge);
-            if let Some(b) = &blocks
+            if let Some(b) = blocks.get(grid)
                 && round + 1 == b.low
             {
                 for tree in &mut trees {
                     tree.fold(challenge);
                 }
                 b.expand(&mut trees);
+                grid += 1;
                 if round + 1 < round_count {
-                    let eq = equality(round + 1);
+                    let eq = equality(grid, round + 1);
                     messages = trees.each_ref().map(|t| t.round_message(&eq));
                 }
             } else if round + 1 < round_count {
-                messages = fold_and_message(&mut trees, challenge, &equality(round + 1));
+                messages = fold_and_message(&mut trees, challenge, &equality(grid, round + 1));
             } else {
                 // The final round has no next message to weight, and needs the
                 // fold alone. Both kernels stay for that reason; `fold` is not dead.
@@ -1065,7 +1066,13 @@ mod tests {
 
     #[test]
     fn sparse_blocks_emit_the_dense_transcript() {
-        for (mu, empty_left) in [(13, false), (14, true), (15, false)] {
+        for (mu, empty_left) in [
+            (13, false),
+            (14, true),
+            (15, false),
+            (18, true),
+            (19, false),
+        ] {
             let segments = std::array::from_fn(|side| {
                 let mut runs = vec![];
                 if side == 1 || !empty_left {
@@ -1075,7 +1082,7 @@ mod tests {
                         (37 + 300 * side, 301),
                         (4330, 19),
                         (4511, 70),
-                        (7549 - 1600 * side, 311),
+                        ((1 << mu) - 643 - 160 * side, 311),
                     ] {
                         runs.push((
                             a,

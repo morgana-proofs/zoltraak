@@ -30,16 +30,17 @@ Verification order
      interface. XMSS selects RMFE.
   3. Reduce the operand claims through the fixed program tensor to one claim
      on the logical witness and one weighted claim on the tensor.
-  4. Reduce the logical witness claim to the compact table with one quadratic
-     tiling sumcheck per nonempty view. The two Keccak endpoint queries join
-     the main bit query in this sumcheck. Its six low coordinates select bits
-     within a word. The verifier evaluates the tile map once per incoming
-     query and checks one common vector of 64 bit-slice evaluations.
-  5. Pass the slices and their word point to the stock ringswitch. WHIR batches
-     the resulting weight, any native-word opening, and the out-of-domain
-     opening. The prover rounds the live word prefix up to a whole WHIR lane
-     (at least one lane). Both openings use implicit zeros through the rest of
-     the logical word domain.
+  4. Run one quadratic tiling sumcheck on the bits of the compact table.
+     Its six low coordinates index the bits of each word. A native tile
+     assigns bit k the base-field polynomial-basis coefficient X^k.
+     At a challenge t its ordinary word selector is multiplied by
+     product_i (1 + t_i (1 + X^(2^i))). The two Keccak endpoint queries
+     join the logical witness claim with independent batching challenges.
+     Check one vector of 64 bit-slice evaluations at their common word point.
+  5. Pass the slices and that point to the stock ringswitch. WHIR batches
+     the resulting claim with the out-of-domain opening. The prover rounds
+     the live word prefix up to a whole WHIR lane (at least one lane).
+     The rest of the logical word domain is implicitly zero.
 
 Verifier::verify checks the proof and evaluates the tensor claim.
 Verifier::verify_core returns that obligation. The generic prove_fold, fold

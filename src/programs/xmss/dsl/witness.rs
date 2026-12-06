@@ -24,7 +24,7 @@ struct Signature<'a> {
 impl Signature<'_> {
     fn generated(mut self) -> Result<Vec<Vec<Vec<u64>>>> {
         let address = self.addr as u64;
-        super::generated::witness_verify_signature(&mut self, [address])?;
+        zoltraak_witness::xmss::witness_verify_signature(&mut self, [address])?;
         Ok(self.frames)
     }
 
@@ -38,6 +38,8 @@ impl Signature<'_> {
 }
 
 impl NativeHost for Signature<'_> {
+    type Error = Error;
+
     fn advice(&mut self, _: u32, site: &'static str, w: &[u64], out: &mut [u64]) -> Result<()> {
         match (site, w) {
             ("public row", &[addr]) if addr == self.addr as u64 => {

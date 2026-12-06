@@ -34,7 +34,7 @@ pub use execute::{Continuation, Finished, Request, Stage};
 use execute::{Instruction, WordOp};
 pub use lower::CompiledComponent;
 pub use program::{Execution, External, Program};
-pub use rust::NativeHost;
+pub use zoltraak_witness::NativeHost;
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -623,6 +623,15 @@ impl Builder {
         tuple.extend_from_slice(args);
         tuple.extend_from_slice(results);
         self.checks.left.push(tuple);
+    }
+    pub fn left_mat(&mut self, words: &[Word]) {
+        self.checks.left.push(words.to_vec());
+    }
+    pub fn right_mat(&mut self, words: &[Word]) {
+        self.checks.right.push(words.to_vec());
+    }
+    pub fn assert_field_eq(&mut self, a: [Word; 2], b: [Word; 2]) {
+        self.field_zero(self.checks.native_pair(a).add(&self.checks.native_pair(b)));
     }
     pub fn send(&mut self, tag: u64, data: &[Word]) {
         self.checks.left.push(

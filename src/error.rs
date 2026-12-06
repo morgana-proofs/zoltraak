@@ -41,3 +41,14 @@ pub(crate) fn require(ok: bool, name: &'static str) -> Result<()> {
         Err(Error::Reduction(name))
     }
 }
+
+impl From<zoltraak_witness::NativeError> for Error {
+    fn from(error: zoltraak_witness::NativeError) -> Self {
+        match error {
+            zoltraak_witness::NativeError::InvalidTarget => {
+                Self::Statement("DSL component ID exceeds u32")
+            }
+            zoltraak_witness::NativeError::ZeroInverse => Self::Reduction("DSL nonzero"),
+        }
+    }
+}

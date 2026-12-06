@@ -1,0 +1,12 @@
+[package]
+name = "zoltraak-witness"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+fast-field = ["dep:primitives"]
+
+[dependencies]
+leanvm_verifier = { package = "verifier", git = "https://github.com/morgana-proofs/leanVM", rev = "9f2d222a6ef7cc18530717ea45e81d01dc22d4cc" }
+primitives = { package = "experimental_primitives", git = "https://github.com/morgana-proofs/leanVM", rev = "9f2d222a6ef7cc18530717ea45e81d01dc22d4cc", optional = true }

@@ -2,11 +2,6 @@
 //! The component IDs and the native Keccak relation are shared with the reference.
 mod circuit;
 #[cfg(feature = "prover")]
-use crate::{Error, Result, dsl::NativeHost};
-#[cfg(feature = "prover")]
-#[rustfmt::skip]
-mod generated;
-#[cfg(feature = "prover")]
 mod witness;
 #[cfg(feature = "prover")]
 pub(in crate::programs) use witness::signature_frames;
@@ -44,7 +39,7 @@ fn generated_signature_witness_matches_its_definition() {
     let model = XmssProgram::new().unwrap();
     assert_eq!(
         model.signature_witness_source().unwrap(),
-        include_str!("generated.rs")
+        include_str!("../../../../witness/src/xmss.rs")
     );
     let (c, s): (Vec<_>, Vec<_>) = fixture::batch_from(51, 3).into_iter().unzip();
     assert_eq!(

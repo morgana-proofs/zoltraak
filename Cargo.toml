@@ -8,12 +8,13 @@ description = "Recursive constraint systems over Boolean component circuits"
 
 [features]
 default = ["prover"]
-prover = ["dep:primitives", "dep:pcs", "dep:parallel", "dep:donor", "dep:tracing", "dep:lean_xmss"]
+prover = ["dep:primitives", "dep:pcs", "dep:parallel", "dep:donor", "dep:tracing", "dep:lean_xmss", "zoltraak-witness/fast-field"]
 bench = ["prover", "dep:allocator"]
 leanvm-comparison = ["bench", "dep:leanvm_aggregation", "dep:leanvm_experimental_core"]
 profile-verifier = ["dep:tracing"]
 
 [dependencies]
+zoltraak-witness = { path = "witness" }
 allocator = { git = "https://github.com/morgana-proofs/leanVM", rev = "9f2d222a6ef7cc18530717ea45e81d01dc22d4cc", optional = true }
 leanvm_verifier = { package = "verifier", git = "https://github.com/morgana-proofs/leanVM", rev = "9f2d222a6ef7cc18530717ea45e81d01dc22d4cc" }
 keccak256 = { git = "https://github.com/morgana-proofs/leanVM", rev = "9f2d222a6ef7cc18530717ea45e81d01dc22d4cc" }

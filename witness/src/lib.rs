@@ -1,6 +1,7 @@
 //! Emitted witness kernels and the host interface for advice, calls, and frames.
 
 extern crate self as zoltraak_witness;
+pub mod scheduler;
 #[cfg(not(feature = "fast-field"))]
 pub use leanvm_verifier::{E, K};
 #[cfg(feature = "fast-field")]
@@ -9,6 +10,7 @@ pub use primitives::field::{F64 as K, F128 as E};
 #[derive(Clone, Copy, Debug)]
 pub enum NativeError {
     InvalidTarget,
+    InvalidArguments,
     ZeroInverse,
 }
 
@@ -36,3 +38,7 @@ pub trait NativeHost {
 
 #[rustfmt::skip]
 pub mod xmss;
+
+#[cfg(feature = "fast-field")]
+#[rustfmt::skip]
+pub mod recursive;

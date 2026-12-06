@@ -40,8 +40,8 @@ pub struct AggregateProgram {
     pub verifier: Verifier,
     #[cfg(feature = "prover")]
     backend: field::Backend,
-    #[cfg(feature = "prover")]
     partition: partition::Partition,
+    recursive_kernels: Vec<field::Linked>,
     #[cfg(feature = "prover")]
     fold: fold::Fold,
     #[cfg(feature = "prover")]
@@ -151,6 +151,23 @@ impl AggregateProgram {
     pub fn new_dsl() -> Result<Self> {
         Ok(Self::build(field::Backend::Dsl)?.0)
     }
+
+    /// Emits the recursively linked witness kernels for this application key.
+    pub fn recursive_witness_source(&self) -> Result<String> {
+        use std::fmt::Write;
+
+        let partition::Partition::Dsl(partition) = &self.partition else {
+            return Err(Error::Description("expected the recursive word DSL".into()));
+        };
+        let kernels: Vec<_> = partition
+            .iter()
+            .chain(self.recursive_kernels.iter().map(field::linked_kernel))
+            .collect();
+        let mut source = crate::dsl::rust_recursive_witness(&kernels)?;
+        writeln!(source, "\npub const PROGRAM_ID: [u8; 32] = {:?};", self.verifier.program_id().0)
+            .expect("writing to a string cannot fail");
+        Ok(source)
+    }
     fn build(backend: field::Backend) -> Result<(Self, Program)> {
         let profile = Profile {
             boolean: BooleanBackend::Rmfe16,
@@ -185,13 +202,13 @@ impl AggregateProgram {
             let gate = gate::Gate::build(&mut source, shape);
             let closing = closing::Closing::build(&mut source, shape);
             let whir = whir::Opening::build(&mut source);
-            let source = source.finish()?;
+            let (source, recursive_kernels) = source.finish()?;
             let program = crate::verifier::Program::from_rcs(&source, profile)?;
             let next = fold::Layout::from(&program);
             if shape == next && metadata == program.components {
                 #[cfg(not(feature = "prover"))]
                 let _ = (
-                    partition, fold, intake, layers, sponge, heading, bounds, tiles, merkle,
+                    fold, intake, layers, sponge, heading, bounds, tiles, merkle,
                     ledger, common, gate, closing, whir,
                 );
                 return Ok((
@@ -199,8 +216,8 @@ impl AggregateProgram {
                         #[cfg(feature = "prover")]
                         backend,
                         verifier: Verifier::new(program)?,
-                        #[cfg(feature = "prover")]
                         partition,
+                        recursive_kernels,
                         #[cfg(feature = "prover")]
                         fold,
                         #[cfg(feature = "prover")]

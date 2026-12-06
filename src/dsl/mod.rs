@@ -26,6 +26,8 @@ mod execute;
 mod lower;
 mod program;
 mod rust;
+pub(crate) use rust::rust_recursive_witness;
+mod witness_graph;
 
 use crate::compiler::field::Expr;
 use crate::description::{AffineBit, FieldRow, Layer, WordSource};
@@ -34,6 +36,10 @@ pub use execute::{Continuation, Finished, Request, Stage};
 use execute::{Instruction, WordOp};
 pub use lower::CompiledComponent;
 pub use program::{Execution, External, Program};
+pub use witness_graph::{
+    InputId, InputKind, WitnessGraph, WitnessGroup, WitnessImage, WitnessInput, WitnessOutput,
+    WitnessStep,
+};
 pub use zoltraak_witness::NativeHost;
 use std::ops::Range;
 
@@ -151,6 +157,7 @@ impl Checks {
 }
 
 pub struct Builder {
+    origin: &'static std::panic::Location<'static>,
     inputs: usize,
     code: Vec<Instruction>,
     checks: Checks,
@@ -175,6 +182,7 @@ impl Definition {
 }
 
 pub struct Kernel {
+    origin: &'static std::panic::Location<'static>,
     inputs: usize,
     registers: usize,
     code: Vec<Instruction>,
@@ -199,8 +207,10 @@ impl Builder {
     pub(crate) fn one_hot(&mut self, index: Word, bits: u8) -> Word {
         self.decode(index, bits).flags
     }
+    #[track_caller]
     pub fn new(input_words: usize) -> Self {
         let mut b = Self {
+            origin: std::panic::Location::caller(),
             inputs: input_words,
             code: Vec::new(),
             checks: Checks::default(),
@@ -603,6 +613,18 @@ impl Builder {
             .push(Instruction::Advice(site, context.to_vec(), dest.clone()));
         dest.map(Word::slot).collect()
     }
+    pub(crate) fn static_advice<const I: usize, const O: usize>(
+        &mut self,
+        name: &'static str,
+        source: &'static str,
+        inputs: [Word; I],
+    ) -> [Word; O] {
+        let dest = self.reserve(O);
+        let outputs = std::array::from_fn(|i| Word::slot(dest.start + i));
+        self.code
+            .push(Instruction::StaticAdvice(name, source, inputs.into(), dest));
+        outputs
+    }
     pub fn call(&mut self, target: Word, args: &[Word], results: usize) -> Vec<Word> {
         let dest = self.reserve(results);
         self.code
@@ -661,5 +683,12 @@ impl Builder {
             outputs: outputs.to_vec(),
             callable,
         }
+    }
+}
+
+#[cfg(feature = "prover")]
+impl Kernel {
+    pub(crate) fn component_id(&self) -> u32 {
+        self.id
     }
 }

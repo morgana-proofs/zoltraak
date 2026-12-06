@@ -103,6 +103,13 @@ pub trait ComponentBuilder<'scope, const WORD_BITS: usize, C: CircuitConfig<WORD
         inputs: &[Self::WordCell],
     ) -> [Self::WordCell; N];
 
+    /// Calls a compiled witness function. Constrain the returned cells where needed.
+    fn static_advice<const I: usize, const O: usize>(
+        &mut self,
+        advice: Advice<I, O>,
+        inputs: [&Self::WordCell; I],
+    ) -> [Self::WordCell; O];
+
     // Constrained word operations
 
     fn xor_words<const N: usize>(
@@ -171,6 +178,49 @@ pub trait ComponentBuilder<'scope, const WORD_BITS: usize, C: CircuitConfig<WORD
     fn field2words(&mut self, field: &Self::FieldCell) -> Vec<Self::WordCell>;
 }
 
+/// A fixed-arity witness function declared with [`crate::witness_advice`].
+#[derive(Clone, Copy)]
+pub struct Advice<const I: usize, const O: usize> {
+    name: &'static str,
+    source: &'static str,
+}
+
+impl<const I: usize, const O: usize> Advice<I, O> {
+    #[doc(hidden)]
+    pub const fn from_source(name: &'static str, source: &'static str) -> Self {
+        Self { name, source }
+    }
+}
+
+/// Defines a witness function whose body is included in the emitted Rust module.
+/// Use paths available to the emitted module for any dependencies of the body.
+///
+/// ```
+/// rcs::witness_advice! {
+///     fn low_bit(input: [u64; 1]) -> [u64; 1] {
+///         [input[0] & 1]
+///     }
+/// }
+/// ```
+#[macro_export]
+macro_rules! witness_advice {
+    ($vis:vis fn $name:ident($args:ident: [u64; $inputs:literal]) -> [u64; $outputs:literal] $body:block) => {
+        #[allow(non_upper_case_globals)]
+        $vis const $name: $crate::dsl2::Advice<{ $inputs }, { $outputs }> = {
+            let _: fn([u64; $inputs]) -> [u64; $outputs] = {
+                fn $name($args: [u64; $inputs]) -> [u64; $outputs] $body
+                $name
+            };
+            $crate::dsl2::Advice::from_source(
+                stringify!($name),
+                stringify!(fn $name($args: [u64; $inputs]) -> [u64; $outputs] $body),
+            )
+        };
+    };
+}
+
 mod backend;
 
 pub use backend::{CompiledComponent, Compiler, Config, Interpreter, Program};
+
+pub use zoltraak_witness::scheduler;

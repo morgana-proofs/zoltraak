@@ -48,6 +48,9 @@ impl From<zoltraak_witness::NativeError> for Error {
             zoltraak_witness::NativeError::InvalidTarget => {
                 Self::Statement("DSL component ID exceeds u32")
             }
+            zoltraak_witness::NativeError::InvalidArguments => {
+                Self::Statement("DSL component argument length")
+            }
             zoltraak_witness::NativeError::ZeroInverse => Self::Reduction("DSL nonzero"),
         }
     }

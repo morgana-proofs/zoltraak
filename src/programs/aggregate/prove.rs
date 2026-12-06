@@ -37,6 +37,11 @@ impl AggregateProgram {
         segments: &[Segment<'_>],
     ) -> Result<PreparedChildren> {
         let _span = tracing::info_span!("Recursive witness preparation").entered();
+        if self.backend == field::Backend::Dsl
+            && self.verifier.program_id().0 != zoltraak_witness::recursive::PROGRAM_ID
+        {
+            return Err(Error::Description("compiled recursive witness program is stale".into()));
+        }
         let n = u32::try_from(pairs.len())
             .map_err(|_| Error::Statement("too many aggregate signature rows"))?;
         let mut start = 0usize;

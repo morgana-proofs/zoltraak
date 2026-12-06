@@ -164,7 +164,7 @@ impl XmssProgram {
         claims: &[Claim],
         signatures: &[LeanXmssSignature],
     ) -> Result<(Statement, Vec<Vec<Vec<u64>>>)> {
-        self.batch(claims, signatures, |job| job.generated())
+        self.batch(claims, signatures, None, |job| job.generated())
     }
     /// Benchmark the very same linked kernels through the stage interpreter.
     #[cfg(any(test, feature = "bench"))]
@@ -173,12 +173,30 @@ impl XmssProgram {
         claims: &[Claim],
         signatures: &[LeanXmssSignature],
     ) -> Result<(Statement, Vec<Vec<Vec<u64>>>)> {
-        self.batch(claims, signatures, |job| job.interpreted(self))
+        self.batch(claims, signatures, None, |job| job.interpreted(self))
     }
+
+    #[cfg(feature = "bench")]
+    pub fn prepare_grouped(&self) -> Result<GroupedSignatures<'_>> {
+        use crate::dsl::InputKind;
+
+        let graph = self.program.kernel(c::VERIFY as u32)?.witness_graph();
+        let mut groups = graph.groups.iter().filter(|group| group.completes_frame());
+        let argument = graph.inputs.iter().find(|input| input.kind == InputKind::Arguments);
+        if !matches!((groups.next(), argument), (Some(group), Some(input))
+            if group.preimage == [input.id] && input.words == 1)
+            || groups.next().is_some()
+        {
+            return Err(Error::Description("unexpected XMSS signature preimage".into()));
+        }
+        Ok(GroupedSignatures(self))
+    }
+
     fn batch(
         &self,
         claims: &[Claim],
         signatures: &[LeanXmssSignature],
+        addresses: Option<&[usize]>,
         run: impl Fn(Signature<'_>) -> Result<Vec<Vec<Vec<u64>>>> + Sync,
     ) -> Result<(Statement, Vec<Vec<Vec<u64>>>)> {
         let n = claims.len();
@@ -189,7 +207,8 @@ impl XmssProgram {
         let mut frames = empty();
         self.batch_step(c::ROOT, &[n as u64], &mut frames)?;
         self.batch_step(c::BATCH_DONE, &[n as u64, 0], &mut frames)?;
-        let batches = parallel::map_collect(n, |addr| {
+        let batches = parallel::map_collect(n, |index| {
+            let addr = addresses.map_or(index, |addresses| addresses[index]);
             let mut rows = run(Signature {
                 addr,
                 claim: &claims[addr],
@@ -231,6 +250,39 @@ impl XmssProgram {
         let (st, frames) = self.solve_frames(claims, signatures)?;
         let (h, w) = pack_frames(self.verifier.program(), &frames, vec![])?;
         Ok((st, h, w))
+    }
+}
+
+/// Bench-only dispatcher for the existing whole-signature kernel.
+#[cfg(feature = "bench")]
+pub struct GroupedSignatures<'a>(&'a XmssProgram);
+
+#[cfg(feature = "bench")]
+impl GroupedSignatures<'_> {
+    pub fn solve_frames(
+        &self,
+        claims: &[Claim],
+        signatures: &[LeanXmssSignature],
+    ) -> Result<(Statement, Vec<Vec<Vec<u64>>>)> {
+        use crate::dsl2::scheduler::Scheduler;
+
+        let mut scheduler = Scheduler::default();
+        let mut inputs = Vec::with_capacity(claims.len());
+        for addr in 0..claims.len() {
+            let input = scheduler.hint();
+            scheduler
+                .schedule(&[input.dependency()], vec![addr])
+                .expect("signature input belongs to this scheduler");
+            inputs.push(input);
+        }
+        for (addr, input) in inputs.iter_mut().enumerate() {
+            scheduler.publish(input, addr).expect("each input is published once");
+        }
+        let addresses: Vec<_> = std::iter::from_fn(|| scheduler.pop_ready())
+            .map(|job| *inputs[job].value().expect("ready signature input"))
+            .collect();
+        assert_eq!(addresses.len(), claims.len());
+        self.0.batch(claims, signatures, Some(&addresses), |job| job.generated())
     }
 }
 

@@ -29,6 +29,7 @@ pub(super) enum Instruction {
     Mul128(usize, [Word; 2], [Word; 2]),
     Call(Word, Vec<Word>, Range<usize>),
     Advice(&'static str, Vec<Word>, Range<usize>),
+    StaticAdvice(&'static str, &'static str, Vec<Word>, Range<usize>),
 }
 
 /// These are witness requests. The call tuple is also in the compiled relation.
@@ -149,7 +150,9 @@ impl Kernel {
                     read(*target);
                     args.iter().copied().for_each(read);
                 }
-                Instruction::Advice(_, ctx, _) => ctx.iter().copied().for_each(read),
+                Instruction::Advice(_, ctx, _) | Instruction::StaticAdvice(_, _, ctx, _) => {
+                    ctx.iter().copied().for_each(read);
+                }
             }
             true
         });
@@ -278,6 +281,9 @@ impl<'a> Frame<'a> {
                             destination: dest.clone(),
                         },
                     ));
+                }
+                Instruction::StaticAdvice(..) => {
+                    return Err(Error::Statement("static advice requires compiled witness code"));
                 }
             }
         }

@@ -229,27 +229,12 @@ impl Partition {
         advice: &[u64],
         out: &mut [Vec<Vec<u64>>],
     ) -> Result<()> {
-        use crate::dsl::{Request, Stage};
-        let mut stage = k.start(args)?;
-        loop {
-            stage = match stage {
-                Stage::Waiting(Request::Advice { site: "words", .. }, next) => {
-                    next.resume(advice)?
-                }
-                Stage::Waiting(Request::Call { target, .. }, next)
-                    if target as usize == xmss::VERIFY_SIGNATURE =>
-                {
-                    next.resume(&[])?
-                }
-                Stage::Waiting(..) => return Err(Error::Statement("recursive partition request")),
-                Stage::Finished(f) => {
-                    for (id, row) in f.frames {
-                        out[id as usize].push(row);
-                    }
-                    return Ok(());
-                }
-            };
-        }
+        let (frame, _) = field::run_compiled(k, args, advice, |request| match request {
+            field::Request::Call(target, _) if target == xmss::VERIFY_SIGNATURE => Ok(vec![]),
+            _ => Err(Error::Statement("recursive partition request")),
+        })?;
+        out[k.component_id() as usize].push(frame);
+        Ok(())
     }
     pub fn begin(
         &self,

@@ -5,7 +5,7 @@ use std::{array, io, marker::PhantomData};
 use crate::{E, Error, description::Relation, dsl};
 
 use super::{
-    BuiltComponent, CircuitConfig, Component, ComponentBuilder, RcsBuilder, WitnessGenerator,
+    Advice, BuiltComponent, CircuitConfig, Component, ComponentBuilder, RcsBuilder, WitnessGenerator,
     WitnessProgram,
 };
 
@@ -87,6 +87,10 @@ impl Program {
                 component,
                 program: self,
             })
+    }
+
+    pub fn witness_graph(&self, id: u32) -> crate::Result<dsl::WitnessGraph> {
+        Ok(self.linked.kernel(id)?.witness_graph())
     }
 
     /// Emit a bounded contiguous group. Calls outside the group use the witness host.
@@ -299,6 +303,19 @@ impl<'scope> ComponentBuilder<'scope, 64, Config> for Scope<'scope> {
     ) -> [Word<'scope>; N] {
         let words = self.builder.advice(site, &raw_words(inputs), N);
         array::from_fn(|i| Cell::new(words[i]))
+    }
+
+    fn static_advice<const I: usize, const O: usize>(
+        &mut self,
+        advice: Advice<I, O>,
+        inputs: [&Word<'scope>; I],
+    ) -> [Word<'scope>; O] {
+        let words = self.builder.static_advice(
+            advice.name,
+            advice.source,
+            inputs.map(|word| word.0),
+        );
+        words.map(Cell::new)
     }
 
     fn xor_words<const N: usize>(

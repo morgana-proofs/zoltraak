@@ -48,6 +48,10 @@ required-features = ["bench"]
 name = "aggregate_witness"
 required-features = ["bench"]
 
+[[example]]
+name = "aggregate_scale"
+required-features = ["bench"]
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

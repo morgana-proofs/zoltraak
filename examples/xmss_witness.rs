@@ -1,5 +1,5 @@
 //! Paired wall-clock comparison of the standalone XMSS witness generators.
-//! xmss_witness [--interpreter | --packed | --prove] SIGNATURES THREADS [FIXTURES=12] [PAIRS=8] [FIRST_OFFSET=51]
+//! xmss_witness [--interpreter | --grouped | --grouped-prove | --packed | --prove] SIGNATURES THREADS [FIXTURES=12] [PAIRS=8] [FIRST_OFFSET=51]
 //! Use --emit-rust to regenerate the bounded signature witness functions.
 #[path = "support/xmss_fixture.rs"]
 mod fixture;
@@ -49,7 +49,7 @@ fn main() {
     let phase = args.next_if(|s| s.starts_with("--")).unwrap_or_default();
     assert!(matches!(
         phase.as_str(),
-        "" | "--interpreter" | "--packed" | "--prove"
+        "" | "--interpreter" | "--grouped" | "--grouped-prove" | "--packed" | "--prove"
     ));
     let interpreted = phase == "--interpreter";
     let mut args = args.map(|v| v.parse::<usize>().unwrap());
@@ -63,6 +63,13 @@ fn main() {
     parallel::init();
     let current = xmss::XmssProgram::new().unwrap();
     let dsl = xmss::dsl::XmssProgram::new().unwrap();
+    let grouped = matches!(phase.as_str(), "--grouped" | "--grouped-prove")
+        .then(|| dsl.prepare_grouped().unwrap());
+    let (baseline_program, baseline_verifier) = if grouped.is_some() {
+        (&dsl.program.source, &dsl.verifier)
+    } else {
+        (&current.program, &current.verifier)
+    };
     let widths = |p: &rcs::Program| {
         p.components
             .iter()
@@ -81,10 +88,19 @@ fn main() {
         let offset = first + f * (count + 1);
         let (claims, sigs): (Vec<_>, Vec<_>) =
             fixture::batch_from(offset, count).into_iter().unzip();
-        let a = || current.solve_frames(&claims, &sigs).unwrap();
+        let a = || {
+            if grouped.is_some() {
+                dsl.solve_frames(&claims, &sigs)
+            } else {
+                current.solve_frames(&claims, &sigs)
+            }
+            .unwrap()
+        };
         let b = || {
             if interpreted {
                 dsl.solve_frames_interpreted(&claims, &sigs)
+            } else if let Some(grouped) = &grouped {
+                grouped.solve_frames(&claims, &sigs)
             } else {
                 dsl.solve_frames(&claims, &sigs)
             }
@@ -93,6 +109,9 @@ fn main() {
         let (st_a, mut fa) = a();
         let (st_b, mut fb) = b();
         assert_eq!(st_a, st_b);
+        if grouped.is_some() {
+            assert_eq!(fa, fb);
+        }
         let keccak = current
             .program
             .components
@@ -100,7 +119,7 @@ fn main() {
             .position(|c| c.is_keccak())
             .unwrap();
         if f == 0 {
-            for (v, frames) in [(&current.verifier, &fa), (&dsl.verifier, &fb)] {
+            for (v, frames) in [(baseline_verifier, &fa), (&dsl.verifier, &fb)] {
                 let (h, w) = rcs::verifier::pack_frames(v.program(), frames, vec![]).unwrap();
                 shapes.push(json!({"occupied_words":w.len(), "word_bits":h.word_bits}));
             }
@@ -116,6 +135,7 @@ fn main() {
         drop((fa, fb));
         let measure_current = |warmup| match phase.as_str() {
             "--packed" => timed(|| current.solve(&claims, &sigs).unwrap()),
+            "--grouped-prove" => timed_proof(&dsl.verifier, warmup, || dsl.solve(&claims, &sigs).unwrap()),
             "--prove" => timed_proof(&current.verifier, warmup, || {
                 current.solve(&claims, &sigs).unwrap()
             }),
@@ -123,6 +143,11 @@ fn main() {
         };
         let measure_dsl = |warmup| match phase.as_str() {
             "--packed" => timed(|| dsl.solve(&claims, &sigs).unwrap()),
+            "--grouped-prove" => timed_proof(&dsl.verifier, warmup, || {
+                let (statement, frames) = b();
+                let (header, words) = rcs::verifier::pack_frames(dsl.verifier.program(), &frames, vec![]).unwrap();
+                (statement, header, words)
+            }),
             "--prove" => timed_proof(&dsl.verifier, warmup, || dsl.solve(&claims, &sigs).unwrap()),
             _ => timed(b),
         };
@@ -151,8 +176,8 @@ fn main() {
     println!(
         "{}",
         json!({"signatures":count,"threads":threads,"phase":phase.strip_prefix("--").unwrap_or("frames"),"components":COMPONENT_NAMES,
-        "current_widths":widths(&current.program),"dsl_widths":widths(&dsl.program.source),
-        "current_rows":rows(&current.program),"dsl_rows":rows(&dsl.program.source),
+        "current_widths":widths(baseline_program),"dsl_widths":widths(&dsl.program.source),
+        "current_rows":rows(baseline_program),"dsl_rows":rows(&dsl.program.source),
         "current_shape":shapes[0],"dsl_shape":shapes[1],"fixtures":measurements})
     );
 }

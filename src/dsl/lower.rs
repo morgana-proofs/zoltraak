@@ -127,6 +127,7 @@ impl Definition {
             callable,
         } = self;
         let super::Builder {
+            origin,
             inputs,
             code,
             mut checks,
@@ -253,6 +254,7 @@ impl Definition {
             right,
         };
         let mut kernel = Kernel {
+            origin,
             inputs,
             registers: checks.bindings.len(),
             code,

@@ -46,6 +46,19 @@ fn lowers_and_executes_a_mixed_component_call() {
     assert_eq!(builder.component("root", &Root).unwrap(), 0);
     assert_eq!(builder.component("child", &Child).unwrap(), 1);
     let program = builder.finish(0).unwrap();
+    let graph = program.witness_graph(0).unwrap();
+    assert!(matches!(
+        graph.steps[0].output,
+        rcs::dsl::WitnessOutput::Call { arguments: 2, .. }
+    ));
+    assert_eq!(graph.steps[0].preimage, [graph.inputs[0].id]);
+    assert_eq!(graph.steps[1].preimage, [graph.inputs[1].id]);
+    assert_eq!(graph.groups.len(), 1);
+    assert!(graph.groups[0].completes_frame());
+    assert_eq!(graph.groups[0].preimage, [graph.inputs[0].id]);
+    assert!(graph.groups[0]
+        .images
+        .contains(&rcs::dsl::WitnessImage::ReturnedWord(1)));
     let verifier = program
         .verifier(rcs::verifier::Profile {
             boolean: rcs::verifier::BooleanBackend::Rmfe16,
@@ -96,4 +109,102 @@ fn lowers_and_executes_a_mixed_component_call() {
     let emitted = String::from_utf8(emitted).unwrap();
     assert!(emitted.contains("witness_child(h,"));
     assert!(emitted.contains("h.advice(1, \"low bit\""));
+}
+
+use zoltraak_witness::{NativeError, NativeHost};
+
+#[path = "fixtures/dsl2_static_witness.rs"]
+mod dsl2_static_witness;
+
+rcs::witness_advice! {
+    fn low_bit(input: [u64; 1]) -> [u64; 1] {
+        [input[0] & 1]
+    }
+}
+
+struct Mask;
+
+impl Component<64, Config> for Mask {
+    fn input_word_count(&self) -> usize {
+        1
+    }
+
+    fn build<'scope>(&self, b: &mut impl ComponentBuilder<'scope, 64, Config>) {
+        let [input] = b.input_words::<1>();
+        let [result] = b.static_advice(low_bit, [&input]);
+        let [mask] = b.constant_words([1]);
+        let [expected] = b.and_words([&input], [&mask]);
+        let outputs = [result];
+        b.assert_words_equal(&outputs, &[expected]);
+        b.receive(&outputs);
+    }
+}
+
+
+#[derive(Default)]
+struct Host(Vec<Vec<u64>>);
+
+impl NativeHost for Host {
+    type Error = NativeError;
+
+    fn advice(
+        &mut self,
+        _: u32,
+        _: &'static str,
+        _: &[u64],
+        _: &mut [u64],
+    ) -> std::result::Result<(), Self::Error> {
+        panic!("static advice must not call the host")
+    }
+
+    fn external(
+        &mut self,
+        _: u32,
+        _: u32,
+        _: &[u64],
+        _: &mut [u64],
+    ) -> std::result::Result<(), Self::Error> {
+        panic!("unexpected external call")
+    }
+
+    fn push_frame(&mut self, id: u32, frame: Vec<u64>) {
+        assert_eq!(id, 0);
+        self.0.push(frame);
+    }
+}
+
+#[test]
+fn emits_and_runs_static_advice_without_host_dispatch() {
+    let mut compiler = Compiler::default();
+    compiler.component("mask", &Mask).unwrap();
+    let program = compiler.finish(0).unwrap();
+    let source = program.rust_witness(0..1).unwrap();
+    let normalize = |source: &str| {
+        source
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+    };
+    assert_eq!(
+        normalize(&source),
+        normalize(include_str!("fixtures/dsl2_static_witness.rs")),
+    );
+
+    let mut host = Host::default();
+    let graph = program.witness_graph(0).unwrap();
+    let mut scheduler = rcs::dsl2::scheduler::Scheduler::default();
+    let mut argument = scheduler.hint();
+    for group in graph.groups.iter().filter(|group| group.completes_frame()) {
+        assert_eq!(group.preimage, [graph.inputs[0].id]);
+        scheduler.schedule(&[argument.dependency()], vec![group]).unwrap();
+    }
+    assert!(scheduler.pop_ready().is_none());
+    scheduler.publish(&mut argument, [13]).unwrap();
+    assert!(scheduler.pop_ready().unwrap().completes_frame());
+    assert_eq!(
+        dsl2_static_witness::witness_mask(&mut host, *argument.value().unwrap()).unwrap(),
+        [1],
+    );
+    assert!(scheduler.pop_ready().is_none());
+    assert_eq!(host.0, [vec![13, 1]]);
 }

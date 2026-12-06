@@ -18,6 +18,7 @@ pub(super) struct Words {
     b: dsl::Builder,
 }
 impl Words {
+    #[track_caller]
     pub(super) fn new(n: usize) -> Self {
         Self {
             b: dsl::Builder::new(n),

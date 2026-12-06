@@ -45,6 +45,10 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--emit-rust") {
+        print!("{}", AggregateProgram::new_dsl().unwrap().recursive_witness_source().unwrap());
+        return;
+    }
     let mut args = std::env::args()
         .skip(1)
         .map(|s| s.parse::<usize>().unwrap());

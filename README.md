@@ -34,6 +34,27 @@ At leaf rate 1/4, increasing the worker count from 8 to 16 gave a 1.18x
 speedup for RCS and 1.20x for leanVM. From 4 to 16 workers the speedups
 were 1.87x and 2.09x, respectively.
 
+### Compiled witness generation
+
+We reran the 1,400-signature leaf and the 16-child root on the same signer
+records and 16 pinned workers. Each cell shows the median in milliseconds for
+`master` (`fa27cf4`) → the emitted build (`8b6e52c`) over six paired runs.
+Both builds used generated Rust for the XMSS signature subtree. The new build
+also compiles the recursive verifier's witness kernels.
+
+| Leaf code rate | Stage | Witness generation | Packing | Proving | Total |
+| :------------- | :---- | -----------------: | ------: | ------: | ----: |
+| 1/2 | XMSS leaf | 23.7 → 22.4 | 79.8 → 74.3 | 733.1 → 699.2 | 845.6 → 799.4 |
+| 1/2 | Root | 120.1 → 106.1 | 33.2 → 31.6 | 713.9 → 687.7 | 867.9 → 820.2 |
+| 1/4 | XMSS leaf | 24.4 → 22.9 | 80.8 → 79.0 | 837.9 → 853.8 | 940.2 → 947.6 |
+| 1/4 | Root | 107.0 → 94.8 | 30.8 → 27.1 | 607.6 → 597.5 | 740.3 → 722.6 |
+
+Root witness generation includes replaying the child verifiers and proving
+the fold over their claims. It was faster with emitted code in 11 of 12 pairs.
+Packing includes the Keccak round-12 midpoint. Each timed proof verified, and
+both builds produced matching statement, header and proof digests for each
+stage and rate. [Benchmark driver](examples/aggregate_scale.rs)
+
 ## Build and check
 
 ```sh

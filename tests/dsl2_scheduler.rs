@@ -1,4 +1,4 @@
-use rcs::dsl2::scheduler::{ScheduleError, Scheduler};
+use rcs::dsl::scheduler::{ScheduleError, Scheduler};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Job {

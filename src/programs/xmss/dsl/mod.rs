@@ -49,7 +49,7 @@ fn generated_signature_witness_matches_its_definition() {
 
     use super::circuit::VERIFY;
     let graph = model.program.kernel(VERIFY as u32).unwrap().witness_graph();
-    let mut scheduler = crate::dsl2::scheduler::Scheduler::default();
+    let mut scheduler = crate::dsl::scheduler::Scheduler::default();
     let mut address = scheduler.hint();
     for group in graph.groups.iter().filter(|group| group.completes_frame()) {
         assert_eq!(group.preimage, [graph.inputs[0].id]);

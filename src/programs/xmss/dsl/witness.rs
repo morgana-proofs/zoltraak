@@ -264,7 +264,7 @@ impl GroupedSignatures<'_> {
         claims: &[Claim],
         signatures: &[LeanXmssSignature],
     ) -> Result<(Statement, Vec<Vec<Vec<u64>>>)> {
-        use crate::dsl2::scheduler::Scheduler;
+        use crate::dsl::scheduler::Scheduler;
 
         let mut scheduler = Scheduler::default();
         let mut inputs = Vec::with_capacity(claims.len());

@@ -206,12 +206,12 @@ impl<const I: usize, const O: usize> Advice<I, O> {
 macro_rules! witness_advice {
     ($vis:vis fn $name:ident($args:ident: [u64; $inputs:literal]) -> [u64; $outputs:literal] $body:block) => {
         #[allow(non_upper_case_globals)]
-        $vis const $name: $crate::dsl2::Advice<{ $inputs }, { $outputs }> = {
+        $vis const $name: $crate::dsl::typed::Advice<{ $inputs }, { $outputs }> = {
             let _: fn([u64; $inputs]) -> [u64; $outputs] = {
                 fn $name($args: [u64; $inputs]) -> [u64; $outputs] $body
                 $name
             };
-            $crate::dsl2::Advice::from_source(
+            $crate::dsl::typed::Advice::from_source(
                 stringify!($name),
                 stringify!(fn $name($args: [u64; $inputs]) -> [u64; $outputs] $body),
             )
@@ -219,8 +219,10 @@ macro_rules! witness_advice {
     };
 }
 
+
+#[path = "typed_backend.rs"]
 mod backend;
 
 pub use backend::{CompiledComponent, Compiler, Config, Interpreter, Program};
 
-pub use zoltraak_witness::scheduler;
+pub use super::scheduler;

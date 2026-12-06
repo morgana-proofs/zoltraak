@@ -1,4 +1,4 @@
-use rcs::dsl2::{
+use rcs::dsl::typed::{
     BuiltComponent, Compiler, Component, ComponentBuilder, Config, RcsBuilder, WitnessGenerator,
     WitnessProgram,
 };
@@ -192,7 +192,7 @@ fn emits_and_runs_static_advice_without_host_dispatch() {
 
     let mut host = Host::default();
     let graph = program.witness_graph(0).unwrap();
-    let mut scheduler = rcs::dsl2::scheduler::Scheduler::default();
+    let mut scheduler = rcs::dsl::scheduler::Scheduler::default();
     let mut argument = scheduler.hint();
     for group in graph.groups.iter().filter(|group| group.completes_frame()) {
         assert_eq!(group.preimage, [graph.inputs[0].id]);

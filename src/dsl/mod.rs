@@ -26,6 +26,7 @@ mod execute;
 mod lower;
 mod program;
 mod rust;
+pub mod typed;
 pub(crate) use rust::rust_recursive_witness;
 mod witness_graph;
 
@@ -41,6 +42,7 @@ pub use witness_graph::{
     WitnessStep,
 };
 pub use zoltraak_witness::NativeHost;
+pub use zoltraak_witness::scheduler;
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

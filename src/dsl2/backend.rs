@@ -2,9 +2,9 @@
 
 use std::{array, io, marker::PhantomData};
 
-use rcs::{E, Error, description::Relation, dsl};
+use crate::{E, Error, description::Relation, dsl};
 
-use crate::{
+use super::{
     BuiltComponent, CircuitConfig, Component, ComponentBuilder, RcsBuilder, WitnessGenerator,
     WitnessProgram,
 };
@@ -29,7 +29,7 @@ impl RcsBuilder<64> for Compiler {
     type Program = Program;
     type Error = Error;
 
-    fn component(&mut self, name: &str, component: &impl Component<64, Config>) -> rcs::Result<u32> {
+    fn component(&mut self, name: &str, component: &impl Component<64, Config>) -> crate::Result<u32> {
         if name.is_empty()
             || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
             || self.names.iter().any(|existing| existing == name)
@@ -43,7 +43,7 @@ impl RcsBuilder<64> for Compiler {
         Ok(id)
     }
 
-    fn finish(self, entry: u32) -> rcs::Result<Program> {
+    fn finish(self, entry: u32) -> crate::Result<Program> {
         Ok(Program {
             linked: dsl::Program::compile(entry, self.definitions)?,
             names: self.names,
@@ -61,15 +61,15 @@ impl Program {
         &self.linked
     }
 
-    pub fn verifier(&self, profile: rcs::verifier::Profile) -> rcs::Result<rcs::Verifier> {
-        let program = rcs::verifier::Program::from_rcs(&self.linked.source, profile)?;
-        rcs::Verifier::new(program)
+    pub fn verifier(&self, profile: crate::verifier::Profile) -> crate::Result<crate::Verifier> {
+        let program = crate::verifier::Program::from_rcs(&self.linked.source, profile)?;
+        crate::Verifier::new(program)
     }
 
     /// Drive the staged interpreter with a host that supplies named advice.
     pub fn generator<F>(&self, entry: u32, advice: F) -> Interpreter<'_, F>
     where
-        F: FnMut(u32, &'static str, &[u64], usize) -> rcs::Result<Vec<u64>>,
+        F: FnMut(u32, &'static str, &[u64], usize) -> crate::Result<Vec<u64>>,
     {
         Interpreter {
             program: self,
@@ -90,7 +90,7 @@ impl Program {
     }
 
     /// Emit a bounded contiguous group. Calls outside the group use the witness host.
-    pub fn rust_witness(&self, range: std::ops::Range<u32>) -> rcs::Result<String> {
+    pub fn rust_witness(&self, range: std::ops::Range<u32>) -> crate::Result<String> {
         let names = self
             .names
             .get(range.start as usize..range.end as usize)
@@ -108,13 +108,13 @@ pub struct Interpreter<'a, F> {
 
 impl<F> WitnessGenerator<64, Config> for Interpreter<'_, F>
 where
-    F: FnMut(u32, &'static str, &[u64], usize) -> rcs::Result<Vec<u64>>,
+    F: FnMut(u32, &'static str, &[u64], usize) -> crate::Result<Vec<u64>>,
 {
     type Inputs = [u64];
     type Execution = dsl::Execution;
     type Error = Error;
 
-    fn generate(&mut self, inputs: &[u64]) -> rcs::Result<dsl::Execution> {
+    fn generate(&mut self, inputs: &[u64]) -> crate::Result<dsl::Execution> {
         self.program
             .linked
             .run(self.entry, inputs, &mut self.advice)
@@ -131,13 +131,13 @@ impl WitnessProgram for Program {
 }
 
 pub struct CompiledComponent<'a> {
-    component: &'a rcs::Component,
+    component: &'a crate::Component,
     program: &'a Program,
 }
 
 impl BuiltComponent for CompiledComponent<'_> {
     type Relation = Relation;
-    type Matrix = Vec<rcs::description::Tuple>;
+    type Matrix = Vec<crate::description::Tuple>;
     type WitnessProgram = Program;
 
     fn relation(&self) -> &Self::Relation {
@@ -182,7 +182,7 @@ struct Scope<'scope> {
 }
 
 impl Scope<'_> {
-    fn define(component: &impl Component<64, Config>) -> rcs::Result<dsl::Definition> {
+    fn define(component: &impl Component<64, Config>) -> crate::Result<dsl::Definition> {
         let input_count = component.input_word_count();
         let mut scope = Scope {
             builder: dsl::Builder::new(input_count),

@@ -1,6 +1,6 @@
-use morgana_lean_solver::{
-    BuiltComponent, Component, ComponentBuilder, RcsBuilder, WitnessGenerator, WitnessProgram,
-    zoltraak::{Compiler, Config},
+use rcs::dsl2::{
+    BuiltComponent, Compiler, Component, ComponentBuilder, Config, RcsBuilder, WitnessGenerator,
+    WitnessProgram,
 };
 use rcs::E;
 

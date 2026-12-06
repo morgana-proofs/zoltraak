@@ -171,4 +171,6 @@ pub trait ComponentBuilder<'scope, const WORD_BITS: usize, C: CircuitConfig<WORD
     fn field2words(&mut self, field: &Self::FieldCell) -> Vec<Self::WordCell>;
 }
 
-pub mod zoltraak;
+mod backend;
+
+pub use backend::{CompiledComponent, Compiler, Config, Interpreter, Program};

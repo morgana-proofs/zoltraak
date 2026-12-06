@@ -5,6 +5,7 @@ extern crate self as rcs;
 pub mod compiler;
 pub mod description;
 pub mod dsl;
+pub mod dsl2;
 pub mod error;
 #[cfg(feature = "prover")]
 mod kernels;

@@ -2,7 +2,7 @@
 use super::Expr;
 use crate::{
     E,
-    description::{FieldAffine, Tuple, WordSource},
+    description::{Tuple, WordSource},
     dsl::{self, Word},
 };
 use WordSource::{Constant as C, Witness as W};
@@ -73,47 +73,19 @@ impl Words {
                 .iter()
                 .all(|&(i, c)| c == [1, 0] && self.b.width(Word::slot(i as usize)) <= 1)
     }
-    fn limb(&mut self, a: &Expr, j: usize) -> Word {
-        let parts = &a.0.terms;
-        if parts
-            .iter()
-            .all(|&(i, c)| c[j] <= 1 || self.b.width(Word::slot(i as usize)) <= 1)
-        {
-            let mut out = Word::constant(a.0.constant[j]);
-            for &(i, c) in parts {
-                let v = Word::slot(i as usize);
-                let term = match c[j] {
-                    0 => continue,
-                    1 => v,
-                    k => self.b.mask(v.bit(0), Word::constant(k)),
-                };
-                out = self.b.xor(out, term);
-            }
-            return out;
-        }
-        let terms = parts
-            .iter()
-            .filter(|(_, c)| c[j] != 0)
-            .map(|&(i, c)| (i, [c[j], 0]))
-            .collect();
-        self.b.linear_base(Expr(FieldAffine {
-            constant: [a.0.constant[j], 0],
-            terms,
-        }))
-    }
     pub(super) fn base(&mut self, a: Expr) -> WordSource {
         if !dsl::affine::is_base(&a) {
-            let hi = self.limb(&a, 1);
+            let hi = self.b.field_limb(&a, 1);
             self.b.field_zero(Expr::word(&hi.raw()));
         }
-        self.limb(&a, 0).raw()
+        self.b.field_limb(&a, 0).raw()
     }
     pub(super) fn field(&mut self, a: Expr) -> Vec<WordSource> {
-        (0..2).map(|j| self.limb(&a, j).raw()).collect()
+        (0..2).map(|j| self.b.field_limb(&a, j).raw()).collect()
     }
     pub(super) fn zero(&mut self, a: Expr) {
         if self.is_bit(&a) {
-            let bit = self.limb(&a, 0);
+            let bit = self.b.field_limb(&a, 0);
             self.b.assert_bit_eq(bit.bit(0), Word::constant(0).bit(0));
         } else {
             self.b.field_zero(a);
@@ -127,8 +99,8 @@ impl Words {
             }
         }
         if self.is_bit(&a) && self.is_bit(&b) {
-            let a = self.limb(&a, 0);
-            let b = self.limb(&b, 0);
+            let a = self.b.field_limb(&a, 0);
+            let b = self.b.field_limb(&b, 0);
             let v = self.b.and_bits(a.bit(0), b.bit(0));
             return Expr::word(&self.b.pack_bits(&[v]).raw());
         }

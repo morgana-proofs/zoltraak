@@ -41490,7 +41490,7 @@ pub fn witness_component_38<H: NativeHost>(h: &mut H, args: [u64; 10]) -> Result
     Ok(outputs)
 }
 
-// Component 39 defined at src/programs/aggregate/header/descriptor.rs:34.
+// Component 39 defined at src/programs/aggregate/header/descriptor.rs:116.
 #[inline(never)]
 pub fn witness_component_39<H: NativeHost>(h: &mut H, args: [u64; 10]) -> Result<[u64; 23], H::Error> {
     let mut r = vec![0u64; 60];
@@ -41525,7 +41525,7 @@ pub fn witness_component_39<H: NativeHost>(h: &mut H, args: [u64; 10]) -> Result
     Ok(outputs)
 }
 
-// Component 40 defined at src/programs/aggregate/header/descriptor.rs:34.
+// Component 40 defined at src/programs/aggregate/header/descriptor.rs:116.
 #[inline(never)]
 pub fn witness_component_40<H: NativeHost>(h: &mut H, args: [u64; 52]) -> Result<[u64; 30], H::Error> {
     let mut r = vec![0u64; 244];

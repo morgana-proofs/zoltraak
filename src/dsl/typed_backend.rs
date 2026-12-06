@@ -2,7 +2,7 @@
 
 use std::{array, io, marker::PhantomData};
 
-use crate::{E, Error, description::Relation, dsl};
+use crate::{E, Error, compiler::field::Expr, description::Relation, dsl};
 
 use super::{
     Advice, BuiltComponent, CircuitConfig, Component, ComponentBuilder, RcsBuilder, WitnessGenerator,
@@ -22,6 +22,17 @@ impl CircuitConfig<64> for Config {
 pub struct Compiler {
     definitions: Vec<dsl::Definition>,
     names: Vec<String>,
+    externals: Vec<dsl::External>,
+}
+
+impl Compiler {
+    /// Registers a host-supplied component after the typed definitions.
+    pub fn external(&mut self, external: dsl::External) -> crate::Result<u32> {
+        let id = u32::try_from(self.definitions.len() + self.externals.len())
+            .map_err(|_| Error::Description("too many components".into()))?;
+        self.externals.push(external);
+        Ok(id)
+    }
 }
 
 impl RcsBuilder<64> for Compiler {
@@ -30,6 +41,9 @@ impl RcsBuilder<64> for Compiler {
     type Error = Error;
 
     fn component(&mut self, name: &str, component: &impl Component<64, Config>) -> crate::Result<u32> {
+        if !self.externals.is_empty() {
+            return Err(Error::Description("register definitions before external components".into()));
+        }
         if name.is_empty()
             || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
             || self.names.iter().any(|existing| existing == name)
@@ -38,14 +52,14 @@ impl RcsBuilder<64> for Compiler {
         }
         let id = u32::try_from(self.definitions.len())
             .map_err(|_| Error::Description("too many components".into()))?;
-        self.definitions.push(Scope::define(component)?);
+        self.definitions.push(lower_component(component)?);
         self.names.push(name.into());
         Ok(id)
     }
 
     fn finish(self, entry: u32) -> crate::Result<Program> {
         Ok(Program {
-            linked: dsl::Program::compile(entry, self.definitions)?,
+            linked: dsl::Program::compile_with_externals(entry, self.definitions, self.externals)?,
             names: self.names,
         })
     }
@@ -165,16 +179,28 @@ impl BuiltComponent for CompiledComponent<'_> {
 pub struct Cell<'scope, T>(T, PhantomData<fn(&'scope ()) -> &'scope ()>);
 
 impl<T> Cell<'_, T> {
-    fn new(value: T) -> Self {
+    const fn new(value: T) -> Self {
         Self(value, PhantomData)
     }
 }
 
-type Word<'scope> = Cell<'scope, dsl::Word>;
-type Bit<'scope> = Cell<'scope, dsl::Bit>;
+pub(crate) type Word<'scope> = Cell<'scope, dsl::Word>;
+pub(crate) type Bit<'scope> = Cell<'scope, dsl::Bit>;
 type Field<'scope> = Cell<'scope, [dsl::Word; 2]>;
+type FieldExpr<'scope> = Cell<'scope, Expr>;
+pub(crate) type Selector<'scope> = Cell<'scope, dsl::Selector>;
 
-struct Scope<'scope> {
+impl<'scope> Word<'scope> {
+    pub(crate) const fn constant(value: u64) -> Self {
+        Cell::new(dsl::Word::constant(value))
+    }
+
+    pub(crate) fn bit(self, index: u8) -> Bit<'scope> {
+        Cell::new(self.0.bit(index))
+    }
+}
+
+pub(crate) struct Scope<'scope> {
     builder: dsl::Builder,
     input_count: usize,
     next_input: usize,
@@ -185,33 +211,43 @@ struct Scope<'scope> {
     brand: PhantomData<fn(&'scope ()) -> &'scope ()>,
 }
 
-impl Scope<'_> {
-    fn define(component: &impl Component<64, Config>) -> crate::Result<dsl::Definition> {
-        let input_count = component.input_word_count();
-        let mut scope = Scope {
-            builder: dsl::Builder::new(input_count),
-            input_count,
-            next_input: 0,
-            outputs: Vec::new(),
-            callable: false,
-            finished: false,
-            error: None,
-            brand: PhantomData,
-        };
-        component.build(&mut scope);
-        if let Some(error) = scope.error {
-            return Err(Error::Description(error.into()));
-        }
-        if scope.next_input != input_count {
-            return Err(Error::Description("component input count mismatch".into()));
-        }
-        Ok(if scope.callable {
-            scope.builder.finish(&scope.outputs)
-        } else {
-            scope.builder.finish_permutation(&scope.outputs)
-        })
-    }
+/// Adapts a typed definition to the existing application linker.
+#[track_caller]
+pub(crate) fn lower_component(component: &impl Component<64, Config>) -> crate::Result<dsl::Definition> {
+    let definition = lower_with(component.input_word_count(), |scope| component.build(scope))?;
+    Ok(if component.word_frame() { definition.word_frame() } else { definition })
+}
 
+#[track_caller]
+pub(crate) fn lower_with(
+    input_count: usize,
+    build: impl for<'scope> FnOnce(&mut Scope<'scope>),
+) -> crate::Result<dsl::Definition> {
+    let mut scope = Scope {
+        builder: dsl::Builder::new(input_count),
+        input_count,
+        next_input: 0,
+        outputs: Vec::new(),
+        callable: false,
+        finished: false,
+        error: None,
+        brand: PhantomData,
+    };
+    build(&mut scope);
+    if let Some(error) = scope.error {
+        return Err(Error::Description(error.into()));
+    }
+    if scope.next_input != input_count {
+        return Err(Error::Description("component input count mismatch".into()));
+    }
+    Ok(if scope.callable {
+        scope.builder.finish(&scope.outputs)
+    } else {
+        scope.builder.finish_permutation(&scope.outputs)
+    })
+}
+
+impl Scope<'_> {
     fn outputs(&mut self, results: &[Word<'_>], callable: bool) {
         if self.finished {
             self.error = Some("component outputs were declared twice");
@@ -238,6 +274,8 @@ impl<'scope> ComponentBuilder<'scope, 64, Config> for Scope<'scope> {
     type BitCell = Bit<'scope>;
     type FieldCell = Field<'scope>;
     type AffineWord = Word<'scope>;
+    type FieldExpr = FieldExpr<'scope>;
+    type Selector = Selector<'scope>;
 
     fn input_words<const N: usize>(&mut self) -> [Word<'scope>; N] {
         array::from_fn(|_| Cell::new(self.input()))
@@ -279,6 +317,14 @@ impl<'scope> ComponentBuilder<'scope, 64, Config> for Scope<'scope> {
         self.builder.right_mat(&raw_words(words));
     }
 
+    fn send_tagged(&mut self, tag: u64, words: &[&Word<'scope>]) {
+        self.builder.send(tag, &words.iter().map(|word| word.0).collect::<Vec<_>>());
+    }
+
+    fn receive_tagged(&mut self, tag: u64, words: &[&Word<'scope>]) {
+        self.builder.receive(tag, &words.iter().map(|word| word.0).collect::<Vec<_>>());
+    }
+
     fn call<const N: usize>(
         &mut self,
         target: &Word<'scope>,
@@ -286,6 +332,10 @@ impl<'scope> ComponentBuilder<'scope, 64, Config> for Scope<'scope> {
     ) -> [Word<'scope>; N] {
         let words = self.builder.call(target.0, &raw_words(arguments), N);
         array::from_fn(|i| Cell::new(words[i]))
+    }
+
+    fn assert_call(&mut self, target: &Word<'scope>, arguments: &[Word<'scope>], expected: &[Word<'scope>]) {
+        self.builder.assert_call(target.0, &raw_words(arguments), &raw_words(expected));
     }
 
     fn receive(&mut self, results: &[Word<'scope>]) {
@@ -334,6 +384,72 @@ impl<'scope> ComponentBuilder<'scope, 64, Config> for Scope<'scope> {
         array::from_fn(|i| Cell::new(self.builder.and(left[i].0, right[i].0)))
     }
 
+    fn rotate_words_left<const N: usize>(&mut self, words: [&Word<'scope>; N], amount: u32) -> [Word<'scope>; N] {
+        words.map(|word| Cell::new(self.builder.rotate_left(word.0, amount)))
+    }
+
+    fn slice_words<const N: usize>(&mut self, words: [&Word<'scope>; N], first: u8, width: u8) -> [Word<'scope>; N] {
+        words.map(|word| Cell::new(self.builder.slice(word.0, first, width)))
+    }
+
+    fn mask_words<const N: usize>(&mut self, flags: [&Bit<'scope>; N], words: [&Word<'scope>; N]) -> [Word<'scope>; N] {
+        array::from_fn(|i| Cell::new(self.builder.mask(flags[i].0, words[i].0)))
+    }
+
+    fn add_words_bounded<const N: usize>(
+        &mut self, left: [&Word<'scope>; N], right: [&Word<'scope>; N], width: u8,
+    ) -> [Word<'scope>; N] {
+        array::from_fn(|i| Cell::new(self.builder.add_bounded(left[i].0, right[i].0, width)))
+    }
+
+    fn add_words32<const N: usize>(
+        &mut self, left: [&Word<'scope>; N], right: [&Word<'scope>; N],
+    ) -> [Word<'scope>; N] {
+        array::from_fn(|i| Cell::new(self.builder.add32(left[i].0, right[i].0)))
+    }
+
+    fn mul_base_words<const N: usize>(
+        &mut self, left: [&Word<'scope>; N], right: [&Word<'scope>; N],
+    ) -> [Word<'scope>; N] {
+        array::from_fn(|i| Cell::new(self.builder.mul64(left[i].0, right[i].0)))
+    }
+
+    fn assert_base_word_products<const N: usize>(
+        &mut self, left: [&Word<'scope>; N], right: [&Word<'scope>; N], results: [&Word<'scope>; N],
+    ) {
+        for i in 0..N {
+            self.builder.assert_mul64(left[i].0, right[i].0, results[i].0);
+        }
+    }
+
+    fn assert_word_sums<const N: usize>(
+        &mut self, left: [&Word<'scope>; N], right: [&Word<'scope>; N], sums: [&Word<'scope>; N], width: u8,
+    ) {
+        for i in 0..N {
+            self.builder.assert_add(left[i].0, right[i].0, sums[i].0, width);
+        }
+    }
+
+    fn assert_words_unsigned<const N: usize>(&mut self, words: [&Word<'scope>; N], width: u8) {
+        for word in words {
+            self.builder.assert_unsigned(word.0, width);
+        }
+    }
+
+    fn decode_words<const N: usize>(&mut self, words: [&Word<'scope>; N], bits: u8) -> [Selector<'scope>; N] {
+        words.map(|word| Cell::new(self.builder.decode(word.0, bits)))
+    }
+
+    fn lookup_words<const N: usize>(
+        &mut self, selectors: [&Selector<'scope>; N], table: &[u64],
+    ) -> [Word<'scope>; N] {
+        selectors.map(|selector| Cell::new(self.builder.lookup(selector.0, table)))
+    }
+
+    fn selector_words<const N: usize>(&mut self, selectors: [&Selector<'scope>; N]) -> [Word<'scope>; N] {
+        selectors.map(|selector| Cell::new(selector.0.flags))
+    }
+
     fn assert_words_equal(&mut self, left: &[Word<'scope>], right: &[Word<'scope>]) {
         if left.len() != right.len() {
             self.error = Some("word equality arity mismatch");
@@ -374,6 +490,14 @@ impl<'scope> ComponentBuilder<'scope, 64, Config> for Scope<'scope> {
         }
     }
 
+    fn assert_bit_products<const N: usize>(
+        &mut self, left: [&Bit<'scope>; N], right: [&Bit<'scope>; N], results: [&Bit<'scope>; N],
+    ) {
+        for i in 0..N {
+            self.builder.assert_bit_product(left[i].0, right[i].0, results[i].0);
+        }
+    }
+
     fn add_fields<const N: usize>(
         &mut self,
         left: [&Field<'scope>; N],
@@ -399,12 +523,58 @@ impl<'scope> ComponentBuilder<'scope, 64, Config> for Scope<'scope> {
         }
     }
 
+    fn affine_field(&mut self, constant: E, terms: &[(&Word<'scope>, E)]) -> FieldExpr<'scope> {
+        Cell::new(terms.iter().fold(Expr::lit(constant), |expr, (word, coefficient)| {
+            expr.add(&Expr::word(&word.0.raw()).scale(*coefficient))
+        }))
+    }
+
+    fn field_expression(&mut self, value: &Field<'scope>) -> FieldExpr<'scope> {
+        Cell::new(Expr::pair(&value.0.map(dsl::Word::raw)))
+    }
+
+    fn add_field_expr(&mut self, left: FieldExpr<'scope>, right: &FieldExpr<'scope>) -> FieldExpr<'scope> {
+        Cell::new(left.0.add(&right.0))
+    }
+
+    fn scale_field_expr(&mut self, value: FieldExpr<'scope>, factor: E) -> FieldExpr<'scope> {
+        Cell::new(value.0.scale(factor))
+    }
+
+    fn mul_field_expr(&mut self, left: FieldExpr<'scope>, right: FieldExpr<'scope>) -> FieldExpr<'scope> {
+        Cell::new(self.builder.field_product(left.0, right.0))
+    }
+
+    fn assert_field_expr_zero(&mut self, value: FieldExpr<'scope>) {
+        self.builder.field_zero(value.0);
+    }
+
+    fn assert_field_expr_nonzero(&mut self, value: FieldExpr<'scope>) {
+        self.builder.require_nonzero(value.0);
+    }
+
+    fn assert_field_product(&mut self, left: FieldExpr<'scope>, right: FieldExpr<'scope>, result: FieldExpr<'scope>) {
+        self.builder.assert_field_product(left.0, right.0, result.0);
+    }
+
+    fn field_expr_to_words(&mut self, value: &FieldExpr<'scope>) -> Vec<Word<'scope>> {
+        (0..2).map(|limb| Cell::new(self.builder.field_limb(&value.0, limb))).collect()
+    }
+
+    fn word_bit(&mut self, word: &Word<'scope>, index: u8) -> Bit<'scope> {
+        Cell::new(word.0.bit(index))
+    }
+
     fn word2bits<const N: usize>(&mut self, words: [&Word<'scope>; N]) -> [[Bit<'scope>; 64]; N] {
         words.map(|word| array::from_fn(|i| Cell::new(word.0.bit(i as u8))))
     }
 
     fn bits2word<const N: usize>(&mut self, bits: [[&Bit<'scope>; 64]; N]) -> [Word<'scope>; N] {
         bits.map(|bits| Cell::new(self.builder.pack_bits(&bits.map(|bit| bit.0))))
+    }
+
+    fn pack_bits(&mut self, bits: &[&Bit<'scope>]) -> Word<'scope> {
+        Cell::new(self.builder.pack_bits(&bits.iter().map(|bit| bit.0).collect::<Vec<_>>()))
     }
 
     fn words2field(&mut self, words: &[Word<'scope>]) -> Field<'scope> {

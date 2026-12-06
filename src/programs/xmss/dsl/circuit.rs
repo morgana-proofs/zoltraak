@@ -1,375 +1,420 @@
 use super::super::circuit::*;
-use crate::dsl::{Bit, Builder, Definition, External, Program, Word};
+use crate::dsl::{
+    Definition, External, Program,
+    typed::{Bit, ComponentBuilder, Scope as Builder, Selector, Word, lower_with},
+};
 
 // Full sponge states travel directly between rate blocks. Only the token and
 // rate travel through the WOTS control and formatting components.
 const STATE: u64 = u64::from_le_bytes(*b"XMSSstat");
-const Z: Word = Word::constant(0);
-const ONE: Word = Word::constant(1);
 
-fn id(n: usize) -> Word {
+fn id<'scope>(n: usize) -> Word<'scope> {
     Word::constant(n as u64)
 }
-fn inputs<const N: usize>(b: &Builder) -> [Word; N] {
-    std::array::from_fn(|i| b.input(i))
+fn inputs<'scope, const N: usize>(b: &mut Builder<'scope>) -> [Word<'scope>; N] {
+    b.input_words()
 }
-fn advise<const N: usize>(b: &mut Builder, site: &'static str, args: &[Word]) -> [Word; N] {
-    b.advice(site, args, N).try_into().unwrap()
+fn advise<'scope, const N: usize>(b: &mut Builder<'scope>, site: &'static str, args: &[Word<'scope>]) -> [Word<'scope>; N] {
+    b.advice_words(site, args)
 }
-fn invoke<const N: usize>(b: &mut Builder, target: Word, args: &[Word]) -> [Word; N] {
-    b.call(target, args, N).try_into().unwrap()
+fn invoke<'scope, const N: usize>(b: &mut Builder<'scope>, target: Word<'scope>, args: &[Word<'scope>]) -> [Word<'scope>; N] {
+    b.call(&target, args)
 }
-fn eq(b: &mut Builder, a: Word, c: Word) {
-    let d = b.xor(a, c);
-    b.assert_unsigned(d, 0);
+fn xor<'scope>(b: &mut Builder<'scope>, a: Word<'scope>, c: Word<'scope>) -> Word<'scope> {
+    b.xor_words([&a], [&c])[0]
 }
-fn gated_eq(b: &mut Builder, flag: Bit, a: Word, c: Word) {
-    let d = b.xor(a, c);
+fn and<'scope>(b: &mut Builder<'scope>, a: Word<'scope>, c: Word<'scope>) -> Word<'scope> {
+    b.and_words([&a], [&c])[0]
+}
+fn slice<'scope>(b: &mut Builder<'scope>, word: Word<'scope>, first: u8, width: u8) -> Word<'scope> {
+    b.slice_words([&word], first, width)[0]
+}
+fn rotate_left<'scope>(b: &mut Builder<'scope>, word: Word<'scope>, amount: u32) -> Word<'scope> {
+    b.rotate_words_left([&word], amount)[0]
+}
+fn mask_word<'scope>(b: &mut Builder<'scope>, bit: Bit<'scope>, word: Word<'scope>) -> Word<'scope> {
+    b.mask_words([&bit], [&word])[0]
+}
+fn add32<'scope>(b: &mut Builder<'scope>, a: Word<'scope>, c: Word<'scope>) -> Word<'scope> {
+    b.add_words32([&a], [&c])[0]
+}
+fn assert_unsigned<'scope>(b: &mut Builder<'scope>, word: Word<'scope>, width: u8) {
+    b.assert_words_unsigned([&word], width);
+}
+fn assert_add<'scope>(b: &mut Builder<'scope>, a: Word<'scope>, c: Word<'scope>, sum: Word<'scope>, width: u8) {
+    b.assert_word_sums([&a], [&c], [&sum], width);
+}
+fn lookup<'scope>(b: &mut Builder<'scope>, selector: Selector<'scope>, table: &[u64]) -> Word<'scope> {
+    b.lookup_words([&selector], table)[0]
+}
+fn send<'scope>(b: &mut Builder<'scope>, tag: u64, args: &[Word<'scope>]) {
+    b.send_tagged(tag, &args.iter().collect::<Vec<_>>());
+}
+fn receive_port<'scope>(b: &mut Builder<'scope>, tag: u64, args: &[Word<'scope>]) {
+    b.receive_tagged(tag, &args.iter().collect::<Vec<_>>());
+}
+
+fn eq<'scope>(b: &mut Builder<'scope>, a: Word<'scope>, c: Word<'scope>) {
+    let d = xor(b, a, c);
+    assert_unsigned(b, d, 0);
+}
+fn gated_eq<'scope>(b: &mut Builder<'scope>, flag: Bit<'scope>, a: Word<'scope>, c: Word<'scope>) {
+    let d = xor(b, a, c);
     for i in 0..64 {
-        b.assert_bit_product(flag, d.bit(i), Z.bit(0));
+        b.assert_bit_products([&flag], [&d.bit(i)], [&Word::constant(0).bit(0)]);
     }
 }
-fn select(b: &mut Builder, flag: Bit, yes: Word, no: Word) -> Word {
-    let d = b.xor(yes, no);
-    let v = b.mask(flag, d);
-    b.xor(no, v)
+fn select<'scope>(b: &mut Builder<'scope>, flag: Bit<'scope>, yes: Word<'scope>, no: Word<'scope>) -> Word<'scope> {
+    let d = xor(b, yes, no);
+    let v = mask_word(b, flag, d);
+    xor(b, no, v)
 }
-fn field(b: &mut Builder, w: Word, from: u8, n: u8, to: u8) -> Word {
-    let v = b.slice(w, from, n);
-    b.rotate_left(v, to.into())
+fn field<'scope>(b: &mut Builder<'scope>, w: Word<'scope>, from: u8, n: u8, to: u8) -> Word<'scope> {
+    let v = slice(b, w, from, n);
+    rotate_left(b, v, to.into())
 }
-fn header(b: &mut Builder, ctx: Word, kind: u64) -> Word {
-    let epoch = b.slice(ctx, 0, 32);
+fn header<'scope>(b: &mut Builder<'scope>, ctx: Word<'scope>, kind: u64) -> Word<'scope> {
+    let epoch = slice(b, ctx, 0, 32);
     let layer = field(b, ctx, 32, 1, 37);
-    let base = b.xor(epoch, Word::constant(kind << 38));
-    let base = b.xor(base, layer);
+    let base = xor(b, epoch, Word::constant(kind << 38));
+    let base = xor(b, base, layer);
     match kind {
         1 => {
             let ordinal = field(b, ctx, 33, 6, 45);
             let position = field(b, ctx, 39, 2, 43);
-            let v = b.xor(base, ordinal);
-            b.xor(v, position)
+            let v = xor(b, base, ordinal);
+            xor(b, v, position)
         }
         3 => {
             let level = field(b, ctx, 33, 5, 32);
-            b.xor(base, level)
+            xor(b, base, level)
         }
         12 => {
             let level = field(b, ctx, 32, 1, 51);
-            let pad = b.xor(level, Word::constant(1 << 51));
-            b.xor(base, pad)
+            let pad = xor(b, level, Word::constant(1 << 51));
+            xor(b, base, pad)
         }
         _ => unreachable!(),
     }
 }
-fn short(b: &mut Builder, pp: &[Word], h: Word, lanes: [Word; 6]) -> [Word; 2] {
+fn short<'scope>(b: &mut Builder<'scope>, pp: &[Word<'scope>], h: Word<'scope>, lanes: [Word<'scope>; 6]) -> [Word<'scope>; 2] {
     invoke(b, id(SHORT), &[pp, &[h], &lanes].concat())
 }
-fn batch_target(b: &mut Builder, count: Word) -> Word {
+fn batch_target<'scope>(b: &mut Builder<'scope>, count: Word<'scope>) -> Word<'scope> {
     let [done] = advise(b, "batch end", &[count]);
-    b.assert_unsigned(done, 1);
+    assert_unsigned(b, done, 1);
     select(b, done.bit(0), id(BATCH_DONE), id(BATCH))
 }
 fn entry() -> Definition {
-    let mut b = Builder::new(1);
-    let [n] = inputs(&b);
-    b.assert_unsigned(n, 32);
-    let target = batch_target(&mut b, n);
-    invoke::<0>(&mut b, target, &[Z, n]);
-    b.finish(&[])
+    lower_with(1, |b| {
+        let [n] = inputs(b);
+        assert_unsigned(b, n, 32);
+        let target = batch_target(b, n);
+        invoke::<0>(b, target, &[Word::constant(0), n]);
+        b.receive(&[])
+    }).expect("valid XMSS entry definition")
 }
 fn batch(done: bool) -> Definition {
-    let mut b = Builder::new(2);
-    let [addr, count] = inputs(&b);
-    if done {
-        eq(&mut b, count, Z);
-    } else {
-        let [left] = advise(&mut b, "remaining", &[count]);
-        b.assert_add32(left, ONE, count);
-        let next = b.add32(addr, ONE);
-        let target = batch_target(&mut b, left);
-        invoke::<0>(&mut b, id(VERIFY), &[addr]);
-        invoke::<0>(&mut b, target, &[next, left]);
-    }
-    b.finish(&[])
+    lower_with(2, |b| {
+        let [addr, count] = inputs(b);
+        if done {
+            eq(b, count, Word::constant(0));
+        } else {
+            let [left] = advise(b, "remaining", &[count]);
+            assert_add(b, left, Word::constant(1), count, 32);
+            let next = add32(b, addr, Word::constant(1));
+            let target = batch_target(b, left);
+            invoke::<0>(b, id(VERIFY), &[addr]);
+            invoke::<0>(b, target, &[next, left]);
+        }
+        b.receive(&[])
+    }).expect("valid XMSS batch definition")
 }
 fn verify() -> Definition {
-    let mut b = Builder::new(1);
-    let [addr] = inputs(&b);
-    let pubrow: [Word; 8] = advise(&mut b, "public row", &[addr]);
-    b.receive(2, &[&[addr][..], &pubrow].concat());
-    let [index] = advise(&mut b, "leaf index", &[]);
-    b.assert_unsigned(index, 32);
-    let top_epoch = b.slice(index, 16, 16);
-    let top = b.xor(top_epoch, Word::constant(1 << 32));
-    let pp = &pubrow[2..4];
-    let mut message: [Word; 4] = pubrow[4..].try_into().unwrap();
-    for (level, context) in [index, top].into_iter().enumerate() {
-        let leaf = invoke::<2>(
-            &mut b,
-            id(WOTS),
-            &[&[addr][..], pp, &[context], &message].concat(),
-        );
-        let args = [pp, &[context], &leaf].concat();
-        if level == 0 {
-            let root = invoke::<2>(&mut b, id(PATH), &args);
-            message = [root[0], root[1], Z, Z];
-        } else {
-            b.assert_call(id(PATH), &args, &pubrow[..2]);
+    lower_with(1, |b| {
+        let [addr] = inputs(b);
+        let pubrow: [Word; 8] = advise(b, "public row", &[addr]);
+        receive_port(b, 2, &[&[addr][..], &pubrow].concat());
+        let [index] = advise(b, "leaf index", &[]);
+        assert_unsigned(b, index, 32);
+        let top_epoch = slice(b, index, 16, 16);
+        let top = xor(b, top_epoch, Word::constant(1 << 32));
+        let pp = &pubrow[2..4];
+        let mut message: [Word; 4] = pubrow[4..].try_into().unwrap();
+        for (level, context) in [index, top].into_iter().enumerate() {
+            let leaf = invoke::<2>(
+                b,
+                id(WOTS),
+                &[&[addr][..], pp, &[context], &message].concat(),
+            );
+            let args = [pp, &[context], &leaf].concat();
+            if level == 0 {
+                let root = invoke::<2>(b, id(PATH), &args);
+                message = [root[0], root[1], Word::constant(0), Word::constant(0)];
+            } else {
+                b.assert_call(&id(PATH), &args, &pubrow[..2]);
+            }
         }
-    }
-    b.finish(&[])
+        b.receive(&[])
+    }).expect("valid XMSS verify definition")
 }
 fn chain(position: usize) -> Definition {
-    let mut b = Builder::new(5);
-    let [pp0, pp1, ctx, x, y] = inputs(&b);
-    b.assert_unsigned(ctx, 41);
-    let pos = b.slice(ctx, 39, 2);
-    eq(&mut b, pos, id(position));
-    if position == 3 {
-        return b.finish(&[x, y]);
-    }
-    let h = header(&mut b, ctx, 1);
-    let value = short(&mut b, &[pp0, pp1], h, [x, y, Z, Z, ONE, Z]);
-    let low = b.slice(ctx, 0, 39);
-    let next = b.xor(low, Word::constant(((position + 1) as u64) << 39));
-    let end = invoke::<2>(
-        &mut b,
-        id(CHAIN + position + 1),
-        &[pp0, pp1, next, value[0], value[1]],
-    );
-    b.finish(&end)
+    lower_with(5, |b| {
+        let [pp0, pp1, ctx, x, y] = inputs(b);
+        assert_unsigned(b, ctx, 41);
+        let pos = slice(b, ctx, 39, 2);
+        eq(b, pos, id(position));
+        if position == 3 {
+            return b.receive(&[x, y]);
+        }
+        let h = header(b, ctx, 1);
+        let value = short(b, &[pp0, pp1], h, [x, y, Word::constant(0), Word::constant(0), Word::constant(1), Word::constant(0)]);
+        let low = slice(b, ctx, 0, 39);
+        let next = xor(b, low, Word::constant(((position + 1) as u64) << 39));
+        let end = invoke::<2>(
+            b,
+            id(CHAIN + position + 1),
+            &[pp0, pp1, next, value[0], value[1]],
+        );
+        b.receive(&end)
+    }).expect("valid XMSS chain definition")
 }
 fn wots() -> Definition {
-    let mut b = Builder::new(8);
-    let [addr, pp0, pp1, ctx, m0, m1, m2, m3] = inputs(&b);
-    b.assert_unsigned(addr, 32);
-    b.assert_unsigned(ctx, 33);
-    let [r0, r1] = advise(&mut b, "randomizer", &[ctx]);
-    let layer = ctx.bit(32);
-    let lanes = [
-        m0,
-        m1,
-        select(&mut b, layer, r0, m2),
-        select(&mut b, layer, r1, m3),
-        select(&mut b, layer, ONE, r0),
-        select(&mut b, layer, Z, r1),
-    ];
-    let h = header(&mut b, ctx, 12);
-    let digest = short(&mut b, &[pp0, pp1], h, lanes);
-    b.assert_unsigned(digest[1], 52);
-    let addr = b.rotate_left(addr, 5);
-    let layer = field(&mut b, ctx, 32, 1, 4);
-    let token = b.xor(addr, layer);
-    let leaf = invoke::<2>(
-        &mut b,
-        id(WOTS_BLOCK),
-        &[token, pp0, pp1, ctx, digest[0], digest[1], Z, Z],
-    );
-    b.finish(&leaf)
+    lower_with(8, |b| {
+        let [addr, pp0, pp1, ctx, m0, m1, m2, m3] = inputs(b);
+        assert_unsigned(b, addr, 32);
+        assert_unsigned(b, ctx, 33);
+        let [r0, r1] = advise(b, "randomizer", &[ctx]);
+        let layer = ctx.bit(32);
+        let lanes = [
+            m0,
+            m1,
+            select(b, layer, r0, m2),
+            select(b, layer, r1, m3),
+            select(b, layer, Word::constant(1), r0),
+            select(b, layer, Word::constant(0), r1),
+        ];
+        let h = header(b, ctx, 12);
+        let digest = short(b, &[pp0, pp1], h, lanes);
+        assert_unsigned(b, digest[1], 52);
+        let addr = rotate_left(b, addr, 5);
+        let layer = field(b, ctx, 32, 1, 4);
+        let token = xor(b, addr, layer);
+        let leaf = invoke::<2>(
+            b,
+            id(WOTS_BLOCK),
+            &[token, pp0, pp1, ctx, digest[0], digest[1], Word::constant(0), Word::constant(0)],
+        );
+        b.receive(&leaf)
+    }).expect("valid XMSS wots definition")
 }
 fn wots_block() -> Definition {
-    let mut b = Builder::new(8);
-    let [token, pp0, pp1, ctx, lo, hi, in_sum, pending] = inputs(&b);
-    b.assert_bit_eq(token.bit(3), Z.bit(0));
-    let block = b.slice(token, 0, 3);
-    let sel = b.decode(block, 3);
-    let mask = b.lookup(sel, &CHAIN_COUNTS.map(|n| (1u64 << (2 * n)) - 1));
-    let digits = b.and(lo, mask);
-    let disabled = b.xor(mask, Word::constant((1 << 18) - 1));
-    let positions = b.xor(digits, disabled);
-    let starts: [Word; 18] = advise(&mut b, "chain values", &[ctx, block]);
-    let [prefixes, sum] = advise(&mut b, "checksum bytes", &[digits, in_sum]);
-    let mut prev = in_sum;
-    let mut ends = Vec::with_capacity(18);
-    for (i, start) in starts.as_chunks::<2>().0.iter().enumerate() {
-        let digit = b.slice(digits, (2 * i) as u8, 2);
-        let next = if i < 8 {
-            b.slice(prefixes, (8 * i) as u8, 8)
-        } else {
-            sum
-        };
-        b.assert_add(prev, digit, next, 8);
-        prev = next;
-        let pos = b.slice(positions, (2 * i) as u8, 2);
-        let ordinal = b.lookup(sel, &CHAIN_STARTS.map(|n| (((n + i) & 63) as u64) << 33));
-        let position = b.rotate_left(pos, 39);
-        let c = b.xor(ctx, ordinal);
-        let c = b.xor(c, position);
-        let target = b.xor(pos, id(CHAIN));
-        ends.extend(invoke::<2>(
-            &mut b,
-            target,
-            &[pp0, pp1, c, start[0], start[1]],
-        ));
-    }
-    let shift = b.lookup(sel, &CHAIN_COUNTS.map(|n| 2 * n as u64));
-    let [next_lo, next_hi] = advise(&mut b, "shift digest", &[lo, hi, shift]);
-    for n in [0u8, 14, 16, 18] {
-        let active = b
-            .lookup(sel, &CHAIN_COUNTS.map(|k| u64::from(2 * k == n as usize)))
+    lower_with(8, |b| {
+        let [token, pp0, pp1, ctx, lo, hi, in_sum, pending] = inputs(b);
+        b.assert_bits_equal(&[token.bit(3)], &[Word::constant(0).bit(0)]);
+        let block = slice(b, token, 0, 3);
+        let [sel] = b.decode_words([&block], 3);
+        let mask = lookup(b, sel, &CHAIN_COUNTS.map(|n| (1u64 << (2 * n)) - 1));
+        let digits = and(b, lo, mask);
+        let disabled = xor(b, mask, Word::constant((1 << 18) - 1));
+        let positions = xor(b, digits, disabled);
+        let starts: [Word; 18] = advise(b, "chain values", &[ctx, block]);
+        let [prefixes, sum] = advise(b, "checksum bytes", &[digits, in_sum]);
+        let mut prev = in_sum;
+        let mut ends = Vec::with_capacity(18);
+        for (i, start) in starts.as_chunks::<2>().0.iter().enumerate() {
+            let digit = slice(b, digits, (2 * i) as u8, 2);
+            let next = if i < 8 {
+                slice(b, prefixes, (8 * i) as u8, 8)
+            } else {
+                sum
+            };
+            assert_add(b, prev, digit, next, 8);
+            prev = next;
+            let pos = slice(b, positions, (2 * i) as u8, 2);
+            let ordinal = lookup(b, sel, &CHAIN_STARTS.map(|n| (((n + i) & 63) as u64) << 33));
+            let position = rotate_left(b, pos, 39);
+            let c = xor(b, ctx, ordinal);
+            let c = xor(b, c, position);
+            let target = xor(b, pos, id(CHAIN));
+            ends.extend(invoke::<2>(
+                b,
+                target,
+                &[pp0, pp1, c, start[0], start[1]],
+            ));
+        }
+        let shift = lookup(b, sel, &CHAIN_COUNTS.map(|n| 2 * n as u64));
+        let [next_lo, next_hi] = advise(b, "shift digest", &[lo, hi, shift]);
+        for n in [0u8, 14, 16, 18] {
+            let active = lookup(b, sel, &CHAIN_COUNTS.map(|k| u64::from(2 * k == n as usize)))
+                .bit(0);
+            let low = slice(b, lo, n, 64 - n);
+            let high = if n == 0 {
+                Word::constant(0)
+            } else {
+                field(b, hi, 0, n, 64 - n)
+            };
+            let expected = xor(b, low, high);
+            let upper = slice(b, hi, n, 64 - n);
+            gated_eq(b, active, next_lo, expected);
+            gated_eq(b, active, next_hi, upper);
+        }
+        let first = lookup(b, sel, &FORMATTERS.map(|f| u64::from(f == FIRST)))
             .bit(0);
-        let low = b.slice(lo, n, 64 - n);
-        let high = if n == 0 {
-            Z
-        } else {
-            field(&mut b, hi, 0, n, 64 - n)
-        };
-        let expected = b.xor(low, high);
-        let upper = b.slice(hi, n, 64 - n);
-        gated_eq(&mut b, active, next_lo, expected);
-        gated_eq(&mut b, active, next_hi, upper);
-    }
-    let first = b
-        .lookup(sel, &FORMATTERS.map(|f| u64::from(f == FIRST)))
-        .bit(0);
-    let plain = b
-        .lookup(sel, &FORMATTERS.map(|f| u64::from(f == PLAIN)))
-        .bit(0);
-    let first = b.mask(first, ends[13]);
-    let plain = b.mask(plain, ends[17]);
-    let next_pending = b.xor(first, plain);
-    let upper = b.and(token, Word::constant(!15));
-    let next_block = b.lookup(sel, &[1, 2, 3, 4, 5, 6, 7, 8]);
-    let next_token = b.xor(upper, next_block);
-    let formatter = b.lookup(sel, &FORMATTERS.map(|v| v as u64));
-    let return_to = b.lookup(
-        sel,
-        &std::array::from_fn::<_, 8, _>(|i| sponge_return(i) as u64),
-    );
-    invoke::<0>(
-        &mut b,
-        formatter,
-        &[
-            &[token, next_token, return_to, pp0, pp1, ctx, pending][..],
-            &ends,
-        ]
-        .concat(),
-    );
-    let target = b.lookup(
-        sel,
-        &std::array::from_fn::<_, 8, _>(|i| block_successor(i) as u64),
-    );
-    let leaf = invoke::<2>(
-        &mut b,
-        target,
-        &[
-            next_token,
-            pp0,
-            pp1,
-            ctx,
-            next_lo,
-            next_hi,
-            sum,
-            next_pending,
-        ],
-    );
-    b.finish(&leaf)
+        let plain = lookup(b, sel, &FORMATTERS.map(|f| u64::from(f == PLAIN)))
+            .bit(0);
+        let first = mask_word(b, first, ends[13]);
+        let plain = mask_word(b, plain, ends[17]);
+        let next_pending = xor(b, first, plain);
+        let upper = and(b, token, Word::constant(!15));
+        let next_block = lookup(b, sel, &[1, 2, 3, 4, 5, 6, 7, 8]);
+        let next_token = xor(b, upper, next_block);
+        let formatter = lookup(b, sel, &FORMATTERS.map(|v| v as u64));
+        let return_to = lookup(
+            b,
+            sel,
+            &std::array::from_fn::<_, 8, _>(|i| sponge_return(i) as u64),
+        );
+        invoke::<0>(
+            b,
+            formatter,
+            &[
+                &[token, next_token, return_to, pp0, pp1, ctx, pending][..],
+                &ends,
+            ]
+            .concat(),
+        );
+        let target = lookup(
+            b,
+            sel,
+            &std::array::from_fn::<_, 8, _>(|i| block_successor(i) as u64),
+        );
+        let leaf = invoke::<2>(
+            b,
+            target,
+            &[
+                next_token,
+                pp0,
+                pp1,
+                ctx,
+                next_lo,
+                next_hi,
+                sum,
+                next_pending,
+            ],
+        );
+        b.receive(&leaf)
+    }).expect("valid XMSS wots_block definition")
 }
 fn wots_done() -> Definition {
-    let mut b = Builder::new(8);
-    let [token, _, _, _, lo, hi, sum, _] = inputs(&b);
-    let block = b.slice(token, 0, 4);
-    eq(&mut b, block, id(8));
-    eq(&mut b, lo, Z);
-    eq(&mut b, hi, Z);
-    eq(&mut b, sum, id(106));
-    let state: [Word; 25] = advise(&mut b, "sponge state", &[token]);
-    b.receive(STATE, &[&[id(WOTS_DONE), token][..], &state].concat());
-    b.finish(&state[..2])
+    lower_with(8, |b| {
+        let [token, _, _, _, lo, hi, sum, _] = inputs(b);
+        let block = slice(b, token, 0, 4);
+        eq(b, block, id(8));
+        eq(b, lo, Word::constant(0));
+        eq(b, hi, Word::constant(0));
+        eq(b, sum, id(106));
+        let state: [Word; 25] = advise(b, "sponge state", &[token]);
+        receive_port(b, STATE, &[&[id(WOTS_DONE), token][..], &state].concat());
+        b.receive(&state[..2])
+    }).expect("valid XMSS wots_done definition")
 }
 fn path(done: bool) -> Definition {
-    let mut b = Builder::new(5);
-    let [pp0, pp1, ctx, x, y] = inputs(&b);
-    b.assert_unsigned(ctx, if done { 38 } else { 37 });
-    let level = b.slice(ctx, 33, 5);
-    if done {
-        eq(&mut b, level, id(16));
-        return b.finish(&[x, y]);
-    }
-    let sib: [Word; 2] = advise(&mut b, "sibling", &[ctx]);
-    let mut left = [x, y];
-    let mut right = sib;
-    for i in 0..2 {
-        let diff = b.xor(left[i], right[i]);
-        let mask = b.mask(ctx.bit(0), diff);
-        left[i] = b.xor(left[i], mask);
-        right[i] = b.xor(right[i], mask);
-    }
-    let level = b.add32(level, ONE);
-    b.assert_unsigned(level, 5);
-    let epoch = b.slice(ctx, 1, 31);
-    let layer = field(&mut b, ctx, 32, 1, 32);
-    let next = b.xor(epoch, layer);
-    let level_bits = b.rotate_left(level, 33);
-    let next = b.xor(next, level_bits);
-    let h = header(&mut b, next, 3);
-    let v = short(
-        &mut b,
-        &[pp0, pp1],
-        h,
-        [left[0], left[1], right[0], right[1], ONE, Z],
-    );
-    let target = select(&mut b, level.bit(4), id(PATH_DONE), id(PATH));
-    let root = invoke::<2>(&mut b, target, &[pp0, pp1, next, v[0], v[1]]);
-    b.finish(&root)
+    lower_with(5, |b| {
+        let [pp0, pp1, ctx, x, y] = inputs(b);
+        assert_unsigned(b, ctx, if done { 38 } else { 37 });
+        let level = slice(b, ctx, 33, 5);
+        if done {
+            eq(b, level, id(16));
+            return b.receive(&[x, y]);
+        }
+        let sib: [Word; 2] = advise(b, "sibling", &[ctx]);
+        let mut left = [x, y];
+        let mut right = sib;
+        for i in 0..2 {
+            let diff = xor(b, left[i], right[i]);
+            let mask = mask_word(b, ctx.bit(0), diff);
+            left[i] = xor(b, left[i], mask);
+            right[i] = xor(b, right[i], mask);
+        }
+        let level = add32(b, level, Word::constant(1));
+        assert_unsigned(b, level, 5);
+        let epoch = slice(b, ctx, 1, 31);
+        let layer = field(b, ctx, 32, 1, 32);
+        let next = xor(b, epoch, layer);
+        let level_bits = rotate_left(b, level, 33);
+        let next = xor(b, next, level_bits);
+        let h = header(b, next, 3);
+        let v = short(
+            b,
+            &[pp0, pp1],
+            h,
+            [left[0], left[1], right[0], right[1], Word::constant(1), Word::constant(0)],
+        );
+        let target = select(b, level.bit(4), id(PATH_DONE), id(PATH));
+        let root = invoke::<2>(b, target, &[pp0, pp1, next, v[0], v[1]]);
+        b.receive(&root)
+    }).expect("valid XMSS path definition")
 }
 fn formatter(kind: usize) -> Definition {
-    let mut b = Builder::new(25);
-    let w: [Word; 25] = inputs(&b);
-    let mut rate = [Z; 17];
-    match kind {
-        FIRST => {
-            let epoch = b.slice(w[5], 0, 32);
-            let layer = field(&mut b, w[5], 32, 1, 55);
-            let address = b.xor(epoch, layer);
-            rate[..3].copy_from_slice(&[w[3], w[4], b.xor(address, Word::constant(2 << 56))]);
-            rate[4..].copy_from_slice(&w[7..20]);
-            b.send(STATE, &[&[id(FULL), w[0]][..], &[Z; 25]].concat());
+    lower_with(25, |b| {
+        let w: [Word; 25] = inputs(b);
+        let mut rate = [Word::constant(0); 17];
+        match kind {
+            FIRST => {
+                let epoch = slice(b, w[5], 0, 32);
+                let layer = field(b, w[5], 32, 1, 55);
+                let address = xor(b, epoch, layer);
+                rate[..3].copy_from_slice(&[w[3], w[4], xor(b, address, Word::constant(2 << 56))]);
+                rate[4..].copy_from_slice(&w[7..20]);
+                send(b, STATE, &[&[id(FULL), w[0]][..], &[Word::constant(0); 25]].concat());
+            }
+            CARRY => {
+                rate[0] = w[6];
+                rate[1..].copy_from_slice(&w[7..23]);
+            }
+            PLAIN => rate.copy_from_slice(&w[7..24]),
+            FINISH => {
+                rate[0] = w[6];
+                rate[1] = Word::constant(1);
+                rate[16] = Word::constant(1 << 63);
+            }
+            _ => unreachable!(),
         }
-        CARRY => {
-            rate[0] = w[6];
-            rate[1..].copy_from_slice(&w[7..23]);
-        }
-        PLAIN => rate.copy_from_slice(&w[7..24]),
-        FINISH => {
-            rate[0] = w[6];
-            rate[1] = ONE;
-            rate[16] = Word::constant(1 << 63);
-        }
-        _ => unreachable!(),
-    }
-    invoke::<0>(&mut b, id(FULL), &[&[w[2], w[0], w[1]][..], &rate].concat());
-    b.finish(&[])
+        invoke::<0>(b, id(FULL), &[&[w[2], w[0], w[1]][..], &rate].concat());
+        b.receive(&[])
+    }).expect("valid XMSS formatter definition")
 }
 fn sponge_short() -> Definition {
-    let mut b = Builder::new(9);
-    let w: [Word; 9] = inputs(&b);
-    let mut lanes = [Z; 25];
-    lanes[..2].copy_from_slice(&w[..2]);
-    let lo = b.slice(w[2], 0, 37);
-    let hi = field(&mut b, w[2], 37, 8, 55);
-    lanes[2] = b.xor(lo, hi);
-    lanes[4..10].copy_from_slice(&w[3..]);
-    let ordinal = b.slice(w[2], 45, 6);
-    lanes[6] = b.xor(lanes[6], ordinal);
-    lanes[10] = b.slice(w[2], 51, 1);
-    lanes[16] = Word::constant(1 << 63);
-    let out = invoke::<25>(&mut b, id(PERMUTATION), &lanes);
-    b.finish(&out[..2])
+    lower_with(9, |b| {
+        let w: [Word; 9] = inputs(b);
+        let mut lanes = [Word::constant(0); 25];
+        lanes[..2].copy_from_slice(&w[..2]);
+        let lo = slice(b, w[2], 0, 37);
+        let hi = field(b, w[2], 37, 8, 55);
+        lanes[2] = xor(b, lo, hi);
+        lanes[4..10].copy_from_slice(&w[3..]);
+        let ordinal = slice(b, w[2], 45, 6);
+        lanes[6] = xor(b, lanes[6], ordinal);
+        lanes[10] = slice(b, w[2], 51, 1);
+        lanes[16] = Word::constant(1 << 63);
+        let out = invoke::<25>(b, id(PERMUTATION), &lanes);
+        b.receive(&out[..2])
+    }).expect("valid XMSS sponge_short definition")
 }
 fn sponge_full() -> Definition {
-    let mut b = Builder::new(20);
-    let w: [Word; 20] = inputs(&b);
-    let state: [Word; 25] = advise(&mut b, "sponge state", &[w[1]]);
-    b.receive(STATE, &[&[id(FULL), w[1]][..], &state].concat());
-    let mut input = state;
-    for (v, &rate) in input.iter_mut().zip(&w[3..]) {
-        *v = b.xor(*v, rate);
-    }
-    let out = invoke::<25>(&mut b, id(PERMUTATION), &input);
-    b.send(STATE, &[&[w[0], w[2]][..], &out].concat());
-    b.finish(&[])
+    lower_with(20, |b| {
+        let w: [Word; 20] = inputs(b);
+        let state: [Word; 25] = advise(b, "sponge state", &[w[1]]);
+        receive_port(b, STATE, &[&[id(FULL), w[1]][..], &state].concat());
+        let mut input = state;
+        for (v, &rate) in input.iter_mut().zip(&w[3..]) {
+            *v = xor(b, *v, rate);
+        }
+        let out = invoke::<25>(b, id(PERMUTATION), &input);
+        send(b, STATE, &[&[w[0], w[2]][..], &out].concat());
+        b.receive(&[])
+    }).expect("valid XMSS sponge_full definition")
 }
 pub(super) fn build() -> crate::Result<Program> {
     let mut definitions = vec![entry(), batch(false), batch(true), verify()];

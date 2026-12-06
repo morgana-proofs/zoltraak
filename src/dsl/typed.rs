@@ -27,6 +27,11 @@ pub trait RcsBuilder<const WORD_BITS: usize> {
 pub trait Component<const WORD_BITS: usize, C: CircuitConfig<WORD_BITS>> {
     fn input_word_count(&self) -> usize;
     fn build<'scope>(&self, builder: &mut impl ComponentBuilder<'scope, WORD_BITS, C>);
+
+    /// Keep a native word frame when the component only forwards packed words.
+    fn word_frame(&self) -> bool {
+        false
+    }
 }
 
 pub trait BuiltComponent {
@@ -61,10 +66,12 @@ pub trait WitnessGenerator<const WORD_BITS: usize, C: CircuitConfig<WORD_BITS>> 
 /// Wire and affine handles carry an invariant brand for this component.
 /// Lowering selects the committed columns from the constraints and ports.
 pub trait ComponentBuilder<'scope, const WORD_BITS: usize, C: CircuitConfig<WORD_BITS>> {
-    type WordCell: 'scope;
-    type BitCell: 'scope;
+    type WordCell: Copy + 'scope;
+    type BitCell: Copy + 'scope;
     type FieldCell: 'scope;
     type AffineWord: 'scope;
+    type FieldExpr: 'scope;
+    type Selector: 'scope;
 
     // Inputs, constants, and permutation ports
 
@@ -82,12 +89,22 @@ pub trait ComponentBuilder<'scope, const WORD_BITS: usize, C: CircuitConfig<WORD
     fn left_mat(&mut self, words: &[Self::AffineWord]);
     fn right_mat(&mut self, words: &[Self::AffineWord]);
 
+    fn send_tagged(&mut self, tag: C::WordValue, words: &[&Self::WordCell]);
+    fn receive_tagged(&mut self, tag: C::WordValue, words: &[&Self::WordCell]);
+
     /// Schedules a callee and records its arguments and results in the left tuple.
     fn call<const N: usize>(
         &mut self,
         target: &Self::WordCell,
         arguments: &[Self::WordCell],
     ) -> [Self::WordCell; N];
+
+    fn assert_call(
+        &mut self,
+        target: &Self::WordCell,
+        arguments: &[Self::WordCell],
+        expected: &[Self::WordCell],
+    );
 
     /// Records this component's matching incoming call receipt.
     fn receive(&mut self, results: &[Self::WordCell]);
@@ -124,6 +141,55 @@ pub trait ComponentBuilder<'scope, const WORD_BITS: usize, C: CircuitConfig<WORD
         right: [&Self::WordCell; N],
     ) -> [Self::WordCell; N];
 
+    fn rotate_words_left<const N: usize>(
+        &mut self, words: [&Self::WordCell; N], amount: u32,
+    ) -> [Self::WordCell; N];
+
+    /// Extracts a little-endian bit range, as a new packed word.
+    fn slice_words<const N: usize>(
+        &mut self, words: [&Self::WordCell; N], first: u8, width: u8,
+    ) -> [Self::WordCell; N];
+
+    fn mask_words<const N: usize>(
+        &mut self, flags: [&Self::BitCell; N], words: [&Self::WordCell; N],
+    ) -> [Self::WordCell; N];
+
+    /// Adds unsigned words and constrains each sum to fit in `width` bits.
+    fn add_words_bounded<const N: usize>(
+        &mut self, left: [&Self::WordCell; N], right: [&Self::WordCell; N], width: u8,
+    ) -> [Self::WordCell; N];
+
+    fn add_words32<const N: usize>(
+        &mut self, left: [&Self::WordCell; N], right: [&Self::WordCell; N],
+    ) -> [Self::WordCell; N];
+
+    fn mul_base_words<const N: usize>(
+        &mut self, left: [&Self::WordCell; N], right: [&Self::WordCell; N],
+    ) -> [Self::WordCell; N];
+
+    fn assert_base_word_products<const N: usize>(
+        &mut self, left: [&Self::WordCell; N], right: [&Self::WordCell; N], results: [&Self::WordCell; N],
+    );
+
+    fn assert_word_sums<const N: usize>(
+        &mut self, left: [&Self::WordCell; N], right: [&Self::WordCell; N],
+        sums: [&Self::WordCell; N], width: u8,
+    );
+
+    fn assert_words_unsigned<const N: usize>(&mut self, words: [&Self::WordCell; N], width: u8);
+
+    /// Decodes each index into a one-hot table selector, up to six index bits.
+    fn decode_words<const N: usize>(
+        &mut self, words: [&Self::WordCell; N], bits: u8,
+    ) -> [Self::Selector; N];
+
+    fn lookup_words<const N: usize>(
+        &mut self, selectors: [&Self::Selector; N], table: &[C::WordValue],
+    ) -> [Self::WordCell; N];
+
+    /// Projects the packed one-hot word of each selector.
+    fn selector_words<const N: usize>(&mut self, selectors: [&Self::Selector; N]) -> [Self::WordCell; N];
+
     fn assert_words_equal(&mut self, left: &[Self::WordCell], right: &[Self::WordCell]);
 
     // Constrained bit operations
@@ -142,6 +208,10 @@ pub trait ComponentBuilder<'scope, const WORD_BITS: usize, C: CircuitConfig<WORD
 
     fn assert_bits_equal(&mut self, left: &[Self::BitCell], right: &[Self::BitCell]);
 
+    fn assert_bit_products<const N: usize>(
+        &mut self, left: [&Self::BitCell; N], right: [&Self::BitCell; N], results: [&Self::BitCell; N],
+    );
+
     // Constrained field operations
 
     fn add_fields<const N: usize>(
@@ -158,7 +228,23 @@ pub trait ComponentBuilder<'scope, const WORD_BITS: usize, C: CircuitConfig<WORD
 
     fn assert_fields_equal(&mut self, left: &[Self::FieldCell], right: &[Self::FieldCell]);
 
+    /// Builds an affine field expression over packed base-field words.
+    fn affine_field(
+        &mut self, constant: C::FieldValue, terms: &[(&Self::WordCell, C::FieldValue)],
+    ) -> Self::FieldExpr;
+
+    fn field_expression(&mut self, value: &Self::FieldCell) -> Self::FieldExpr;
+    fn add_field_expr(&mut self, left: Self::FieldExpr, right: &Self::FieldExpr) -> Self::FieldExpr;
+    fn scale_field_expr(&mut self, value: Self::FieldExpr, factor: C::FieldValue) -> Self::FieldExpr;
+    fn mul_field_expr(&mut self, left: Self::FieldExpr, right: Self::FieldExpr) -> Self::FieldExpr;
+    fn assert_field_expr_zero(&mut self, value: Self::FieldExpr);
+    fn assert_field_expr_nonzero(&mut self, value: Self::FieldExpr);
+    fn assert_field_product(&mut self, left: Self::FieldExpr, right: Self::FieldExpr, result: Self::FieldExpr);
+    fn field_expr_to_words(&mut self, value: &Self::FieldExpr) -> Vec<Self::WordCell>;
+
     // Constrained adapters
+
+    fn word_bit(&mut self, word: &Self::WordCell, index: u8) -> Self::BitCell;
 
     /// Projects words into bit cells, least significant bit first.
     fn word2bits<const N: usize>(
@@ -170,6 +256,8 @@ pub trait ComponentBuilder<'scope, const WORD_BITS: usize, C: CircuitConfig<WORD
         &mut self,
         bits: [[&Self::BitCell; WORD_BITS]; N],
     ) -> [Self::WordCell; N];
+
+    fn pack_bits(&mut self, bits: &[&Self::BitCell]) -> Self::WordCell;
 
     /// Decodes the circuit config's field representation from packed words.
     fn words2field(&mut self, words: &[Self::WordCell]) -> Self::FieldCell;
@@ -224,5 +312,6 @@ macro_rules! witness_advice {
 mod backend;
 
 pub use backend::{CompiledComponent, Compiler, Config, Interpreter, Program};
+pub(crate) use backend::{Bit, Scope, Selector, Word, lower_component, lower_with};
 
 pub use super::scheduler;

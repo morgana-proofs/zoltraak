@@ -64,6 +64,19 @@ pub struct WitnessGraph {
     /// Output groups with call replies retained as inputs. Calls can execute
     /// independently here, so any shared effects must use explicit ports.
     pub output_groups: Vec<WitnessGroup>,
+    /// Computations shared by the output groups of one component instance.
+    pub compute_groups: Vec<WitnessComputeGroup>,
+}
+
+/// Instructions with one input preimage, in kernel order. They write to the
+/// component instance's private register cache. A group may read values from
+/// groups with a strict subset of its preimage, so run ready compute groups
+/// before publishing outputs, in the order given by the graph.
+#[derive(Debug, PartialEq, Eq)]
+pub struct WitnessComputeGroup {
+    pub preimage: Vec<InputId>,
+    /// Indices in the lowered kernel's instruction stream.
+    pub instructions: Vec<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +223,7 @@ impl Kernel {
         let mut previous_reply = None;
         let mut previous_advice_reply = None;
         let mut scheduled_requests = Vec::new();
+        let mut computations = BTreeMap::<Vec<InputId>, Vec<usize>>::new();
         if self.inputs != 0 {
             let arguments = graph.input(InputKind::Arguments, self.inputs);
             for register in &mut registers[..self.inputs] {
@@ -217,7 +231,7 @@ impl Kernel {
             }
         }
 
-        for instruction in &self.code {
+        for (index, instruction) in self.code.iter().enumerate() {
             match instruction {
                 Instruction::Field(apply) => {
                     let mut dependencies = words(
@@ -312,6 +326,28 @@ impl Kernel {
                     registers[dest.clone()].fill(Preimage::from([reply]));
                 }
             }
+            let register = match instruction {
+                Instruction::Field(apply) => apply.out.start,
+                Instruction::Word(out, _)
+                | Instruction::Pack(out, _)
+                | Instruction::Lookup(out, ..)
+                | Instruction::Mul128(out, ..) => *out,
+                Instruction::BitAnd(out, ..) => out.word.register(),
+                Instruction::StaticAdvice(_, _, _, dest) if !dest.is_empty() => dest.start,
+                Instruction::StaticAdvice(_, _, inputs, _) => {
+                    computations
+                        .entry(words(&registers, inputs.iter().copied()).into_iter().collect())
+                        .or_default()
+                        .push(index);
+                    continue;
+                }
+                Instruction::Advice(_, _, _)
+                | Instruction::Call(_, _, _) => continue,
+            };
+            computations
+                .entry(registers[register].iter().copied().collect())
+                .or_default()
+                .push(index);
         }
 
         graph.step(
@@ -332,6 +368,11 @@ impl Kernel {
         );
         graph.group_images(self, &registers);
         graph.group_scheduled_outputs(self, &registers, scheduled_requests);
+        graph.compute_groups = computations
+            .into_iter()
+            .map(|(preimage, instructions)| WitnessComputeGroup { preimage, instructions })
+            .collect();
+        graph.compute_groups.sort_by_key(|group| group.preimage.len());
         graph
     }
 }

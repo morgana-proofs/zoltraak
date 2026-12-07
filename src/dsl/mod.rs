@@ -38,8 +38,8 @@ use execute::{Instruction, WordOp};
 pub use lower::CompiledComponent;
 pub use program::{Execution, External, Program};
 pub use witness_graph::{
-    InputId, InputKind, WitnessGraph, WitnessGroup, WitnessImage, WitnessInput, WitnessOutput,
-    WitnessStep,
+    InputId, InputKind, WitnessComputeGroup, WitnessGraph, WitnessGroup, WitnessImage, WitnessInput,
+    WitnessOutput, WitnessStep,
 };
 pub use zoltraak_witness::NativeHost;
 pub use zoltraak_witness::scheduler;

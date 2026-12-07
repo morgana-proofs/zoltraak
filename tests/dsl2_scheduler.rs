@@ -377,3 +377,36 @@ fn zero_witness_entrypoint_feeds_a_hint_to_a_compiled_circuit() {
     assert_eq!(frames.0, [(7, vec![1, 2, 3, 23, 42])]);
     assert_eq!(scheduler.pending_groups(), 0);
 }
+
+#[test]
+fn schedules_shared_computation_once_across_distinct_output_preimages() {
+    use rcs::dsl::{Builder, WitnessComputeGroup, WitnessImage, Word};
+
+    let mut builder = Builder::new(0);
+    let a = builder.advice("a", &[], 1)[0];
+    let b = builder.advice("b", &[], 1)[0];
+    let c = builder.advice("c", &[], 1)[0];
+    let shared = builder.rotate_left(b, 1);
+    let left = builder.and(a, shared);
+    let right = builder.and(shared, c);
+    let component = builder.finish(&[left, shared, right, Word::constant(1)])
+        .compile(0, &[])
+        .unwrap();
+    let source = component.kernel.rust_cached_witness().unwrap();
+    assert_eq!(source.matches(".rotate_left(1)").count(), 1);
+    let graph = component.kernel.witness_graph();
+    let [a, b, c] = std::array::from_fn(|index| graph.inputs[index].id);
+    assert_eq!(
+        graph.compute_groups,
+        [
+            WitnessComputeGroup { preimage: vec![b], instructions: vec![3] },
+            WitnessComputeGroup { preimage: vec![a, b], instructions: vec![4] },
+            WitnessComputeGroup { preimage: vec![b, c], instructions: vec![5] },
+        ],
+    );
+    for (index, inputs) in [vec![a, b], vec![b], vec![b, c]].into_iter().enumerate() {
+        assert!(graph.output_groups.iter().any(|group| {
+            group.preimage == inputs && group.images.contains(&WitnessImage::ReturnedWord(index))
+        }));
+    }
+}

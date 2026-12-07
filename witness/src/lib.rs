@@ -2,6 +2,7 @@
 
 extern crate self as zoltraak_witness;
 pub mod scheduler;
+pub mod cached;
 #[cfg(not(feature = "fast-field"))]
 pub use leanvm_verifier::{E, K};
 #[cfg(feature = "fast-field")]

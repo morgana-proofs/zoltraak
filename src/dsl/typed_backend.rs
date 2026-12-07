@@ -107,6 +107,11 @@ impl Program {
         Ok(self.linked.kernel(id)?.witness_graph())
     }
 
+    /// Emit a compiled component instance with a private register cache.
+    pub fn rust_cached_witness(&self, id: u32) -> crate::Result<String> {
+        self.linked.kernel(id)?.rust_cached_witness()
+    }
+
     /// Emit a bounded contiguous group. Calls outside the group use the witness host.
     pub fn rust_witness(&self, range: std::ops::Range<u32>) -> crate::Result<String> {
         let names = self

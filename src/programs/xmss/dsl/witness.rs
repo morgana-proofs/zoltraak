@@ -275,7 +275,7 @@ impl GroupedSignatures<'_> {
                 .expect("signature input belongs to this scheduler");
             inputs.push(input);
         }
-        for (addr, input) in inputs.iter_mut().enumerate() {
+        for (addr, input) in inputs.iter().enumerate() {
             scheduler.publish(input, addr).expect("each input is published once");
         }
         let addresses: Vec<_> = std::iter::from_fn(|| scheduler.pop_ready())

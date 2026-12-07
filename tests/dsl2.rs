@@ -208,3 +208,49 @@ fn emits_and_runs_static_advice_without_host_dispatch() {
     assert!(scheduler.pop_ready().is_none());
     assert_eq!(host.0, [vec![13, 1]]);
 }
+
+#[test]
+fn independent_calls_share_an_output_group_and_keep_distinct_reply_ports() {
+    use rcs::dsl::{InputKind, WitnessImage, WitnessOutput};
+
+    struct ParallelRoot;
+
+    impl Component<64, Config> for ParallelRoot {
+        fn input_word_count(&self) -> usize {
+            2
+        }
+
+        fn build<'scope>(&self, b: &mut impl ComponentBuilder<'scope, 64, Config>) {
+            let input = b.input_words::<2>();
+            let [target] = b.constant_words([1]);
+            let first = b.call::<2>(&target, &input);
+            let second = b.call::<2>(&target, &input);
+            b.receive(&[first[0], second[1]]);
+        }
+    }
+
+    let mut compiler = Compiler::default();
+    compiler.component("root", &ParallelRoot).unwrap();
+    compiler.component("child", &Child).unwrap();
+    let program = compiler.finish(0).unwrap();
+    let graph = program.witness_graph(0).unwrap();
+    let arguments = graph.inputs[0].id;
+    let [first, second] = [graph.inputs[1].id, graph.inputs[2].id];
+    for (step, reply) in [first, second].into_iter().enumerate() {
+        assert_eq!(graph.inputs[reply.0].kind, InputKind::Reply { step });
+        assert_eq!(
+            graph.steps[step].output,
+            WitnessOutput::Call { target: Some(1), arguments: 2, reply }
+        );
+    }
+    let preimage = |image| {
+        graph.output_groups.iter().find(|group| group.images.contains(&image))
+            .expect("output belongs to a group")
+            .preimage.as_slice()
+    };
+    assert_eq!(preimage(WitnessImage::Request(0)), [arguments]);
+    assert_eq!(preimage(WitnessImage::Request(1)), [arguments]);
+    assert_eq!(preimage(WitnessImage::ReturnedWord(0)), [first]);
+    assert_eq!(preimage(WitnessImage::ReturnedWord(1)), [second]);
+    assert_eq!(preimage(WitnessImage::Frame), [arguments, first, second]);
+}

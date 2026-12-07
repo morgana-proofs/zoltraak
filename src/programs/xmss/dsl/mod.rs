@@ -50,13 +50,13 @@ fn generated_signature_witness_matches_its_definition() {
     use super::circuit::VERIFY;
     let graph = model.program.kernel(VERIFY as u32).unwrap().witness_graph();
     let mut scheduler = crate::dsl::scheduler::Scheduler::default();
-    let mut address = scheduler.hint();
+    let address = scheduler.hint();
     for group in graph.groups.iter().filter(|group| group.completes_frame()) {
         assert_eq!(group.preimage, [graph.inputs[0].id]);
         scheduler.schedule(&[address.dependency()], vec![group]).unwrap();
     }
     assert_eq!(scheduler.pending_groups(), 1);
-    scheduler.publish(&mut address, 0usize).unwrap();
+    scheduler.publish(&address, 0usize).unwrap();
     assert!(scheduler.pop_ready().unwrap().completes_frame());
     let frames = signature_frames(*address.value().unwrap(), &c[0], &s[0]).unwrap();
     assert!(scheduler.pop_ready().is_none());

@@ -32,6 +32,8 @@ pub enum WitnessOutput {
         reply: InputId,
     },
     Call {
+        /// A constant target, or a target computed by the output group.
+        target: Option<u64>,
         arguments: usize,
         reply: InputId,
     },
@@ -59,10 +61,15 @@ pub struct WitnessGraph {
     pub steps: Vec<WitnessStep>,
     /// Witness values grouped by preimage after resolving legacy host replies.
     pub groups: Vec<WitnessGroup>,
+    /// Output groups with call replies retained as inputs. Calls can execute
+    /// independently here, so any shared effects must use explicit ports.
+    pub output_groups: Vec<WitnessGroup>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WitnessImage {
+    /// Publishes the call or advice request at this index in `steps`.
+    Request(usize),
     ReturnedWord(usize),
     CommittedWord(usize),
     Frame,
@@ -161,6 +168,36 @@ impl WitnessGraph {
             .map(|(preimage, images)| WitnessGroup { preimage, images })
             .collect();
     }
+
+    fn group_scheduled_outputs(
+        &mut self,
+        kernel: &Kernel,
+        registers: &[Preimage],
+        requests: Vec<(usize, Preimage)>,
+    ) {
+        let mut groups: BTreeMap<Vec<InputId>, Vec<WitnessImage>> = BTreeMap::new();
+        let mut add = |image, preimage: Preimage| {
+            groups.entry(preimage.into_iter().collect()).or_default().push(image);
+        };
+        for (step, preimage) in requests {
+            add(WitnessImage::Request(step), preimage);
+        }
+        for (index, &output) in kernel.outputs.iter().enumerate() {
+            add(WitnessImage::ReturnedWord(index), words(registers, [output]));
+        }
+        // Keep the frame internal until every request has completed, including
+        // calls with no returned words.
+        let completion = kernel.columns
+            .iter()
+            .flat_map(|&column| registers[column].iter().copied())
+            .chain(self.inputs.iter().map(|input| input.id))
+            .collect();
+        add(WitnessImage::Frame, completion);
+        self.output_groups = groups
+            .into_iter()
+            .map(|(preimage, images)| WitnessGroup { preimage, images })
+            .collect();
+    }
 }
 
 impl Kernel {
@@ -171,6 +208,8 @@ impl Kernel {
         let mut registers = vec![Preimage::new(); self.registers];
         // Legacy requests can share mutable host state, including transcript cursors.
         let mut previous_reply = None;
+        let mut previous_advice_reply = None;
+        let mut scheduled_requests = Vec::new();
         if self.inputs != 0 {
             let arguments = graph.input(InputKind::Arguments, self.inputs);
             for register in &mut registers[..self.inputs] {
@@ -236,6 +275,9 @@ impl Kernel {
                         dest.len(),
                     );
                     let mut dependencies = words(&registers, context.iter().copied());
+                    let mut scheduled_dependencies = dependencies.clone();
+                    scheduled_dependencies.extend(previous_advice_reply.replace(reply));
+                    scheduled_requests.push((graph.steps.len(), scheduled_dependencies));
                     dependencies.extend(previous_reply.replace(reply));
                     graph.step(
                         WitnessOutput::Advice {
@@ -254,9 +296,14 @@ impl Kernel {
                     );
                     let mut dependencies =
                         words(&registers, std::iter::once(*target).chain(args.iter().copied()));
+                    scheduled_requests.push((graph.steps.len(), dependencies.clone()));
                     dependencies.extend(previous_reply.replace(reply));
                     graph.step(
                         WitnessOutput::Call {
+                            target: match target.0 {
+                                Source::Constant(value) => Some(value),
+                                Source::Register(_) => None,
+                            },
                             arguments: args.len(),
                             reply,
                         },
@@ -284,6 +331,7 @@ impl Kernel {
                 .collect(),
         );
         graph.group_images(self, &registers);
+        graph.group_scheduled_outputs(self, &registers, scheduled_requests);
         graph
     }
 }

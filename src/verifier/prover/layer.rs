@@ -164,6 +164,62 @@ fn packed_boolean(
         mu,
     )
 }
+fn packed_rs64(
+    ps: &mut ProverState,
+    s: &Shape,
+    parts: &[Part],
+    q: &LocalPoint,
+) -> (Cubic, Vec<F128>) {
+    use crate::verifier::rs64::{LOW, PRODUCT_DEGREE, weights};
+    let rows: Vec<rs64::Operands> = parts
+        .iter()
+        .enumerate()
+        .flat_map(|(component, p)| {
+            let ch = &p.channels[3..6];
+            let rows = ch.iter().map(Vec::len).max().unwrap();
+            (0..rows).filter_map(move |row| {
+                let words: [&[u64]; 3] =
+                    std::array::from_fn(|j| ch[j].get(row).map_or(&[][..], |r| r.bits()));
+                words
+                    .iter()
+                    .any(|w| w.iter().any(|&v| v != 0))
+                    .then_some(rs64::Operands {
+                        component,
+                        row,
+                        words,
+                    })
+            })
+        })
+        .collect();
+    let (packs, rest) = rs64::pack_weights(&native_point(&q.y[LOW..]));
+    let zz = eq_table(&native_point(&q.z));
+    let aa = eq_table(&native_point(&q.a));
+    let sent = tracing::info_span!("RS64 message")
+        .in_scope(|| rs64::message(&rows, &rest, |r| zz[r.component] * aa[r.row]));
+    ps.add_scalars(&sent);
+    ps.grind(grinding_bits(PRODUCT_DEGREE));
+    let mu: Vec<F128> = weights(scalar(ps.sample()))
+        .into_iter()
+        .map(native)
+        .collect();
+    let folded = tracing::info_span!("RS64 fold").in_scope(|| rs64::fold(&rows, &mu));
+    let rows = rows
+        .iter()
+        .zip(folded)
+        .map(|(r, values)| Row {
+            index: r.row << s.z() | r.component,
+            values,
+        })
+        .collect();
+    let weight = Weight {
+        scale: ONE,
+        axes: [packs, zz, aa, vec![ONE]],
+    };
+    (
+        Cubic::new([s.y() - LOW, s.z(), s.a(), 0], rows, vec![weight], ONE),
+        mu,
+    )
+}
 struct Bus {
     sides: [Cubic; 2],
     order: Vec<F128>,
@@ -390,7 +446,9 @@ fn original_low(
     z: &[F128],
     high: &[F128],
     scales: &[F128; 3],
+    low_bits: usize,
 ) -> Vec<F128> {
+    let per = 1 << low_bits;
     let head = a.len().min(6);
     let mut low = eq_table(&a[..head]);
     low.resize(64, ZERO);
@@ -412,18 +470,18 @@ fn original_low(
         .collect::<Vec<_>>();
     parallel::map_reduce(
         jobs.len(),
-        || [ZERO; 16],
+        || vec![ZERO; per],
         |i| {
             let (c, j, t, rows, n) = jobs[i];
-            let mut total = [ZERO; 16];
+            let mut total = vec![ZERO; per];
             for group in 0..n.div_ceil(64) {
                 let mut inputs = [0; 64];
                 for (dst, row) in inputs.iter_mut().zip(rows) {
                     *dst = row.bits()[group];
                 }
                 let sums = fold.fold(&inputs);
-                for (h, ch) in sums.as_chunks::<16>().0.iter().enumerate() {
-                    if let Some(&w) = yy.get(4 * group + h) {
+                for (h, ch) in sums.chunks(per).enumerate() {
+                    if let Some(&w) = yy.get((64 / per) * group + h) {
                         for (d, &v) in total.iter_mut().zip(ch) {
                             *d += w * v;
                         }
@@ -431,11 +489,16 @@ fn original_low(
                 }
             }
             let scale = aa[t] * zz[c] * scales[j];
-            total.map(|v| scale * v)
+            total.iter_mut().for_each(|v| *v = scale * *v);
+            total
         },
-        |a, b| std::array::from_fn(|i| a[i] + b[i]),
+        |mut a, b| {
+            for (v, w) in a.iter_mut().zip(b) {
+                *v += w;
+            }
+            a
+        },
     )
-    .to_vec()
 }
 pub(super) fn prove(
     ps: &mut ProverState,
@@ -452,11 +515,8 @@ pub(super) fn prove(
         || LocalPoint::from_rounds(scalars(&query(ps, s.a() + s.y() + s.z())), s.a(), s.y());
     let tau = random();
     let q = random();
-    let low = if s.program.profile.boolean == BooleanBackend::Rmfe16 {
-        4
-    } else {
-        0
-    };
+    let backend = s.program.profile.boolean;
+    let low = backend.low();
     let nat = Cubic::new(
         [s.y() - low, s.z(), s.a(), low],
         gate_rows(parts, 0, s.z(), s.a(), low),
@@ -466,10 +526,16 @@ pub(super) fn prove(
         }],
         ONE,
     );
-    let (bit, mu) = if low == 4 {
-        tracing::info_span!("Common RMFE projection").in_scope(|| packed_boolean(ps, s, parts, &q))
-    } else {
-        (
+    let (bit, mu) = match backend {
+        BooleanBackend::Rmfe16 => {
+            let (bit, mu) = tracing::info_span!("Common RMFE projection")
+                .in_scope(|| packed_boolean(ps, s, parts, &q));
+            (bit, mu.to_vec())
+        }
+        BooleanBackend::Rs64 => {
+            tracing::info_span!("Common RS64 skip").in_scope(|| packed_rs64(ps, s, parts, &q))
+        }
+        BooleanBackend::Ordinary => (
             Cubic::new(
                 [s.y(), s.z(), s.a(), 0],
                 gate_rows(parts, 3, s.z(), s.a(), 0),
@@ -479,8 +545,8 @@ pub(super) fn prove(
                 }],
                 ONE,
             ),
-            [ZERO; 16],
-        )
+            vec![],
+        ),
     };
     let bus = tracing::info_span!("Tiled product preparation").in_scope(|| bus(ps, s, parts, low));
     let mut common = Common {
@@ -521,12 +587,31 @@ pub(super) fn prove(
     bus.next();
     let mut scales = [ZERO; 8];
     let mut lo = vec![];
-    if low == 4 {
+    if low != 0 {
         let bs = std::array::from_fn(|_| ps.sample());
-        let mut norm = tracing::info_span!("Common RMFE normalization")
-            .in_scope(|| original_low(parts, an, &z, &shared_coords, &bs));
-        let mut weights = mu.to_vec();
-        for _ in 0..4 {
+        let mut norm = tracing::info_span!("Common RMFE normalization").in_scope(|| {
+            if backend == BooleanBackend::Rs64 {
+                let (aa, zz) = (eq_table(an), eq_table(&z));
+                let rows: Vec<(F128, &[u64])> = parts
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(c, p)| {
+                        let (aa, zz, bs) = (&aa, &zz, &bs);
+                        (0..3).flat_map(move |j| {
+                            p.channels[j + 3]
+                                .iter()
+                                .enumerate()
+                                .map(move |(row, bits)| (aa[row] * zz[c] * bs[j], bits.bits()))
+                        })
+                    })
+                    .collect();
+                rs64::normalize(&rows, &eq_table(&shared_coords))
+            } else {
+                original_low(parts, an, &z, &shared_coords, &bs, low)
+            }
+        });
+        let mut weights = mu;
+        for _ in 0..low {
             let prod = crate::kernels::sumcheck::product_round(&weights, &norm);
             let r = shared(ps, &[&nat.message(), &prod, &bus.message()]);
             lo.push(r);
@@ -547,7 +632,7 @@ pub(super) fn prove(
     for w in &mut scales[..3] {
         *w = ps.sample();
     }
-    if low == 4 {
+    if low != 0 {
         let a = ps.sample();
         for w in &mut scales[3..6] {
             *w *= a;

@@ -23,6 +23,7 @@ pub(crate) mod product;
 mod quadratic;
 mod rmfe;
 pub(crate) mod round_matrix;
+pub(crate) mod rs64;
 pub use round_matrix::RoundMatrixClaim;
 pub(crate) mod shape;
 mod sumcheck;

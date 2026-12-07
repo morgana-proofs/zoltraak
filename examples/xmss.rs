@@ -5,6 +5,9 @@ static ALLOCATOR: allocator::Jemalloc = allocator::Jemalloc;
 
 #[path = "support/xmss_fixture.rs"]
 mod fixture;
+#[cfg(feature = "flock")]
+#[path = "support/xmss_flock.rs"]
+mod flock;
 #[cfg(feature = "leanvm-comparison")]
 #[path = "support/xmss_leanvm.rs"]
 mod leanvm;
@@ -35,6 +38,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     assert!(repeats > 0 && threads > 0);
+    if backend == "flock" && std::env::var_os("RAYON_NUM_THREADS").is_none() {
+        // Flock runs on rayon's global pool, sized on first use.
+        unsafe { std::env::set_var("RAYON_NUM_THREADS", threads.to_string()) };
+    }
     parallel::set_num_threads(threads);
     parallel::init();
     assert_eq!(parallel::num_threads(), threads);
@@ -48,7 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(not(feature = "leanvm-comparison"))]
         return Err("build with --features leanvm-comparison".into());
     }
-    if backend != "rcs" {
+    if backend != "rcs" && backend != "flock" {
         return Err(format!("unknown backend {backend}").into());
     }
     let pairs = if known_answers {
@@ -66,6 +73,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         fixture::batch_from(fixture_offset, count)
     };
+    if backend == "flock" {
+        #[cfg(feature = "flock")]
+        return flock::run(pairs, repeats, threads);
+        #[cfg(not(feature = "flock"))]
+        return Err("build with --features flock".into());
+    }
     let (claims, signatures): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
     let mut fixture_bytes = Vec::new();
     for (claim, signature) in claims.iter().zip(&signatures) {

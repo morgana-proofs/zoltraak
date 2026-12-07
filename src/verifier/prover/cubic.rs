@@ -46,6 +46,18 @@ impl Cubic {
             || [F128::ZERO; 4],
             |buffer: &mut Vec<[F128; 4]>, out, i| {
                 let row = &self.rows[i];
+                // One weight: its row factor multiplies the finished message.
+                if let [w] = &self.weights[..] {
+                    let v = self.tail(w, row.index);
+                    if v == F128::ZERO {
+                        return;
+                    }
+                    let msg = weighted_round_part(&row.values, &w.axes[self.axis], self.kappa);
+                    for j in 0..4 {
+                        out[j] += v * msg[j];
+                    }
+                    return;
+                }
                 let n = row.values.len().next_multiple_of(2);
                 buffer.resize(n, [F128::ZERO; 4]);
                 for (j, q) in buffer.iter_mut().enumerate() {
@@ -113,14 +125,45 @@ impl Cubic {
     }
 }
 
+/// [`local_round_part`] on a row and its weights, read in place. Entries
+/// past either slice are zero.
+fn weighted_round_part(values: &[Abc], weights: &[F128], kappa: F128) -> [F128; 4] {
+    let mut h = [F128::ZERO; 4];
+    let plain = kappa == F128::ONE;
+    let zero = F128::ZERO;
+    for j in 0..values.len().min(weights.len()).div_ceil(2) {
+        let lo = values[2 * j];
+        let hi = values.get(2 * j + 1).copied().unwrap_or(EMPTY);
+        let w0 = weights[2 * j];
+        let w = (w0, w0 + weights.get(2 * j + 1).copied().unwrap_or(zero));
+        let [a, b, c] = std::array::from_fn(|k| (lo[k], lo[k] + hi[k]));
+        let c = if plain { c } else { (kappa * c.0, kappa * c.1) };
+        let (low, high) = (a.0 * b.0, a.1 * b.1);
+        let p = [
+            low + c.0,
+            (a.0 + a.1) * (b.0 + b.1) + low + high + c.1,
+            high,
+        ];
+        h[0] += w.0 * p[0];
+        h[1] += w.0 * p[1] + w.1 * p[0];
+        h[2] += w.0 * p[2] + w.1 * p[1];
+        h[3] += w.1 * p[2];
+    }
+    h
+}
+
 pub(crate) fn local_round_part(tables: &[[F128; 4]], kappa: F128) -> [F128; 4] {
     let mut h = [F128::ZERO; 4];
+    let plain = kappa == F128::ONE;
     for pair in tables.as_chunks::<2>().0 {
         let [w, a, b, c] = std::array::from_fn(|k| (pair[0][k], pair[0][k] + pair[1][k]));
+        let c = if plain { c } else { (kappa * c.0, kappa * c.1) };
+        // Karatsuba on the linear factors.
+        let (low, high) = (a.0 * b.0, a.1 * b.1);
         let p = [
-            a.0 * b.0 + kappa * c.0,
-            a.0 * b.1 + a.1 * b.0 + kappa * c.1,
-            a.1 * b.1,
+            low + c.0,
+            (a.0 + a.1) * (b.0 + b.1) + low + high + c.1,
+            high,
         ];
         h[0] += w.0 * p[0];
         h[1] += w.0 * p[1] + w.1 * p[0];

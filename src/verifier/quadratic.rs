@@ -12,7 +12,7 @@ use crate::{
         ONE, ProofTranscript, ZERO, dot, eq_eval, eq_kernel, grinding_bits, multilinear_eval,
         poly_eval,
     },
-    verifier::{product, rmfe},
+    verifier::{product, rmfe, rs64},
 };
 use leanvm_verifier::keccak::PRODUCT_BITS;
 
@@ -209,21 +209,33 @@ pub(super) fn reduce(
 ) -> Result<Reduction> {
     let tau = LocalPoint::from_rounds(super::query(t, s.a() + s.y() + s.z())?, s.a(), s.y());
     let q = LocalPoint::from_rounds(super::query(t, s.a() + s.y() + s.z())?, s.a(), s.y());
-    let rmfe = s.program.profile.boolean == BooleanBackend::Rmfe16;
-    let low = if rmfe { 4 } else { 0 };
-    let (bit_start, mu, kappa) = if rmfe {
-        let coeff = t.next_scalars(PRODUCT_BITS)?;
-        let qmu = eq_kernel(&q.y[..4]).try_into().unwrap();
-        require(
-            dot(&rmfe::projection_weights(&qmu), &coeff) == ZERO,
-            "tiled RMFE zero projection",
-        )?;
-        t.grind_check(grinding_bits(rmfe::PROJECTION_DEGREE))?;
-        let xi = t.sample();
-        let next = rmfe::embedding_weights(xi);
-        (poly_eval(&coeff, xi), next, E::sum(next))
-    } else {
-        (ZERO, [ZERO; 16], ONE)
+    let backend = s.program.profile.boolean;
+    let low = backend.low();
+    let (bit_start, mu, kappa) = match backend {
+        BooleanBackend::Rmfe16 => {
+            let coeff = t.next_scalars(PRODUCT_BITS)?;
+            let qmu = eq_kernel(&q.y[..4]).try_into().unwrap();
+            require(
+                dot(&rmfe::projection_weights(&qmu), &coeff) == ZERO,
+                "tiled RMFE zero projection",
+            )?;
+            t.grind_check(grinding_bits(rmfe::PROJECTION_DEGREE))?;
+            let xi = t.sample();
+            let next = rmfe::embedding_weights(xi);
+            (poly_eval(&coeff, xi), next.to_vec(), E::sum(next))
+        }
+        BooleanBackend::Rs64 => {
+            // The product polynomial is zero on S by construction.
+            let values = t.next_scalars(rs64::MESSAGE)?;
+            t.grind_check(grinding_bits(rs64::PRODUCT_DEGREE))?;
+            let zeta = t.sample();
+            (
+                rs64::evaluate(&values, zeta),
+                rs64::weights(zeta).to_vec(),
+                ONE,
+            )
+        }
+        BooleanBackend::Ordinary => (ZERO, vec![], ONE),
     };
     let f = frontier(t, s)?;
     let mut common = Common {
@@ -231,7 +243,7 @@ pub(super) fn reduce(
         claims: [ZERO, bit_start, f.value],
     };
     let endpoints = if let Some(k) = prefix {
-        if !rmfe {
+        if low == 0 {
             for _ in 0..s.y().min(4) {
                 common.round(t, None)?;
             }
@@ -253,13 +265,21 @@ pub(super) fn reduce(
     let an = &rows[..s.a()];
     let mut slot = rows[..s.slot_bits.saturating_sub(1)].to_vec();
     let [nvalue, bvalue, pvalue] = common.claims;
-    let b_eq = eq_eval(&q.a, an) * eq_eval(&q.y[low..], &high) * eq_eval(&q.z, &z);
+    let packs = if backend == BooleanBackend::Rs64 {
+        // Fixed weights on the first pack coordinates, random ones above.
+        let m = rs64::INNER.min(high.len());
+        multilinear_eval(&rs64::inner()[..1 << m], &high[..m])?
+            * eq_eval(&q.y[low + m..], &high[m..])
+    } else {
+        eq_eval(&q.y[low..], &high)
+    };
+    let b_eq = eq_eval(&q.a, an) * packs * eq_eval(&q.z, &z);
     let bit = abc(t, bvalue, b_eq, kappa)?;
     let mut bit_scale = [ONE; 3];
-    let (y, nvalue, pvalue, bit_value) = if rmfe {
+    let (y, nvalue, pvalue, bit_value) = if low != 0 {
         bit_scale = std::array::from_fn(|_| t.sample());
         let mut pending = [nvalue, dot(&bit_scale, &bit), pvalue];
-        let lowpoint = shared(t, 4, &mut pending, [3, 2, 3])?;
+        let lowpoint = shared(t, low, &mut pending, [3, 2, 3])?;
         let merged = t.next_scalar()?;
         require(
             pending[1] == multilinear_eval(&mu, &lowpoint)? * merged,

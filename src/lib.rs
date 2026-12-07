@@ -6,6 +6,8 @@ pub mod compiler;
 pub mod description;
 pub mod dsl;
 pub mod error;
+#[cfg(feature = "flock")]
+pub mod flock;
 #[cfg(feature = "prover")]
 mod kernels;
 pub mod programs;

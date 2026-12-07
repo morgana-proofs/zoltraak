@@ -35,7 +35,7 @@ RCS proof sizes count the execution proof stream. Its header and deferred
 claims travel separately. LeanVM sizes use its serialized aggregate proof,
 which includes its deferred bytecode claim. Both exclude the signer list.
 
-On this VM, RCS used 31.6% less proving time than the website revision and
+In our measurement, RCS used 31.6% less proving time than the website revision and
 34.4% less than upstream. RCS committed 15,702,684 words for the leaf and
 17,581,330 for the root. Both stock revisions committed 28,573,696 and
 70,778,880 words respectively.

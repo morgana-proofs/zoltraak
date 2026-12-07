@@ -68,8 +68,44 @@ the key once, then calls `verify(statement, header, proof)` for each batch.
 The program domain is computed during key preparation.
 Rebuild cached proofs when switching WHIR proof encodings.
 
+## Regenerate the witness generators
+
+The benchmark compiles the Rust sources checked into `witness/src/`. After
+editing a DSL component, run the following from the repository root.
+`xmss_1_layer` emits the per-signature generator, `xmss_batch` emits the batch
+dispatcher, and `aggregate` emits the recursive generator into `recursive.rs`.
+
+```sh
+(
+  set -e
+  out=$(mktemp -d)
+  emit() {
+    cargo run --quiet --locked --no-default-features --example program_domain -- --emit-rust "$1"
+  }
+  emit xmss_1_layer > "$out/xmss_1_layer.rs"
+  emit xmss_batch   > "$out/xmss_batch.rs"
+  emit aggregate    > "$out/recursive.rs"
+  emit xmss_legacy  > "$out/xmss_legacy.rs"
+  mv "$out"/*.rs witness/src/
+  rmdir "$out"
+)
+```
+
+Run `cargo build --release --locked` to compile the generated witness crate
+into the prover. The following tests verify XMSS and recursive proofs. The
+`bench` feature also compares the compiled XMSS frames against the DSL interpreter.
+
+```sh
+RUSTFLAGS='-C target-cpu=native' cargo test --release --locked --features bench --test xmss_1_layer --test aggregate
+```
+
 ## Documentation
 
 - [Protocol and program interfaces](docs/protocol.txt)
 - [XMSS signature dispatch, witness generation and benchmark method](docs/xmss.txt)
 - [Kernel sources and licenses](src/kernels/UPSTREAM)
+
+## License
+
+RCS and `zoltraak-witness` are available under your choice of the MIT License
+or the Apache License, Version 2.0. [MIT](LICENSE-MIT) · [Apache 2.0](LICENSE-APACHE)

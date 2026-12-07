@@ -21,6 +21,8 @@ fn compiled_frames_match_upstream_v3() {
     for n in [0, 1, 3] {
         let (st, frames) = app.solve_frames(&claims[..n], &sigs[..n]).unwrap();
         assert_eq!(st.counts.last().copied(), Some(100 * n as u32));
+        assert_eq!(frames.last().map(Vec::len), Some(100 * n));
+        #[cfg(feature = "bench")]
         assert_eq!(
             (st, frames),
             app.solve_frames_interpreted(&claims[..n], &sigs[..n])

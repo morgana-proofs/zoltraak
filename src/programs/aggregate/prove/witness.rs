@@ -58,18 +58,14 @@ impl AggregateProgram {
             Segment::Singleton(signature) => {
                 self.partition.visit(partition::SINGLE, &args, &mut out)?;
                 let start = range.start;
-                let frames = match self.backend {
-                    field::Backend::Reference => {
-                        xmss::signature_frames(start, &pairs[start], signature)
-                    }
-                    field::Backend::Dsl => {
-                        xmss::dsl::signature_frames(start, &pairs[start], signature)?
-                    }
-                };
+                let frames = xmss::XmssProgram::signature_frames(start, &pairs[start], signature)?;
                 append(&mut out, frames);
                 Ok((out, None))
             }
             Segment::Child(node) => {
+                if node.statement.log_inv_rate as usize != CHILD_LOG_INV_RATE {
+                    return Err(Error::Statement("child WHIR rate differs from program key"));
+                }
                 let inherited = read_output(&self.verifier, &node.statement)?;
                 if !pairs[range.clone()].iter().map(Claim::words).eq(node
                     .statement
@@ -118,7 +114,7 @@ impl AggregateProgram {
         let mut jobs = Vec::new();
         for (i, r) in replays.iter().enumerate() {
             jobs.extend([Phase::Header, Phase::Shape, Phase::Tiling].map(|p| (i, p)));
-            let paths = &r.node.proof.merkle_openings;
+            let paths = &r.trace.read.openings;
             if r.trace.whir.len() != paths.len() {
                 return Err(Error::Statement("recursive WHIR level count"));
             }
@@ -139,7 +135,7 @@ impl AggregateProgram {
                     ordinal,
                     *level,
                     &r.trace.whir[*level],
-                    &r.node.proof.merkle_openings[*level],
+                    &r.trace.read.openings[*level],
                 )?,
                 Phase::Transcript => {
                     let child = ChildWitness {
@@ -152,7 +148,7 @@ impl AggregateProgram {
                     let mut tape = transcript::Tape::new(
                         ordinal,
                         r.cap,
-                        &r.node.proof.stream[r.trace.prefix_end..],
+                        &r.trace.read.scalars[r.trace.prefix_end..],
                     );
                     let (tree, params) = self.common.frames(
                         &mut out,

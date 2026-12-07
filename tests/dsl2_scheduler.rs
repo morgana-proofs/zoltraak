@@ -102,7 +102,7 @@ fn handles_fanout_duplicate_dependencies_and_late_registration() {
 #[test]
 fn xmss_signature_graph_registers_with_the_scheduler() {
     use rcs::dsl::{InputKind, WitnessOutput};
-    use rcs::programs::xmss::dsl::XmssProgram;
+    use rcs::programs::xmss_legacy::dsl::XmssProgram;
 
     let model = XmssProgram::new().unwrap();
     let signature = (0..model.program.source.components.len() as u32)

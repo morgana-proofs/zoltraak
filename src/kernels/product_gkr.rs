@@ -103,7 +103,8 @@ fn next_level(current: &[F128], ones: &[Range<usize>]) -> Vec<F128> {
                 }
             }
             // SAFETY: the disjoint runs initialize every staged output.
-            Stream::new().copy(destination, unsafe { stage.assume_init_ref() });
+            // SAFETY: this worker owns its destination until the stream drops and fences its writes.
+            unsafe { Stream::new() }.copy(destination, unsafe { stage.assume_init_ref() });
         });
     } else {
         for (run, identity) in runs(0..full_rows, ones) {
@@ -481,7 +482,8 @@ impl QuaternaryLayerState {
         // `slot.len()` being one the compiler cannot fold away.
         #[cfg(target_arch = "x86_64")]
         let window = |base: usize, destination: &mut [MaybeUninit<F128>]| {
-            let stream = Stream::new();
+            // SAFETY: this worker owns its destination until the stream drops and fences its writes.
+            let stream = unsafe { Stream::new() };
             let mut rows = folded(base, destination.len() / 4);
             for slot in destination.chunks_mut(8) {
                 let mut both = [F128::ZERO; 8];
@@ -573,7 +575,8 @@ impl QuaternaryLayerState {
                     add4(acc, eq.sum(run, summand))
                 });
             // The next round reads the destination; this round reads only the local stage.
-            let stream = Stream::new();
+            // SAFETY: this worker owns its destination until the stream drops and fences its writes.
+            let stream = unsafe { Stream::new() };
             let len = 4 * (end_row - 2 * first);
             // SAFETY: tasks own disjoint ranges of the output.
             unsafe { stream.copy(dst.slice(8 * first, len), &stage[..len]) };
@@ -851,7 +854,8 @@ mod vertical {
         let ones = inputs.each_ref().map(|input| coarsen(input.ones, 1));
         let task = |i: usize| {
             let (t, first) = tasks[i];
-            let stream = Stream::new();
+            // SAFETY: this worker owns its destination until the stream drops and fences its writes.
+            let stream = unsafe { Stream::new() };
             let mut message = Message::new(eq, first);
             for g in first..(first + TASK).min(n_out[t]) {
                 // Identity rows fold to identity rows, which add nothing, and their
@@ -1104,7 +1108,7 @@ mod tests {
             let prove = |input| {
                 let mut ps = ProverState::from_label(b"sparse product blocks");
                 let result = prove_products(mu, input, &mut ps);
-                (result, ps.into_proof().to_bytes())
+                (result, ps.into_proof())
             };
             assert_eq!(prove(segments), prove(dense), "depth {mu}");
         }

@@ -5,11 +5,61 @@ calls, public read-once inputs, RAM, and one optional Keccak-f[1600] component.
 The prover commits a single table of 64-bit words. The verifier checks the tiled
 reduction on the bits of that table and opens it with LeanVM's ringswitch and WHIR.
 
-The XMSS application uses one standalone Keccak-f component for all of its
-hashes. Each valid signature makes 186 permutation calls. The component commits
-the round-12 midpoint and proves the two halves together.
+The current XMSS program, `xmss_1_layer`, verifies a 1,556-byte signature
+with one height-32 authentication path. It makes 100 Keccak-f calls per
+signature. Compiled Rust witness kernels drive the batch and the signature
+checks. All hashes use the native permutation and its round-12 midpoint.
+The previous two-layer signature format is available as `xmss_legacy`.
+Rebuild cached proofs when switching to the new WHIR proof encoding.
 
-## XMSS aggregation benchmark
+## Single-layer XMSS aggregation benchmark
+
+The benchmark uses 1,300 signatures per leaf and 16 distinct children per
+root, covering 20,800 signer/message pairs. It uses the same signer records
+for RCS, stock leanVM at the website revision, and stock leanVM at the fork's
+upstream base. Leaves use code rate 1/4 and roots use 1/2. The reported
+latency adds one leaf median and one root median.
+
+Five warmed measurements ran sequentially on the same 16 pinned vCPUs
+(0–15) of a KVM guest exposing an Intel Core i9-13980HX. Each timed leaf
+and root verified against its full set of signer/message pairs.
+
+| Prover | Leaf (s) | Root (s) | One leaf + root (s) | Leaf proof (bytes) | Root proof (bytes) |
+| :----- | -------: | -------: | ------------------: | -----------------: | -----------------: |
+| RCS, compiled DSL | 0.485 | 0.710 | **1.195** | 218,401 | 271,937 |
+| leanVM website, `2af6d8f49` | 0.644 | 1.102 | 1.746 | 210,164 | 286,136 |
+| leanVM upstream, `5e77be1c` | 0.672 | 1.148 | 1.821 | 209,272 | 285,024 |
+
+RCS proof sizes count the execution proof stream. Its header and deferred
+claims travel separately. LeanVM sizes use its serialized aggregate proof,
+which includes its deferred bytecode claim. Both exclude the signer list.
+
+On this VM, RCS used 31.6% less proving time than the website revision and
+34.4% less than upstream. RCS committed 15,702,684 words for the leaf and
+17,581,330 for the root. Both stock revisions committed 28,573,696 and
+70,778,880 words respectively.
+
+| RCS stage | Witness generation (ms) | Packing (ms) | Proving (ms) |
+| :-------- | ----------------------: | -----------: | -----------: |
+| XMSS leaf | 9.7 | 30.4 | 444.7 |
+| Recursive root | 89.4 | 25.3 | 593.4 |
+
+The phase medians are computed independently. All three runs used the same
+20,800 upstream signer records. Their SHA-256 digest was
+`e84c44e75442de85d177d97bc9b7f7f6fd64c8d8809f604df0b46c1c51947dd4`.
+
+```sh
+python3 scripts/bench_aggregate.py --output .local/xmss-one-layer-run
+```
+
+The driver generates the signer records once, checks the claims and proofs
+at both levels, and records timings, the CPU mask and signer digest in the
+output directory. It also reports RCS witness generation and packing
+separately. [Comparison driver](scripts/bench_aggregate.py) ·
+[Website revision](https://github.com/leanEthereum/leanVM/commit/2af6d8f490ec198bed25d87948c89bd896b87832) ·
+[Upstream base](https://github.com/leanEthereum/leanVM/commit/5e77be1c5fc2d4dbade2092993260b10bae593ae)
+
+## Historical two-layer XMSS benchmark
 
 Each leaf proves 1,400 XMSS signatures. The root aggregates 16 distinct leaf
 proofs covering 22,400 signer/message pairs. Both provers used the same
@@ -65,7 +115,7 @@ cargo run --locked --no-default-features --example program_domain -- xmss
 ```
 
 The default `prover` feature enables witness generation and proof construction.
-A verifier-only application uses `rcs::programs::xmss::verifier()` to prepare
+A verifier-only application uses `rcs::programs::xmss_1_layer::verifier()` to prepare
 the key once, then calls `verify(statement, header, proof)` for each batch.
 The program domain is computed during key preparation.
 

@@ -168,13 +168,12 @@ impl Verifier {
     pub fn fold_children(&self, children: &[FoldChild], proof: &Proof) -> Result<MatrixPair> {
         let mut t = ProofTranscript::new(proof, self.id, self.node_fold_digest(children)?, true);
         let weights = t.samples(children.iter().map(FoldChild::arity).sum());
-        let target = E::sum(
-            children
-                .iter()
-                .flat_map(FoldChild::values)
-                .zip(&weights)
-                .map(|(x, w)| x * *w),
-        );
+        let target = children
+            .iter()
+            .flat_map(FoldChild::values)
+            .zip(&weights)
+            .map(|(x, w)| x * *w)
+            .sum::<E>();
         let dt = self.program.tensor_dimension();
         let dk = round_matrix::MATRIX_BITS;
         let check = sumcheck::verify(&mut t, target, dt.max(dk), 2)?;
@@ -190,14 +189,13 @@ impl Verifier {
             ht += w[0] * eq_eval(&child.inherited.tensor.point, pt)
                 + w[1] * child.fresh.tensor.weight(&self.program, pt);
             hk += w[2] * eq_eval(&child.inherited.keccak_point, pk);
-            hk += E::sum(
-                child
-                    .fresh
-                    .keccak
-                    .iter()
-                    .zip(&w[3..])
-                    .map(|(q, v)| *v * q.weight(pk)),
-            );
+            hk += child
+                .fresh
+                .keccak
+                .iter()
+                .zip(&w[3..])
+                .map(|(q, v)| *v * q.weight(pk))
+                .sum::<E>();
         }
         require(
             check.value

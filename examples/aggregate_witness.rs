@@ -7,7 +7,7 @@ mod fixture;
 use lean_xmss::{LeanXmssPublicKey, LeanXmssSignature};
 use rcs::programs::{
     aggregate::{AggregateProgram, NodeProof, Segment},
-    xmss::Claim,
+    xmss_1_layer::Claim,
 };
 use rcs::verifier::View;
 use serde_json::json;
@@ -116,10 +116,10 @@ fn main() {
                         by_component[tile.component as usize] += 1usize << bits;
                     }
                     assert_eq!(by_component.iter().sum::<usize>(), nwords);
-                    let proof = node.proof.to_bytes();
+                    let proof = &node.proof;
                     let mut id = keccak256::Hasher::new();
                     id.update(&serde_json::to_vec(&(&node.statement, &node.header)).unwrap());
-                    id.update(&proof);
+                    id.update(proof);
                     println!(
                         "{}",
                         json!({"event":"layout","backend":name,"shape":case,"threads":threads,

@@ -14,6 +14,7 @@ import statistics
 import subprocess
 import sys
 import time
+import tomllib
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,7 +106,7 @@ def report_text(summary, metadata):
         "",
         "Full witness generation/execution plus proof, in milliseconds.",
         "Each cell is the mean across fixture medians; compilation, fixture",
-        "creation, the final to_bytes call and verification are excluded.",
+        "creation, final proof serialization and verification are excluded.",
         "",
         "signatures threads   RCS ms   LeanVM ms   RCS speedup   RCS scaling   LeanVM scaling",
     ]
@@ -147,7 +148,7 @@ def report_text(summary, metadata):
         "to it. Each backend's proof hashes also match across all thread counts.",
         "Both backends have identical hashes of public keys, messages and private",
         "signatures. All input claims are distinct, so LeanVM cannot deduplicate them.",
-        "The fixtures alter the final top sibling of native-verifier-valid known-answer",
+        "The fixtures alter the last path sibling of the one-layer known-answer",
         "signatures and recompute the public root. Signing is not benchmarked.",
         "",
         "RCS uses one callable Keccak-f component with a committed round-12 midpoint.",
@@ -214,6 +215,8 @@ def main():
     source_root = args.source_root.resolve()
     source_files = [*source_root.joinpath("src").rglob("*.rs"),
                     *source_root.joinpath("examples").rglob("*.rs"),
+                    *source_root.joinpath("witness", "src").rglob("*.rs"),
+                    source_root / "witness" / "Cargo.toml",
                     source_root / "Cargo.toml", source_root / "Cargo.lock"]
     metadata = {
         "command": "python3 " + " ".join(sys.argv),
@@ -228,7 +231,8 @@ def main():
         "allowed_cpus": sorted(allowed), "clock": "std::time::Instant",
         "rustflags": "-C target-cpu=native", "features": args.build_features,
         "allocator": "LeanVM Jemalloc", "security_bits": 125, "log_inv_rate": 1,
-        "donor_revision": "9f2d222a6ef7cc18530717ea45e81d01dc22d4cc",
+        "donor_revision": tomllib.loads((source_root / "Cargo.toml").read_text())["dependencies"]["donor"]["rev"],
+        "xmss_scheme": "xmss_1_layer",
         "rustc": command_output(["rustc", "-Vv"]),
         "head": command_output(["git", "rev-parse", "HEAD"]),
         "git_status": command_output(["git", "status", "--short"]),
@@ -262,17 +266,19 @@ def main():
             load = Path("/proc/loadavg").read_text().strip()
             wall = time.monotonic()
             proc = subprocess.run(command, cwd=ROOT, text=True, capture_output=True)
-            (args.output / f"{name}.stderr").write_text(proc.stderr)
-            proc.check_returncode()
+            stderr_path = args.output / f"{name}.stderr"
+            stderr_path.write_text(proc.stderr)
+            if proc.returncode:
+                raise RuntimeError(f"{name} exited {proc.returncode}. See {stderr_path}")
             row = json.loads(proc.stdout)
             assert row["backend"] == backend and row["count"] == count
             assert row["threads"] == workers and row["fixture_offset"] == offset
             assert row["allocator"] == metadata["allocator"] and not row["profile"]
             assert row["security_bits"] == 125 and row["log_inv_rate"] == 1
+            version_key = f"{backend}_protocol_version"
+            assert row["protocol_version"] == metadata.setdefault(version_key, row["protocol_version"])
             if backend == "rcs":
-                assert row["protocol_version"] == metadata.setdefault("rcs_protocol_version", row["protocol_version"])
-            else:
-                assert row["protocol_version"] == 1
+                assert row["layout"]["keccak_instances"] == 100 * count
             assert len(row["samples"]) == args.repeats
             data, _ = measurement(row)
             assert data["verified"]

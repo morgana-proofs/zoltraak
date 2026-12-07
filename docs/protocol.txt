@@ -41,6 +41,11 @@ Verification order
      the resulting claim with the out-of-domain opening. The prover rounds
      the live word prefix up to a whole WHIR lane (at least one lane).
      The rest of the logical word domain is implicitly zero.
+     The final execution-proof byte is the number of written level-zero lanes
+     (1 through 64). Stock WHIR reads the pruned openings from the back of
+     the remaining bytes. It reconstructs and authenticates the full leaf,
+     including its zero prefix. The recursive circuit checks that full leaf.
+     Matrix-fold proofs contain only transcript scalars.
 
 Verifier::verify checks the proof and evaluates the tensor claim.
 Verifier::verify_core returns that obligation. The generic prove_fold, fold

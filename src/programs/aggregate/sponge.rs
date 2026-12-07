@@ -372,7 +372,7 @@ impl Prefix {
             &digest,
         ]
         .concat();
-        let mut advice = node.proof.stream[..6]
+        let mut advice = trace.read.scalars[..6]
             .iter()
             .flat_map(|x| [x.c0, x.c1])
             .collect::<Vec<_>>();

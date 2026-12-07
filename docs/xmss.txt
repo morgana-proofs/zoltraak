@@ -1,49 +1,45 @@
 Standalone XMSS verification
 
-  let model = rcs::programs::xmss::XmssProgram::new()?;
-  let (statement, header, words) = model.solve(&claims, &signatures)?;
-  let proof = model.verifier.prove(&statement, &header, &words)?;
-  model.verifier.verify(&statement, &header, &proof)?;
+  let app = rcs::programs::xmss_1_layer::XmssProgram::new()?;
+  let (statement, header, words) = app.solve(&claims, &signatures)?;
+  let proof = app.verifier.prove_owned(&statement, &header, words)?;
+  app.verifier.verify(&statement, &header, &proof)?;
 
-Verifier-only callers prepare the same key with rcs::programs::xmss::verifier().
-The public entry input is the batch length. Each public read-once cell holds
-one 32-byte public key and one 32-byte message, in that order, as eight
-little-endian words. Only the prover takes the signatures as inputs.
+Verifier-only callers prepare the same key with xmss_1_layer::verifier().
+The public entry argument is the signature count. Each read-once cell holds
+a 32-byte public key followed by a 32-byte message as eight little-endian
+words. The prover supplies a private 1,556-byte signature for each cell.
 
-The program has 20 components. The first 17 handle the batch, signature,
-Winternitz chains, authentication paths and formatting. Two sponge adapters
-turn their requests into ordinary calls to the twentieth component, Keccak-f.
-The short adapter accepts the expected two-word digest. The full adapter
-absorbs a rate block into a 25-lane state and passes the result to the next
-formatter. Both call the same permutation with all 25 input and output lanes.
+The 20 components share a single Keccak-f permutation. In order of execution,
 
-Signature flow
+  verify_batch, batch_next, batch_done walk the public rows.
+  verify_signature reads the row and the private u32 leaf index. It calls
+    wots_root on the message and requires path_next to return the public root.
+  wots_root hashes the public parameter, address, message and randomizer.
+    Its 128-bit digest supplies 64 two-bit digits, least significant first.
+  wots_block checks successive running digit sums and dispatches each chain
+    at its digit position. chain_0 through chain_3 advance to the endpoint.
+    A complete codeword sums to 133, so verification takes 64*3-133 = 59
+    chain steps for every valid message.
+  leaf_first, leaf_carry, leaf_plain and leaf_finish format consecutive
+    endpoint words into eight 17-lane sponge blocks. The four-word parameter
+    and address prefix goes in the first block. The last carries the six
+    remaining endpoints, one pending word and Keccak padding.
+  wots_done checks the final digit sum and consumes the last sponge state.
+  path_next orders the node and sibling using the current index bit, then
+    hashes the pair under the parent index and level. After 32 steps path_done
+    returns the root.
+  sponge_short and sponge_full both call keccak_f. There are 92 short hashes
+    (one message, 59 chain steps, 32 parents) and eight full sponge blocks.
 
-  verify_batch walks the read-once cells in order.
-  verify_signature checks the bottom WOTS signature on the message, follows its
-    authentication path, then checks the top signature on the resulting root.
-  wots_root computes the message digest. Eight wots_block calls check its
-    digits and checksum and stream the chain endpoints into the leaf sponge.
-  path_next orders the current node and sibling by the leaf index and hashes
-    them. path_done binds the last node to the expected root.
+The batch and signature witness kernels are compiled Rust emitted from the
+word DSL. Workers populate independent signatures in parallel and merge
+their frames in address order. The Keccak host calls the native permutation.
+Its frame holds 25 output lanes and 25 input lanes. Packing adds the private
+25-lane round-12 midpoint and can omit known-zero input lanes. The paired
+GKR checks both halves.
 
-Each of the two height-16 layers uses 58 two-bit WOTS+C chains with target digit
-sum 106. Each valid signature makes 136 chain, two message-digest, and 32 path
-permutations through the short adapter, plus 16 leaf-sponge permutations through
-the full adapter. This gives 186 calls independently of the message.
-
-The solver walks each signature in machine words. A native Keccak-f call
-supplies both the hash result and the input and output lanes for its proof
-frame. The Winternitz controller packs its eight block selectors and nine
-two-bit digits into one word, then packs eight running checksum bytes into
-another. Its ninth checksum becomes the next block's input. The circuit
-checks the selectors, each addition and the final target of 106.
-
-Workers return frames in signature order. Each permutation frame
-holds 25 expected output words followed by 25 input words. Packing adds the
-private 25-word round-12 midpoint, for 75 committed words per permutation.
-Both twelve-round halves are checked in one paired Keccak GKR.
-
-tests/fixtures/xmss contains the upstream verification vectors. The tests
-compare native and proof verification, including malformed inputs, and check
-that changing the public statement, midpoint or output invalidates a proof.
+xmss_legacy retains the previous two height-16 trees, 2,404-byte signatures
+and 186 permutations. Its upstream vectors are in tests/fixtures/xmss.
+The one-layer upstream answer and its eleven rejection cases, including
+both off-by-one codeword sums, are in tests/fixtures/xmss_1_layer.

@@ -6,7 +6,7 @@
 //! sumcheck folds every child’s carried openings and fresh obligations.
 //! The final receiver supplies the public rows to [`AggregateProgram::verify`].
 use crate::description::WordSource;
-use crate::programs::xmss::{self, Claim};
+use crate::programs::xmss_1_layer::{self as xmss, Claim};
 mod child;
 mod closing;
 mod common;
@@ -26,6 +26,8 @@ use crate::verifier::{Accumulator, BooleanBackend, Header, MatrixPair, Profile};
 use crate::{Component, Digest, E, Error, Program, Proof, Result, Statement, Verifier};
 
 const WIRES: usize = 11;
+/// The WHIR schedule embedded in the recursive child verifier.
+pub const CHILD_LOG_INV_RATE: usize = 2;
 
 /// The child proof is always interpreted under the same prepared application key.
 /// The public signature pairs remain in the statement's read-once memory.
@@ -108,7 +110,7 @@ fn read_output(key: &Verifier, st: &Statement) -> Result<MatrixPair> {
         || words[0] != st.read_once.len() as u64
         || words[0] > u64::from(u32::MAX)
         || words[1..5] != key.program_id().words()
-        || st.log_inv_rate != 1
+        || !matches!(st.log_inv_rate, 1 | 2)
         || !st.initial_ram.is_empty()
         || !st.final_ram.is_empty()
         || st.read_once.iter().any(|row| row.len() != 8)
@@ -173,10 +175,7 @@ impl AggregateProgram {
             boolean: BooleanBackend::Rmfe16,
             ..Default::default()
         };
-        let leaves = match backend {
-            field::Backend::Reference => xmss::program(),
-            field::Backend::Dsl => xmss::dsl::source()?,
-        };
+        let leaves = xmss::program()?;
         let initial = crate::verifier::Program::from_rcs(&leaves, profile)?;
         let mut shape = fold::Layout::from(&initial);
         let mut metadata = initial.components;

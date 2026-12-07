@@ -5,10 +5,10 @@ mod fixture;
 
 use lean_xmss::{LeanXmssPublicKey, LeanXmssSignature, PUB_KEY_SIZE, SIG_SIZE};
 use rcs::{
-    Proof, Statement,
+    Statement,
     programs::{
         aggregate::{AggregateProgram, NodeProof, Segment},
-        xmss::Claim,
+        xmss_1_layer::Claim,
     },
     verifier::Header,
 };
@@ -26,7 +26,7 @@ static ALLOCATOR: allocator::Jemalloc = allocator::Jemalloc;
 fn proof_id(node: &NodeProof) -> String {
     let mut hash = keccak256::Hasher::new();
     hash.update(&serde_json::to_vec(&(&node.statement, &node.header)).unwrap());
-    hash.update(&node.proof.to_bytes());
+    hash.update(&node.proof);
     hash.finalize()
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -36,15 +36,14 @@ fn proof_id(node: &NodeProof) -> String {
 fn save_node(dir: &Path, index: usize, node: &NodeProof) -> Result<(), Box<dyn Error>> {
     let metadata = serde_json::to_vec(&(&node.statement, &node.header))?;
     fs::write(dir.join(format!("{index}.json")), metadata)?;
-    fs::write(dir.join(format!("{index}.proof")), node.proof.to_bytes())?;
+    fs::write(dir.join(format!("{index}.proof")), &node.proof)?;
     Ok(())
 }
 
 fn load_node(dir: &Path, index: usize) -> Result<NodeProof, Box<dyn Error>> {
     let metadata = fs::read(dir.join(format!("{index}.json")))?;
     let (statement, header): (Statement, Header) = serde_json::from_slice(&metadata)?;
-    let bytes = fs::read(dir.join(format!("{index}.proof")))?;
-    let proof = Proof::from_bytes(&bytes).ok_or("invalid cached child proof")?;
+    let proof = fs::read(dir.join(format!("{index}.proof")))?;
     Ok(NodeProof {
         statement,
         header,
@@ -96,11 +95,13 @@ fn measure_node(
     app: &AggregateProgram,
     claims: &[Claim],
     segments: &[Segment<'_>],
+    log_inv_rate: u32,
 ) -> Result<(NodeProof, Times), Box<dyn Error>> {
     let start = Instant::now();
     let witness = app.prepare_children(claims, segments)?;
     let prepared = Instant::now();
-    let (statement, header, words) = app.pack_prepared(claims, witness)?;
+    let (mut statement, header, words) = app.pack_prepared(claims, witness)?;
+    statement.log_inv_rate = log_inv_rate;
     let packed = Instant::now();
     let word_count = words.len();
     let proof = app.verifier.prove_owned(&statement, &header, words)?;
@@ -176,11 +177,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             let singletons: Vec<_> = signatures.iter().map(Segment::Singleton).collect();
             let segments: Vec<_> = children.iter().map(Segment::Child).collect();
             // Warm both complete workloads before timing either one.
-            drop(app.prove(&leaf_claims, &singletons)?);
-            drop(app.prove(&claims, &segments)?);
+            drop(measure_node(&app, &leaf_claims, &singletons, 2)?);
+            drop(measure_node(&app, &claims, &segments, 1)?);
 
             std::thread::sleep(cooldown);
-            let (leaf, lt) = measure_node(&app, &leaf_claims, &singletons)?;
+            let (leaf, lt) = measure_node(&app, &leaf_claims, &singletons, 2)?;
             app.verify(&leaf_claims, &leaf)?;
             let leaf_id = proof_id(&leaf);
             assert_eq!(
@@ -190,7 +191,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             );
 
             std::thread::sleep(cooldown);
-            let (root, rt) = measure_node(&app, &claims, &segments)?;
+            let (root, rt) = measure_node(&app, &claims, &segments, 1)?;
             app.verify(&claims, &root)?;
             println!(
                 "{}",
@@ -198,7 +199,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     "offset": offset, "threads": threads, "leaf_ms": lt.total_ms,
                     "leaf_prepare_ms": lt.witness_ms, "leaf_pack_ms": lt.pack_ms, "leaf_prove_ms": lt.prove_ms,
                     "prepare_ms": rt.witness_ms, "root_pack_ms": rt.pack_ms, "root_prove_ms": rt.prove_ms, "root_ms": rt.total_ms,
-                    "leaf_words": lt.words, "root_words": rt.words,
+                    "leaf_words": lt.words, "root_words": rt.words, "leaf_bytes": leaf.proof.len(), "root_bytes": root.proof.len(),
                     "program_id": app.verifier.program_id().0, "leaf_log_inv_rate": leaf.statement.log_inv_rate,
                     "root_log_inv_rate": root.statement.log_inv_rate, "leaf_rows": leaf_claims.len(), "root_rows": claims.len(),
                     "leaf_id": leaf_id, "root_id": proof_id(&root),

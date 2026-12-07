@@ -15,7 +15,9 @@ pub mod verifier;
 
 pub use description::{Component, Program, Statement};
 pub use error::{Error, Result};
-pub use leanvm_verifier::{Digest, E, K, Proof};
+pub use leanvm_verifier::{Digest, E, K};
+/// LeanVM transcript bytes. Execution proofs append their level-zero row width in words.
+pub type Proof = Vec<u8>;
 pub use verifier::Verifier;
 
 /// Version of the source RCS program description.

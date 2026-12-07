@@ -72,7 +72,8 @@ fn exercise(program: AggregateProgram) {
             .is_err()
     );
     let mut altered = first.clone();
-    altered.proof.merkle_openings[0][0].siblings[0][0] ^= 1;
+    let merkle_byte = altered.proof.len() - 2;
+    altered.proof[merkle_byte] ^= 1;
     assert!(
         program
             .prove(

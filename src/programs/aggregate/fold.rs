@@ -345,7 +345,7 @@ impl Fold {
         struct Witness<'a> {
             fold: &'a Fold,
             records: &'a [Vec<Vec<u64>>],
-            proof: &'a crate::Proof,
+            scalars: &'a [crate::E],
             round: usize,
             frames: Vec<Vec<Vec<u64>>>,
             state: Vec<u64>,
@@ -360,8 +360,7 @@ impl Fold {
                     ROUND => {
                         let at = 2 * self.round;
                         self.round += 1;
-                        self.proof
-                            .stream
+                        self.scalars
                             .get(at..at + 2)
                             .ok_or(Error::Statement("fold round missing"))?
                             .iter()
@@ -389,10 +388,24 @@ impl Fold {
         iv[..4].copy_from_slice(&key);
         iv[4..8].copy_from_slice(&digest);
         keccak256::keccak_f(&mut iv);
+        // The fold is a scalar-only sumcheck with exactly two messages per round and two terminal values.
+        let (records_bytes, rest) = proof.as_chunks::<16>();
+        if !rest.is_empty() || records_bytes.len() != 2 * self.layout.tensor().max(DK) + 2 {
+            return Err(Error::Reduction("recursive fold stream length"));
+        }
+        let scalars: Vec<_> = records_bytes
+            .iter()
+            .map(|b| {
+                crate::E::new(
+                    u64::from_le_bytes(b[..8].try_into().unwrap()),
+                    u64::from_le_bytes(b[8..].try_into().unwrap()),
+                )
+            })
+            .collect();
         let mut v = Witness {
             fold: self,
             records: &records,
-            proof,
+            scalars: &scalars,
             round: 0,
             frames: vec![vec![]; verifier.program().components.len()],
             state: [&iv[16..], &seed, &[0; 6]].concat(),
@@ -412,9 +425,8 @@ impl Fold {
         let mut args = super::public_input(verifier.program_id(), 0, pair);
         args[0] = count;
         v.call(ROOT, &args)?;
-        if proof.stream.len() != 2 * v.round + 2
-            || !proof.merkle_openings.is_empty()
-            || proof.stream[2 * v.round..] != [pair.tensor.value, pair.keccak_value]
+        if scalars.len() != 2 * v.round + 2
+            || scalars[2 * v.round..] != [pair.tensor.value, pair.keccak_value]
         {
             return Err(Error::Reduction("recursive fold terminal stream"));
         }

@@ -11,7 +11,7 @@ mod leanvm;
 #[path = "support/profile.rs"]
 mod profile;
 
-use rcs::programs::xmss::XmssProgram;
+use rcs::programs::xmss_1_layer::XmssProgram;
 use serde_json::json;
 use std::time::Instant;
 
@@ -52,17 +52,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("unknown backend {backend}").into());
     }
     let pairs = if known_answers {
-        assert!(count <= 3);
-        assert_eq!(fixture_offset, 0);
-        [
-            "verify_valid_known_answer",
-            "verify_valid_second_tree",
-            "verify_valid_last_leaf",
-        ]
-        .into_iter()
-        .take(count)
-        .map(fixture::fixture)
-        .collect()
+        assert_eq!(
+            (count, fixture_offset),
+            (1, 0),
+            "one upstream known-answer vector"
+        );
+        vec![fixture::known_answer()]
     } else {
         fixture::batch_from(fixture_offset, count)
     };
@@ -100,10 +95,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let start = Instant::now();
         let proof = model.verifier.prove_owned(&statement, &header, words)?;
         let prove_ms = start.elapsed().as_secs_f64() * 1000.;
-        let bytes = proof.to_bytes();
+        let bytes = &proof;
         if let Some(expected) = &verified_bytes {
             assert_eq!(
-                expected, &bytes,
+                expected, bytes,
                 "repeated proof differs from verified warmup"
             );
             samples.push(
@@ -116,7 +111,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             layout["proof_bytes"] = json!(bytes.len());
             layout["proof_hash"] = json!(keccak256::hash(&bytes));
             layout["verified"] = json!(true);
-            verified_bytes = Some(bytes);
+            verified_bytes = Some(proof);
         }
     }
     println!(

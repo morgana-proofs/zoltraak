@@ -63,14 +63,8 @@ impl Verifier {
         };
         stack.resize(written, 0);
         let stack: Vec<_> = stack.into_iter().map(F64).collect();
-        let (commitment, committed) = tracing::info_span!("Tiled commitment").in_scope(|| {
-            pcs::whir::commit(
-                &stack,
-                s.stack,
-                leanvm_verifier::INITIAL_FOLDING_FACTOR,
-                rate,
-            )
-        });
+        let (commitment, committed) = tracing::info_span!("Tiled commitment")
+            .in_scope(|| pcs::whir::commit(&stack, s.stack, rate));
         let mut ps = ProverState::new(self.id.words(), header.digest(st).words());
         ps.add_root(&commitment.root);
         let ood = pcs::ood::ood_sample(&mut ps, &stack, s.stack);
@@ -83,7 +77,7 @@ impl Verifier {
         drop(parts);
         let ring = tracing::info_span!("Initial tiling")
             .in_scope(|| tiles::claims(&mut ps, &s, &stack[..live], &r, endpoints.as_ref()));
-        let config = pcs::whir::config_for_rate(s.stack, rate).unwrap();
+        let config = leanvm_verifier::derive_config(s.stack, rate).unwrap();
         tracing::info_span!("Tiled PCS opening").in_scope(|| {
             pcs::stack_open::open_batch_mixed_whir_stacked(
                 &mut ps,
@@ -95,7 +89,10 @@ impl Verifier {
                 &ring,
             )
         });
-        Ok(ps.into_proof())
+        let mut proof = ps.into_proof();
+        let lanes = written >> (s.stack - leanvm_verifier::INITIAL_FOLDING_FACTOR);
+        proof.push(u8::try_from(lanes).expect("WHIR level zero has 64 lanes"));
+        Ok(proof)
     }
 }
 

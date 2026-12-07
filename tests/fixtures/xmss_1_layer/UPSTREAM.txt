@@ -1,0 +1,3 @@
+leanEthereum/leanVM at 2af6d8f490ec198bed25d87948c89bd896b87832
+crates/lean_xmss/tests/lean_xmss/{known_answer.hex,known_answer_rejects.hex}
+The valid message is m[i] = 7*i + 3, from crates/lean_xmss/src/scheme.rs.

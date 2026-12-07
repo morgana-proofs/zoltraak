@@ -40,7 +40,9 @@ impl AggregateProgram {
         if self.backend == field::Backend::Dsl
             && self.verifier.program_id().0 != zoltraak_witness::recursive::PROGRAM_ID
         {
-            return Err(Error::Description("compiled recursive witness program is stale".into()));
+            return Err(Error::Description(
+                "compiled recursive witness program is stale".into(),
+            ));
         }
         let n = u32::try_from(pairs.len())
             .map_err(|_| Error::Statement("too many aggregate signature rows"))?;
@@ -192,7 +194,7 @@ impl AggregateProgram {
             read_once: pairs.iter().map(Claim::words).collect(),
             initial_ram: vec![],
             final_ram: vec![],
-            log_inv_rate: 1,
+            log_inv_rate: CHILD_LOG_INV_RATE as u32,
             counts: frames
                 .iter()
                 .map(|rows| {

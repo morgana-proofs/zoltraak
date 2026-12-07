@@ -2,44 +2,7 @@ use crate::Program;
 use crate::compiler::{ComponentBuilder as Builder, Word};
 use crate::description::{AffineBit, Component, WordSource};
 
-pub(super) const ROOT: usize = 0;
-pub(super) const BATCH: usize = 1;
-pub(super) const BATCH_DONE: usize = 2;
-pub(super) const VERIFY: usize = 3;
-pub(super) const CHAIN: usize = 4;
-pub(super) const WOTS: usize = 8;
-pub(super) const WOTS_BLOCK: usize = 9;
-pub(super) const WOTS_DONE: usize = 10;
-pub(super) const PATH: usize = 11;
-pub(super) const PATH_DONE: usize = 12;
-pub(super) const FIRST: usize = 13;
-pub(super) const CARRY: usize = 14;
-pub(super) const PLAIN: usize = 15;
-pub(super) const FINISH: usize = 16;
-pub(super) const SHORT: usize = 17;
-pub(super) const FULL: usize = 18;
-pub(super) const PERMUTATION: usize = 19;
-
-// Each block supplies the next 17 rate words of the WOTS leaf hash. The first
-// rate block also contains the four-word prefix; alternate blocks carry one
-// endpoint word left over from a pair. Block seven contains only the padding.
-pub(super) const CHAIN_STARTS: [usize; 8] = [0, 7, 15, 24, 32, 41, 49, 58];
-pub(super) const CHAIN_COUNTS: [usize; 8] = [7, 8, 9, 8, 9, 8, 9, 0];
-pub(super) const FORMATTERS: [usize; 8] = [FIRST, CARRY, PLAIN, CARRY, PLAIN, CARRY, PLAIN, FINISH];
-pub(super) const fn block_successor(block: usize) -> usize {
-    if block + 1 == FORMATTERS.len() {
-        WOTS_DONE
-    } else {
-        WOTS_BLOCK
-    }
-}
-pub(super) const fn sponge_return(block: usize) -> usize {
-    if block + 1 == FORMATTERS.len() {
-        WOTS_DONE
-    } else {
-        FULL
-    }
-}
+pub(super) use super::super::xmss_dsl::layout::*;
 
 fn bits(word: Word) -> impl Iterator<Item = AffineBit> {
     (0..64).map(move |i| word.bits().bit(i))

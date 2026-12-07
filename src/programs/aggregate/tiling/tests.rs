@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Statement, Verifier, dsl, programs::xmss, verifier};
+use crate::{Statement, Verifier, dsl, programs::xmss_1_layer as xmss, verifier};
 
 #[test]
 fn heap_address_is_bound_to_the_aligned_suffix() {
@@ -53,7 +53,7 @@ fn heap_address_is_bound_to_the_aligned_suffix() {
 #[test]
 fn inline_cell_counters_must_advance_without_wraparound() {
     let program =
-        verifier::Program::from_rcs(&xmss::dsl::source().unwrap(), Default::default()).unwrap();
+        verifier::Program::from_rcs(&xmss::program().unwrap(), Default::default()).unwrap();
     let Definition::Word { inputs, body, .. } =
         tile::definition(Layout::from(&program), tile::Kind::Word)
     else {

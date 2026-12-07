@@ -2,7 +2,7 @@ use super::circuit as c;
 use super::{Claim, XmssProgram};
 use crate::verifier::{Header, pack_frames};
 use crate::{Error, Result, Statement};
-use lean_xmss::{LeanXmssSignature, internals as native};
+use lean_xmss_legacy::{LeanXmssSignature, internals as native};
 
 type Digest = [u64; 2];
 type State = [u64; 25];
@@ -400,17 +400,6 @@ impl Solver {
             .concat(),
         );
     }
-}
-
-/// Populate only the signature subtree, at its actual public address in a parent.
-pub(in crate::programs) fn signature_frames(
-    address: usize,
-    claim: &Claim,
-    signature: &LeanXmssSignature,
-) -> Vec<Vec<Vec<u64>>> {
-    let mut w = Solver::new();
-    w.verify(address, claim, signature);
-    w.frames
 }
 
 // The batch adder stores its 32-bit result and the carry out of each bit.

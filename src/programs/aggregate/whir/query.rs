@@ -148,13 +148,12 @@ impl Opening {
     pub(super) fn batch(
         &self,
         out: &mut [Vec<Vec<u64>>],
-        node: &super::super::NodeProof,
+        paths: &[leanvm_verifier::MerklePath],
         level: &crate::verifier::whir_trace::Level,
         ctx: &[u64],
     ) -> crate::Result<Vec<u64>> {
         let ext = ctx[6] != 0;
         let kind = Kind::select(ext, ctx[5] != 0, ctx[3] as usize);
-        let paths = &node.proof.merkle_openings[ctx[1] as usize];
         let mut rows = Vec::with_capacity(level.queries.len());
         for (&index, path) in level.queries.iter().zip(paths) {
             let mut values: Vec<E> = if ext {
@@ -209,7 +208,11 @@ mod tests {
     #[test]
     fn query_groups_cover_the_pinned_ladder_and_match_native_weights() {
         for stack in MIN..=D {
-            let config = leanvm_verifier::derive_config(stack, 1).unwrap();
+            let config = leanvm_verifier::derive_config(
+                stack,
+                crate::programs::aggregate::CHILD_LOG_INV_RATE,
+            )
+            .unwrap();
             let mut mu = stack;
             for (i, &folds) in config.folds.iter().enumerate() {
                 mu -= folds;

@@ -8,7 +8,7 @@ mod fixture;
 #[path = "support/profile.rs"]
 mod profile;
 
-use rcs::programs::xmss::{COMPONENT_NAMES, XmssProgram};
+use rcs::programs::xmss_1_layer::{COMPONENT_NAMES, XmssProgram};
 use serde_json::json;
 use std::time::Instant;
 
@@ -35,9 +35,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let committed_words = words.len();
     let proof = model.verifier.prove_owned(&statement, &header, words)?;
     let started = Instant::now();
-    let verifier = rcs::programs::xmss::verifier()?;
+    let verifier = rcs::programs::xmss_1_layer::verifier()?;
     let prepare_verifier_ms = started.elapsed().as_secs_f64() * 1000.;
-    let bytes = proof.to_bytes();
+    let bytes = &proof;
     let hash = keccak256::hash(&bytes);
 
     // Warm both modes, including tracing callsite registration, outside samples.

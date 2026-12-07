@@ -1,4 +1,4 @@
-use super::super::circuit::*;
+use super::layout::*;
 use crate::dsl::{Bit, Builder, Definition, External, Program, Word};
 
 // Full sponge states travel directly between rate blocks. Only the token and
@@ -38,7 +38,7 @@ fn field(b: &mut Builder, w: Word, from: u8, n: u8, to: u8) -> Word {
     let v = b.slice(w, from, n);
     b.rotate_left(v, to.into())
 }
-fn header(b: &mut Builder, ctx: Word, kind: u64) -> Word {
+fn header(b: &mut Builder, ctx: Word, kind: u64, single: bool) -> Word {
     let epoch = b.slice(ctx, 0, 32);
     let layer = field(b, ctx, 32, 1, 37);
     let base = b.xor(epoch, Word::constant(kind << 38));
@@ -51,7 +51,7 @@ fn header(b: &mut Builder, ctx: Word, kind: u64) -> Word {
             b.xor(v, position)
         }
         3 => {
-            let level = field(b, ctx, 33, 5, 32);
+            let level = field(b, ctx, 33, if single { 6 } else { 5 }, 32);
             b.xor(base, level)
         }
         12 => {
@@ -93,13 +93,23 @@ fn batch(done: bool) -> Definition {
     }
     b.finish(&[])
 }
-fn verify() -> Definition {
+fn verify(single: bool) -> Definition {
     let mut b = Builder::new(1);
     let [addr] = inputs(&b);
     let pubrow: [Word; 8] = advise(&mut b, "public row", &[addr]);
     b.receive(2, &[&[addr][..], &pubrow].concat());
     let [index] = advise(&mut b, "leaf index", &[]);
     b.assert_unsigned(index, 32);
+    if single {
+        let pp = &pubrow[2..4];
+        let leaf = invoke::<2>(
+            &mut b,
+            id(WOTS),
+            &[&[addr][..], pp, &[index], &pubrow[4..]].concat(),
+        );
+        b.assert_call(id(PATH), &[pp, &[index], &leaf].concat(), &pubrow[..2]);
+        return b.finish(&[]);
+    }
     let top_epoch = b.slice(index, 16, 16);
     let top = b.xor(top_epoch, Word::constant(1 << 32));
     let pp = &pubrow[2..4];
@@ -120,7 +130,7 @@ fn verify() -> Definition {
     }
     b.finish(&[])
 }
-fn chain(position: usize) -> Definition {
+fn chain(position: usize, single: bool) -> Definition {
     let mut b = Builder::new(5);
     let [pp0, pp1, ctx, x, y] = inputs(&b);
     b.assert_unsigned(ctx, 41);
@@ -129,7 +139,7 @@ fn chain(position: usize) -> Definition {
     if position == 3 {
         return b.finish(&[x, y]);
     }
-    let h = header(&mut b, ctx, 1);
+    let h = header(&mut b, ctx, 1, single);
     let value = short(&mut b, &[pp0, pp1], h, [x, y, Z, Z, ONE, Z]);
     let low = b.slice(ctx, 0, 39);
     let next = b.xor(low, Word::constant(((position + 1) as u64) << 39));
@@ -140,24 +150,30 @@ fn chain(position: usize) -> Definition {
     );
     b.finish(&end)
 }
-fn wots() -> Definition {
+fn wots(single: bool) -> Definition {
     let mut b = Builder::new(8);
     let [addr, pp0, pp1, ctx, m0, m1, m2, m3] = inputs(&b);
     b.assert_unsigned(addr, 32);
-    b.assert_unsigned(ctx, 33);
+    b.assert_unsigned(ctx, if single { 32 } else { 33 });
     let [r0, r1] = advise(&mut b, "randomizer", &[ctx]);
     let layer = ctx.bit(32);
-    let lanes = [
-        m0,
-        m1,
-        select(&mut b, layer, r0, m2),
-        select(&mut b, layer, r1, m3),
-        select(&mut b, layer, ONE, r0),
-        select(&mut b, layer, Z, r1),
-    ];
-    let h = header(&mut b, ctx, 12);
+    let lanes = if single {
+        [m0, m1, m2, m3, r0, r1]
+    } else {
+        [
+            m0,
+            m1,
+            select(&mut b, layer, r0, m2),
+            select(&mut b, layer, r1, m3),
+            select(&mut b, layer, ONE, r0),
+            select(&mut b, layer, Z, r1),
+        ]
+    };
+    let h = header(&mut b, ctx, 12, single);
     let digest = short(&mut b, &[pp0, pp1], h, lanes);
-    b.assert_unsigned(digest[1], 52);
+    if !single {
+        b.assert_unsigned(digest[1], 52);
+    }
     let addr = b.rotate_left(addr, 5);
     let layer = field(&mut b, ctx, 32, 1, 4);
     let token = b.xor(addr, layer);
@@ -168,13 +184,14 @@ fn wots() -> Definition {
     );
     b.finish(&leaf)
 }
-fn wots_block() -> Definition {
+fn wots_block(single: bool) -> Definition {
     let mut b = Builder::new(8);
     let [token, pp0, pp1, ctx, lo, hi, in_sum, pending] = inputs(&b);
     b.assert_bit_eq(token.bit(3), Z.bit(0));
     let block = b.slice(token, 0, 3);
     let sel = b.decode(block, 3);
-    let mask = b.lookup(sel, &CHAIN_COUNTS.map(|n| (1u64 << (2 * n)) - 1));
+    let counts = if single { SINGLE_COUNTS } else { CHAIN_COUNTS };
+    let mask = b.lookup(sel, &counts.map(|n| (1u64 << (2 * n)) - 1));
     let digits = b.and(lo, mask);
     let disabled = b.xor(mask, Word::constant((1 << 18) - 1));
     let positions = b.xor(digits, disabled);
@@ -203,11 +220,11 @@ fn wots_block() -> Definition {
             &[pp0, pp1, c, start[0], start[1]],
         ));
     }
-    let shift = b.lookup(sel, &CHAIN_COUNTS.map(|n| 2 * n as u64));
+    let shift = b.lookup(sel, &counts.map(|n| 2 * n as u64));
     let [next_lo, next_hi] = advise(&mut b, "shift digest", &[lo, hi, shift]);
-    for n in [0u8, 14, 16, 18] {
+    for n in [if single { 12u8 } else { 0 }, 14, 16, 18] {
         let active = b
-            .lookup(sel, &CHAIN_COUNTS.map(|k| u64::from(2 * k == n as usize)))
+            .lookup(sel, &counts.map(|k| u64::from(2 * k == n as usize)))
             .bit(0);
         let low = b.slice(lo, n, 64 - n);
         let high = if n == 0 {
@@ -266,25 +283,26 @@ fn wots_block() -> Definition {
     );
     b.finish(&leaf)
 }
-fn wots_done() -> Definition {
+fn wots_done(single: bool) -> Definition {
     let mut b = Builder::new(8);
     let [token, _, _, _, lo, hi, sum, _] = inputs(&b);
     let block = b.slice(token, 0, 4);
     eq(&mut b, block, id(8));
     eq(&mut b, lo, Z);
     eq(&mut b, hi, Z);
-    eq(&mut b, sum, id(106));
+    eq(&mut b, sum, id(if single { 133 } else { 106 }));
     let state: [Word; 25] = advise(&mut b, "sponge state", &[token]);
     b.receive(STATE, &[&[id(WOTS_DONE), token][..], &state].concat());
     b.finish(&state[..2])
 }
-fn path(done: bool) -> Definition {
+fn path(done: bool, single: bool) -> Definition {
     let mut b = Builder::new(5);
     let [pp0, pp1, ctx, x, y] = inputs(&b);
-    b.assert_unsigned(ctx, if done { 38 } else { 37 });
-    let level = b.slice(ctx, 33, 5);
+    let height_bit = if single { 5 } else { 4 };
+    b.assert_unsigned(ctx, 33 + height_bit + u8::from(done));
+    let level = b.slice(ctx, 33, height_bit + 1);
     if done {
-        eq(&mut b, level, id(16));
+        eq(&mut b, level, id(1 << height_bit));
         return b.finish(&[x, y]);
     }
     let sib: [Word; 2] = advise(&mut b, "sibling", &[ctx]);
@@ -297,24 +315,24 @@ fn path(done: bool) -> Definition {
         right[i] = b.xor(right[i], mask);
     }
     let level = b.add32(level, ONE);
-    b.assert_unsigned(level, 5);
+    b.assert_unsigned(level, height_bit + 1);
     let epoch = b.slice(ctx, 1, 31);
     let layer = field(&mut b, ctx, 32, 1, 32);
     let next = b.xor(epoch, layer);
     let level_bits = b.rotate_left(level, 33);
     let next = b.xor(next, level_bits);
-    let h = header(&mut b, next, 3);
+    let h = header(&mut b, next, 3, single);
     let v = short(
         &mut b,
         &[pp0, pp1],
         h,
         [left[0], left[1], right[0], right[1], ONE, Z],
     );
-    let target = select(&mut b, level.bit(4), id(PATH_DONE), id(PATH));
+    let target = select(&mut b, level.bit(height_bit), id(PATH_DONE), id(PATH));
     let root = invoke::<2>(&mut b, target, &[pp0, pp1, next, v[0], v[1]]);
     b.finish(&root)
 }
-fn formatter(kind: usize) -> Definition {
+fn formatter(kind: usize, single: bool) -> Definition {
     let mut b = Builder::new(25);
     let w: [Word; 25] = inputs(&b);
     let mut rate = [Z; 17];
@@ -334,7 +352,12 @@ fn formatter(kind: usize) -> Definition {
         PLAIN => rate.copy_from_slice(&w[7..24]),
         FINISH => {
             rate[0] = w[6];
-            rate[1] = ONE;
+            if single {
+                rate[1..13].copy_from_slice(&w[7..19]);
+                rate[13] = ONE;
+            } else {
+                rate[1] = ONE;
+            }
             rate[16] = Word::constant(1 << 63);
         }
         _ => unreachable!(),
@@ -342,13 +365,17 @@ fn formatter(kind: usize) -> Definition {
     invoke::<0>(&mut b, id(FULL), &[&[w[2], w[0], w[1]][..], &rate].concat());
     b.finish(&[])
 }
-fn sponge_short() -> Definition {
+fn sponge_short(single: bool) -> Definition {
     let mut b = Builder::new(9);
     let w: [Word; 9] = inputs(&b);
     let mut lanes = [Z; 25];
     lanes[..2].copy_from_slice(&w[..2]);
-    let lo = b.slice(w[2], 0, 37);
-    let hi = field(&mut b, w[2], 37, 8, 55);
+    let lo = b.slice(w[2], 0, if single { 38 } else { 37 });
+    let hi = if single {
+        field(&mut b, w[2], 38, 7, 56)
+    } else {
+        field(&mut b, w[2], 37, 8, 55)
+    };
     lanes[2] = b.xor(lo, hi);
     lanes[4..10].copy_from_slice(&w[3..]);
     let ordinal = b.slice(w[2], 45, 6);
@@ -371,12 +398,18 @@ fn sponge_full() -> Definition {
     b.send(STATE, &[&[w[0], w[2]][..], &out].concat());
     b.finish(&[])
 }
-pub(super) fn build() -> crate::Result<Program> {
-    let mut definitions = vec![entry(), batch(false), batch(true), verify()];
-    definitions.extend((0..4).map(chain));
-    definitions.extend([wots(), wots_block(), wots_done(), path(false), path(true)]);
-    definitions.extend((FIRST..=FINISH).map(formatter));
-    definitions.extend([sponge_short(), sponge_full()]);
+pub(super) fn build(single: bool) -> crate::Result<Program> {
+    let mut definitions = vec![entry(), batch(false), batch(true), verify(single)];
+    definitions.extend((0..4).map(|pos| chain(pos, single)));
+    definitions.extend([
+        wots(single),
+        wots_block(single),
+        wots_done(single),
+        path(false, single),
+        path(true, single),
+    ]);
+    definitions.extend((FIRST..=FINISH).map(|kind| formatter(kind, single)));
+    definitions.extend([sponge_short(single), sponge_full()]);
     let keccak = External {
         component: crate::programs::keccak::callable_permutation(PERMUTATION),
         inputs: 25,

@@ -1,7 +1,7 @@
 //! Compare two parents aggregating the same ordered set of 16 XMSS statements.
 //! Arguments are thread count, measured repeat count and fixture offset.
 #[allow(dead_code)]
-#[path = "support/xmss_fixture.rs"]
+#[path = "../support/xmss_fixture.rs"]
 mod fixture;
 
 use lean_xmss::{LeanXmssPublicKey, LeanXmssSignature};
@@ -44,9 +44,13 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn main() {
+pub fn run(
+    reference: impl FnOnce() -> rcs::Result<AggregateProgram>,
+    dsl: impl FnOnce() -> rcs::Result<AggregateProgram>,
+    definition: impl FnOnce() -> rcs::Result<AggregateProgram>,
+) {
     if std::env::args().nth(1).as_deref() == Some("--emit-rust") {
-        print!("{}", AggregateProgram::new_dsl().unwrap().recursive_witness_source().unwrap());
+        print!("{}", definition().unwrap().recursive_witness_source().unwrap());
         return;
     }
     let mut args = std::env::args()
@@ -61,8 +65,8 @@ fn main() {
     batch.sort_by_key(|(c, _)| (LeanXmssPublicKey::from_bytes(&c.public_key), c.message));
     let (pairs, signatures): (Vec<_>, Vec<_>) = batch.into_iter().unzip();
     let apps = [
-        ("reference", AggregateProgram::new().unwrap()),
-        ("dsl", AggregateProgram::new_dsl().unwrap()),
+        ("reference", reference().unwrap()),
+        ("dsl", dsl().unwrap()),
     ];
     for (name, app) in &apps {
         let p = app.verifier.program();

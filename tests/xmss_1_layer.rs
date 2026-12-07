@@ -1,14 +1,16 @@
 #![cfg(feature = "prover")]
 #[path = "../examples/support/xmss_fixture.rs"]
 mod fixture;
+#[path = "../examples/programs/mod.rs"]
+mod programs;
 
 use lean_xmss::{LeanXmssPublicKey, LeanXmssSignature};
-use rcs::programs::xmss_1_layer::{Claim, XmssProgram};
+use rcs::programs::xmss_1_layer::Claim;
 
 #[test]
 fn compiled_frames_match_upstream_v3() {
     parallel::set_num_threads(2);
-    let app = XmssProgram::new().unwrap();
+    let app = programs::xmss_single::program().unwrap();
     assert_eq!(
         app.signature_witness_source().unwrap(),
         include_str!("../witness/src/xmss_1_layer.rs")
@@ -18,16 +20,15 @@ fn compiled_frames_match_upstream_v3() {
         include_str!("../witness/src/xmss_batch.rs")
     );
     let (claims, sigs): (Vec<_>, Vec<_>) = fixture::batch_from(3, 3).into_iter().unzip();
+    let grouped = app.prepare_grouped().unwrap();
     for n in [0, 1, 3] {
         let (st, frames) = app.solve_frames(&claims[..n], &sigs[..n]).unwrap();
         assert_eq!(st.counts.last().copied(), Some(100 * n as u32));
         assert_eq!(frames.last().map(Vec::len), Some(100 * n));
-        #[cfg(feature = "bench")]
-        assert_eq!(
-            (st, frames),
-            app.solve_frames_interpreted(&claims[..n], &sigs[..n])
-                .unwrap()
-        );
+        let interpreted = app.solve_frames_interpreted(&claims[..n], &sigs[..n]).unwrap();
+        let scheduled = grouped.solve_frames(&claims[..n], &sigs[..n]).unwrap();
+        assert_eq!(interpreted, scheduled);
+        assert_eq!((st, frames), scheduled);
     }
     let (claim, sig) = fixture::known_answer();
     let check = |claim: Claim, sig: LeanXmssSignature, expected: bool, name: &str| {

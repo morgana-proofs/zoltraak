@@ -1,6 +1,6 @@
 //! Shared driver for scripts/bench_aggregate.py.
 #[allow(dead_code)]
-#[path = "support/xmss_fixture.rs"]
+#[path = "../support/xmss_fixture.rs"]
 mod fixture;
 
 use lean_xmss::{LeanXmssPublicKey, LeanXmssSignature, PUB_KEY_SIZE, SIG_SIZE};
@@ -123,7 +123,7 @@ fn measure_node(
     ))
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
+pub fn run(build: impl FnOnce() -> rcs::Result<AggregateProgram>) -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let (required, records) = match args.as_slice() {
         [required @ .., path] if required.len() == 6 => (required, Some(Path::new(path))),
@@ -148,7 +148,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let dir = Path::new(cache);
     parallel::set_num_threads(threads);
     parallel::init();
-    let app = AggregateProgram::new_dsl()?;
+    let app = build()?;
 
     match mode.as_str() {
         "stage" => {

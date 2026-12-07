@@ -11,6 +11,8 @@ use crate::{
 use WordSource::{Constant as C, Witness as W};
 #[cfg(feature = "prover")]
 pub(super) use assembly::{Kernel, run_compiled};
+#[cfg(feature = "prover")]
+pub use assembly::{RecursiveHost, RecursiveKernel};
 pub(super) use assembly::{Assembly, Backend, Definition, Linked, linked_kernel};
 #[cfg(feature = "prover")]
 pub(super) use reference::Request;

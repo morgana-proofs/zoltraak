@@ -1,4 +1,5 @@
 //! Link the fixed recursive call graph before compiling its staged witness kernels.
+use crate::{literal_id, programs::xmss_dsl::circuit::{self as components, REGISTRY}};
 use super::reference;
 use crate::{Component, Program, Result, dsl};
 #[cfg(feature = "prover")]
@@ -40,6 +41,8 @@ pub(in crate::programs::aggregate) struct Plan {
     pub(super) kernel: dsl::Kernel,
     #[cfg(feature = "prover")]
     sends: Vec<Tuple>,
+    #[cfg(feature = "prover")]
+    pub runner: OnceLock<RecursiveKernel>,
 }
 #[cfg_attr(not(feature = "prover"), allow(dead_code))]
 pub(in crate::programs::aggregate) enum Kernel {
@@ -61,7 +64,7 @@ impl Assembly {
     pub fn new(p: Program, mode: Backend) -> Self {
         let mut signatures = vec![None; p.components.len()];
         signatures[super::super::partition::PERM] = Some((25, 25));
-        signatures[crate::programs::xmss_1_layer::VERIFY_SIGNATURE] = Some((1, 0));
+        signatures[literal_id!(REGISTRY; components::verify)] = Some((1, 0));
         Self {
             mode,
             components: p.components.into_iter().map(Item::Raw).collect(),
@@ -126,6 +129,8 @@ impl Assembly {
                             kernel: compiled.kernel,
                             #[cfg(feature = "prover")]
                             sends,
+                            #[cfg(feature = "prover")]
+                            runner: OnceLock::new(),
                         })
                         .is_ok(),
                         "recursive kernel linked twice"
@@ -203,7 +208,9 @@ impl Kernel {
                 Ok((Frame(frame), values))
             }
             Self::Word(k) => {
-                let (frame, values) = run_compiled(linked_kernel(k), args, advice, solve)?;
+                let plan = k.get().expect("linked recursive kernel");
+                let run = plan.runner.get().ok_or(Error::Statement("recursive witness kernels are not attached"))?;
+                let (frame, values) = run_compiled(*run, &plan.kernel, args, advice, solve)?;
                 Ok((Frame(frame), values))
             }
         }
@@ -212,6 +219,7 @@ impl Kernel {
 
 #[cfg(feature = "prover")]
 pub(in crate::programs::aggregate) fn run_compiled(
+    run: RecursiveKernel,
     kernel: &dsl::Kernel,
     args: &[u64],
     advice: &[u64],
@@ -223,7 +231,7 @@ pub(in crate::programs::aggregate) fn run_compiled(
         solve: RequestHandler::new(&mut solve),
         frame: None,
     };
-    let outputs = zoltraak_witness::recursive::run(id, &mut host, args)?;
+    let outputs = run(id, &mut host, args)?;
     if !host.advice.is_empty() {
         return Err(Error::Statement("unconsumed recursive component advice"));
     }
@@ -232,11 +240,14 @@ pub(in crate::programs::aggregate) fn run_compiled(
 }
 
 #[cfg(feature = "prover")]
-struct RecursiveHost<'a> {
+pub struct RecursiveHost<'a> {
     advice: &'a [u64],
     solve: RequestHandler<'a>,
     frame: Option<Vec<u64>>,
 }
+
+#[cfg(feature = "prover")]
+pub type RecursiveKernel = fn(u32, &mut RecursiveHost<'_>, &[u64]) -> Result<Vec<u64>>;
 
 /// A scoped callback ABI for the existing host coordinators. Its concrete
 /// type lets all callers share one copy of each generated kernel.
@@ -273,7 +284,7 @@ impl<'a> RequestHandler<'a> {
 }
 
 #[cfg(feature = "prover")]
-impl zoltraak_witness::NativeHost for RecursiveHost<'_> {
+impl zoltraak_witness_runtime::NativeHost for RecursiveHost<'_> {
     type Error = Error;
 
     fn advice(&mut self, _: u32, site: &'static str, context: &[u64], out: &mut [u64]) -> Result<()> {

@@ -2,10 +2,12 @@ use super::{
     Bit, Builder, Continuation, Definition, Instruction, Kernel, Request, Source, Stage, Word,
 };
 use crate::{Error, Result};
+use super::native::NativeDefinition;
 
 pub struct Program {
     pub source: crate::Program,
-    kernels: Vec<Kernel>,
+    kernels: Vec<Option<Kernel>>,
+    pub(super) natives: Vec<(u32, NativeDefinition)>,
 }
 
 pub struct Execution {
@@ -21,6 +23,12 @@ pub struct External {
     pub outputs: usize,
 }
 
+pub(super) enum LinkComponent {
+    Dsl(Definition),
+    Native(NativeDefinition),
+    External(External),
+}
+
 impl Program {
     /// Logical component IDs are positions in `definitions`.
     pub fn compile(entry: u32, definitions: Vec<Definition>) -> Result<Self> {
@@ -32,35 +40,69 @@ impl Program {
         definitions: Vec<Definition>,
         externals: Vec<External>,
     ) -> Result<Self> {
-        let count = definitions.len();
-        if entry as usize >= count {
+        Self::link(
+            entry,
+            definitions.into_iter().map(LinkComponent::Dsl)
+                .chain(externals.into_iter().map(LinkComponent::External))
+                .collect(),
+        )
+    }
+
+    pub(super) fn link(entry: u32, entries: Vec<LinkComponent>) -> Result<Self> {
+        if !matches!(entries.get(entry as usize), Some(LinkComponent::Dsl(_) | LinkComponent::Native(_))) {
             return Err(Error::Description("unknown DSL entry component".into()));
         }
-        let signatures: Vec<_> = definitions
+        let signatures: Vec<_> = entries
             .iter()
-            .map(|d| d.callable.then_some((d.body.inputs, d.outputs.len())))
-            .chain(externals.iter().map(|e| Some((e.inputs, e.outputs))))
+            .map(|entry| match entry {
+                LinkComponent::Dsl(d) => d.callable.then_some((d.body.inputs, d.outputs.len())),
+                LinkComponent::Native(n) => Some(n.signature()),
+                LinkComponent::External(e) => Some((e.inputs, e.outputs)),
+            })
             .collect();
-        let mut components = Vec::with_capacity(count);
-        let mut kernels = Vec::with_capacity(count);
-        for (id, def) in definitions.into_iter().enumerate() {
-            let compiled = def.compile(id as u32, &signatures)?;
-            components.push(compiled.component);
-            kernels.push(compiled.kernel);
+        let mut components = Vec::with_capacity(entries.len());
+        let mut kernels = Vec::with_capacity(entries.len());
+        let mut natives = Vec::new();
+        for (id, entry) in entries.into_iter().enumerate() {
+            match entry {
+                LinkComponent::Dsl(def) => {
+                    let compiled = def.compile(id as u32, &signatures)?;
+                    components.push(compiled.component);
+                    kernels.push(Some(compiled.kernel));
+                }
+                LinkComponent::Native(native) => {
+                    components.push(native.component(id as u32)?);
+                    natives.push((id as u32, native));
+                    kernels.push(None);
+                }
+                LinkComponent::External(external) => {
+                    components.push(external.component);
+                    kernels.push(None);
+                }
+            }
         }
-        components.extend(externals.into_iter().map(|e| e.component));
         let source = crate::Program {
             version: crate::PROTOCOL_VERSION,
             entry,
             components,
         };
         source.validate()?;
-        Ok(Self { source, kernels })
+        Ok(Self { source, kernels, natives })
     }
     pub fn kernel(&self, id: u32) -> Result<&Kernel> {
         self.kernels
             .get(id as usize)
+            .and_then(Option::as_ref)
             .ok_or(Error::Statement("unknown DSL component"))
+    }
+
+    pub(crate) fn run_native(&self, id: u32, arguments: &[u64]) -> Result<Option<super::Finished>> {
+        let Some((_, native)) = self.natives.iter().find(|(target, _)| *target == id) else {
+            return Ok(None);
+        };
+        let frame = (native.run)(arguments)?;
+        let outputs = frame[native.returns.clone()].to_vec();
+        Ok(Some(super::Finished { outputs, frames: [(id, frame)] }))
     }
     /// Drive a call tree with an explicit stack. Advice gets the component ID, site, context and arity.
     pub fn run(
@@ -85,7 +127,10 @@ impl Program {
         let mut frames = vec![vec![]; self.source.components.len()];
         let mut stack: Vec<(u32, Continuation<'_>)> = Vec::new();
         let mut current = id;
-        let mut stage = self.kernel(id)?.start(arguments)?;
+        let mut stage = match self.run_native(id, arguments)? {
+            Some(done) => Stage::Finished(done),
+            None => self.kernel(id)?.start(arguments)?,
+        };
         loop {
             stage = match stage {
                 Stage::Waiting(request, next) => {
@@ -95,6 +140,13 @@ impl Program {
                             let Request::Call { target, arguments } = request else {
                                 return Err(Error::Statement("missing DSL witness advice"));
                             };
+                            if let Some(done) = self.run_native(target, &arguments)? {
+                                for (id, frame) in done.frames {
+                                    frames[id as usize].push(frame);
+                                }
+                                stage = next.resume(&done.outputs)?;
+                                continue;
+                            }
                             let callee = self.kernel(target)?;
                             if !callee.callable || callee.outputs.len() != next.expected_words() {
                                 return Err(Error::Statement("DSL callee signature"));

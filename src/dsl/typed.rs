@@ -4,10 +4,20 @@
 //! verification, one joint fold of program-tensor and Keccak-matrix claims,
 //! and a final decision on the two carried openings.
 
+pub use zoltraak_dsl_macros::component;
+pub use super::native::{NativeDefinition, NativeWitness};
+pub use super::registry::{ComponentDefinition, ComponentId, ComponentRegistry, RegisteredComponent, RegistryEntry, Target, component_word, linked_component_id};
+pub use crate::{component_registry, id, literal_id, native_witness, program_registry};
+
 pub trait CircuitConfig<const WORD_BITS: usize> {
     type BitValue;
     type WordValue;
     type FieldValue;
+}
+
+/// The constant-word constructor used when lowering a symbolic component ID.
+pub trait ComponentWord {
+    fn constant_component_id(id: usize) -> Self;
 }
 
 pub trait RcsBuilder<const WORD_BITS: usize> {
@@ -15,6 +25,7 @@ pub trait RcsBuilder<const WORD_BITS: usize> {
     type Program;
     type Error;
 
+    #[track_caller]
     fn component(
         &mut self,
         name: &str,
@@ -66,7 +77,7 @@ pub trait WitnessGenerator<const WORD_BITS: usize, C: CircuitConfig<WORD_BITS>> 
 /// Wire and affine handles carry an invariant brand for this component.
 /// Lowering selects the committed columns from the constraints and ports.
 pub trait ComponentBuilder<'scope, const WORD_BITS: usize, C: CircuitConfig<WORD_BITS>> {
-    type WordCell: Copy + 'scope;
+    type WordCell: ComponentWord + Copy + 'scope;
     type BitCell: Copy + 'scope;
     type FieldCell: 'scope;
     type AffineWord: 'scope;

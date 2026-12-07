@@ -2,6 +2,8 @@
 
 #[path = "../examples/support/xmss_legacy_fixture.rs"]
 mod fixture;
+#[path = "../examples/programs/mod.rs"]
+mod programs;
 
 use rcs::programs::xmss_legacy::XmssProgram;
 
@@ -9,7 +11,7 @@ use rcs::programs::xmss_legacy::XmssProgram;
 fn dsl_batches_visit_the_same_components_and_permutations() {
     parallel::set_num_threads(4);
     let reference = XmssProgram::new().unwrap();
-    let dsl = rcs::programs::xmss_legacy::dsl::XmssProgram::new().unwrap();
+    let dsl = programs::xmss_legacy::program().unwrap();
     let (claims, signatures): (Vec<_>, Vec<_>) = fixture::batch_from(51, 17).into_iter().unzip();
     let perm = reference
         .program

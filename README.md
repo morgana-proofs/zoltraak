@@ -68,10 +68,19 @@ the key once, then calls `verify(statement, header, proof)` for each batch.
 The program domain is computed during key preparation.
 Rebuild cached proofs when switching WHIR proof encodings.
 
+## Program organization
+
+Define and bundle reusable components under `src/programs/`. Each benchmark
+lives under `examples/<benchmark>/`. Its `program.rs` selects the registry and
+entrypoint and attaches the generated witness kernels. Its `harness.rs` handles
+fixtures, command-line options, and measurements. Its `main.rs` wires the two
+together and is Cargo’s entrypoint for `cargo run --example <benchmark>`.
+
 ## Regenerate the witness generators
 
 The benchmark compiles the Rust sources checked into `witness/src/`. After
 editing a DSL component, run the following from the repository root.
+The source comment above each generated kernel points to where its DSL was lowered.
 `xmss_1_layer` emits the per-signature generator, `xmss_batch` emits the batch
 dispatcher, and `aggregate` emits the recursive generator into `recursive.rs`.
 
@@ -91,9 +100,15 @@ dispatcher, and `aggregate` emits the recursive generator into `recursive.rs`.
 )
 ```
 
-Run `cargo build --release --locked` to compile the generated witness crate
-into the prover. The following tests verify XMSS and recursive proofs. The
-`bench` feature also compares the compiled XMSS frames against the DSL interpreter.
+Cargo compiles the generated witness crate when building a benchmark example.
+Generated kernels use `zoltraak-witness-runtime` for the host
+interface, scheduler, and register cache. The runtime has no default dependencies.
+Enable `field` or `fast-field` when compiling generated kernels that use field
+arithmetic.
+
+The following tests verify XMSS and recursive proofs. The XMSS test compares
+the compiled, interpreted, and grouped frame paths. The `bench` feature enables
+benchmark examples and their allocator dependency.
 
 ```sh
 RUSTFLAGS='-C target-cpu=native' cargo test --release --locked --features bench --test xmss_1_layer --test aggregate

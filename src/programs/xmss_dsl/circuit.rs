@@ -1,14 +1,44 @@
-use super::layout::*;
+use crate::{id, literal_id};
+use super::layout::{CHAIN_COUNTS, CHAIN_STARTS, SINGLE_COUNTS};
 use crate::dsl::{
-    Definition, External, Program,
-    typed::{Bit, ComponentBuilder, Scope as Builder, Selector, Word, lower_with},
+    Definition, Program,
+    typed::{ComponentRegistry, NativeDefinition, Target},
+    typed::{Bit, ComponentBuilder, Scope as Builder, Selector, Word, component, lower_with},
 };
 
 // Full sponge states travel directly between rate blocks. Only the token and
 // rate travel through the WOTS control and formatting components.
 const STATE: u64 = u64::from_le_bytes(*b"XMSSstat");
 
-fn id<'scope>(n: usize) -> Word<'scope> {
+const CHAINS: ComponentRegistry<'static, bool> = crate::component_registry!(
+    chain_0 = 4,
+    chain_1 = 5,
+    chain_2 = 6,
+    chain_3 = 7,
+);
+
+pub const REGISTRY: ComponentRegistry<'static, bool> = crate::component_registry!(
+    entry as verify_batch = 0,
+    batch_next = 1,
+    batch_done = 2,
+    verify as verify_signature = 3,
+    ...CHAINS,
+    wots as wots_root,
+    wots_block,
+    wots_done,
+    path as path_next,
+    path_done,
+    leaf_first,
+    leaf_carry,
+    leaf_plain,
+    leaf_finish,
+    sponge_short,
+    sponge_full,
+    keccak_f,
+);
+pub const ENTRY: &str = entry::ID;
+
+fn literal<'scope>(n: usize) -> Word<'scope> {
     Word::constant(n as u64)
 }
 fn inputs<'scope, const N: usize>(b: &mut Builder<'scope>) -> [Word<'scope>; N] {
@@ -98,14 +128,15 @@ fn header<'scope>(b: &mut Builder<'scope>, ctx: Word<'scope>, kind: u64, single:
     }
 }
 fn short<'scope>(b: &mut Builder<'scope>, pp: &[Word<'scope>], h: Word<'scope>, lanes: [Word<'scope>; 6]) -> [Word<'scope>; 2] {
-    invoke(b, id(SHORT), &[pp, &[h], &lanes].concat())
+    invoke(b, id!(sponge_short), &[pp, &[h], &lanes].concat())
 }
 fn batch_target<'scope>(b: &mut Builder<'scope>, count: Word<'scope>) -> Word<'scope> {
     let [done] = advise(b, "batch end", &[count]);
     assert_unsigned(b, done, 1);
-    select(b, done.bit(0), id(BATCH_DONE), id(BATCH))
+    select(b, done.bit(0), id!(batch_done), id!(batch_next))
 }
-fn entry() -> Definition {
+#[component]
+pub(in crate::programs) fn entry(_single: bool) -> Definition {
     lower_with(1, |b| {
         let [n] = inputs(b);
         assert_unsigned(b, n, 32);
@@ -114,6 +145,16 @@ fn entry() -> Definition {
         b.receive(&[])
     }).expect("valid XMSS entry definition")
 }
+#[component]
+pub(in crate::programs) fn batch_next(_single: bool) -> Definition {
+    batch(false)
+}
+
+#[component]
+pub(in crate::programs) fn batch_done(_single: bool) -> Definition {
+    batch(true)
+}
+
 fn batch(done: bool) -> Definition {
     lower_with(2, |b| {
         let [addr, count] = inputs(b);
@@ -124,13 +165,14 @@ fn batch(done: bool) -> Definition {
             assert_add(b, left, Word::constant(1), count, 32);
             let next = add32(b, addr, Word::constant(1));
             let target = batch_target(b, left);
-            invoke::<0>(b, id(VERIFY), &[addr]);
+            invoke::<0>(b, id!(verify), &[addr]);
             invoke::<0>(b, target, &[next, left]);
         }
         b.receive(&[])
     }).expect("valid XMSS batch definition")
 }
-fn verify(single: bool) -> Definition {
+#[component]
+pub(in crate::programs) fn verify(single: bool) -> Definition {
     lower_with(1, |b| {
         let [addr] = inputs(b);
         let pubrow: [Word; 8] = advise(b, "public row", &[addr]);
@@ -141,10 +183,10 @@ fn verify(single: bool) -> Definition {
             let pp = &pubrow[2..4];
             let leaf = invoke::<2>(
                 b,
-                id(WOTS),
+                id!(wots),
                 &[&[addr][..], pp, &[index], &pubrow[4..]].concat(),
             );
-            b.assert_call(&id(PATH), &[pp, &[index], &leaf].concat(), &pubrow[..2]);
+            b.assert_call(&id!(path), &[pp, &[index], &leaf].concat(), &pubrow[..2]);
             return b.receive(&[]);
         }
         let top_epoch = slice(b, index, 16, 16);
@@ -154,26 +196,47 @@ fn verify(single: bool) -> Definition {
         for (level, context) in [index, top].into_iter().enumerate() {
             let leaf = invoke::<2>(
                 b,
-                id(WOTS),
+                id!(wots),
                 &[&[addr][..], pp, &[context], &message].concat(),
             );
             let args = [pp, &[context], &leaf].concat();
             if level == 0 {
-                let root = invoke::<2>(b, id(PATH), &args);
+                let root = invoke::<2>(b, id!(path), &args);
                 message = [root[0], root[1], Word::constant(0), Word::constant(0)];
             } else {
-                b.assert_call(&id(PATH), &args, &pubrow[..2]);
+                b.assert_call(&id!(path), &args, &pubrow[..2]);
             }
         }
         b.receive(&[])
     }).expect("valid XMSS verify definition")
 }
+// Chain dispatch XORs the base ID with the two-bit chain position.
+#[component]
+pub(in crate::programs) fn chain_0(single: bool) -> Definition {
+    chain(0, single)
+}
+
+#[component]
+pub(in crate::programs) fn chain_1(single: bool) -> Definition {
+    chain(1, single)
+}
+
+#[component]
+pub(in crate::programs) fn chain_2(single: bool) -> Definition {
+    chain(2, single)
+}
+
+#[component]
+pub(in crate::programs) fn chain_3(single: bool) -> Definition {
+    chain(3, single)
+}
+
 fn chain(position: usize, single: bool) -> Definition {
     lower_with(5, |b| {
         let [pp0, pp1, ctx, x, y] = inputs(b);
         assert_unsigned(b, ctx, 41);
         let pos = slice(b, ctx, 39, 2);
-        eq(b, pos, id(position));
+        eq(b, pos, literal(position));
         if position == 3 {
             return b.receive(&[x, y]);
         }
@@ -183,13 +246,14 @@ fn chain(position: usize, single: bool) -> Definition {
         let next = xor(b, low, Word::constant(((position + 1) as u64) << 39));
         let end = invoke::<2>(
             b,
-            id(CHAIN + position + 1),
+            literal(literal_id!(linked chain_0) + position + 1),
             &[pp0, pp1, next, value[0], value[1]],
         );
         b.receive(&end)
     }).expect("valid XMSS chain definition")
 }
-fn wots(single: bool) -> Definition {
+#[component]
+pub(in crate::programs) fn wots(single: bool) -> Definition {
     lower_with(8, |b| {
         let [addr, pp0, pp1, ctx, m0, m1, m2, m3] = inputs(b);
         assert_unsigned(b, addr, 32);
@@ -218,13 +282,14 @@ fn wots(single: bool) -> Definition {
         let token = xor(b, addr, layer);
         let leaf = invoke::<2>(
             b,
-            id(WOTS_BLOCK),
+            id!(wots_block),
             &[token, pp0, pp1, ctx, digest[0], digest[1], Word::constant(0), Word::constant(0)],
         );
         b.receive(&leaf)
     }).expect("valid XMSS wots definition")
 }
-fn wots_block(single: bool) -> Definition {
+#[component]
+pub(in crate::programs) fn wots_block(single: bool) -> Definition {
     lower_with(8, |b| {
         let [token, pp0, pp1, ctx, lo, hi, in_sum, pending] = inputs(b);
         b.assert_bits_equal(&[token.bit(3)], &[Word::constant(0).bit(0)]);
@@ -253,7 +318,7 @@ fn wots_block(single: bool) -> Definition {
             let position = rotate_left(b, pos, 39);
             let c = xor(b, ctx, ordinal);
             let c = xor(b, c, position);
-            let target = xor(b, pos, id(CHAIN));
+            let target = xor(b, pos, id!(chain_0));
             ends.extend(invoke::<2>(
                 b,
                 target,
@@ -276,22 +341,25 @@ fn wots_block(single: bool) -> Definition {
             gated_eq(b, active, next_lo, expected);
             gated_eq(b, active, next_hi, upper);
         }
-        let first = lookup(b, sel, &FORMATTERS.map(|f| u64::from(f == FIRST)))
-            .bit(0);
-        let plain = lookup(b, sel, &FORMATTERS.map(|f| u64::from(f == PLAIN)))
-            .bit(0);
+        let first = lookup(b, sel, &[1, 0, 0, 0, 0, 0, 0, 0]).bit(0);
+        let plain = lookup(b, sel, &[0, 0, 1, 0, 1, 0, 1, 0]).bit(0);
         let first = mask_word(b, first, ends[13]);
         let plain = mask_word(b, plain, ends[17]);
         let next_pending = xor(b, first, plain);
         let upper = and(b, token, Word::constant(!15));
         let next_block = lookup(b, sel, &[1, 2, 3, 4, 5, 6, 7, 8]);
         let next_token = xor(b, upper, next_block);
-        let formatter = lookup(b, sel, &FORMATTERS.map(|v| v as u64));
-        let return_to = lookup(
-            b,
-            sel,
-            &std::array::from_fn::<_, 8, _>(|i| sponge_return(i) as u64),
-        );
+        let [first, carry, plain, finish] = [
+            literal_id!(linked leaf_first),
+            literal_id!(linked leaf_carry),
+            literal_id!(linked leaf_plain),
+            literal_id!(linked leaf_finish),
+        ].map(|id| id as u64);
+        let formatter = lookup(b, sel, &[first, carry, plain, carry, plain, carry, plain, finish]);
+        let done = literal_id!(linked wots_done) as u64;
+        let mut returns = [literal_id!(linked sponge_full) as u64; 8];
+        returns[7] = done;
+        let return_to = lookup(b, sel, &returns);
         invoke::<0>(
             b,
             formatter,
@@ -301,11 +369,9 @@ fn wots_block(single: bool) -> Definition {
             ]
             .concat(),
         );
-        let target = lookup(
-            b,
-            sel,
-            &std::array::from_fn::<_, 8, _>(|i| block_successor(i) as u64),
-        );
+        let mut successors = [literal_id!(linked wots_block) as u64; 8];
+        successors[7] = done;
+        let target = lookup(b, sel, &successors);
         let leaf = invoke::<2>(
             b,
             target,
@@ -323,27 +389,38 @@ fn wots_block(single: bool) -> Definition {
         b.receive(&leaf)
     }).expect("valid XMSS wots_block definition")
 }
-fn wots_done(single: bool) -> Definition {
+#[component]
+pub(in crate::programs) fn wots_done(single: bool) -> Definition {
     lower_with(8, |b| {
         let [token, _, _, _, lo, hi, sum, _] = inputs(b);
         let block = slice(b, token, 0, 4);
-        eq(b, block, id(8));
+        eq(b, block, literal(8));
         eq(b, lo, Word::constant(0));
         eq(b, hi, Word::constant(0));
-        eq(b, sum, id(if single { 133 } else { 106 }));
+        eq(b, sum, literal(if single { 133 } else { 106 }));
         let state: [Word; 25] = advise(b, "sponge state", &[token]);
-        receive_port(b, STATE, &[&[id(WOTS_DONE), token][..], &state].concat());
+        receive_port(b, STATE, &[&[id!(wots_done), token][..], &state].concat());
         b.receive(&state[..2])
     }).expect("valid XMSS wots_done definition")
 }
-fn path(done: bool, single: bool) -> Definition {
+#[component]
+pub(in crate::programs) fn path(single: bool) -> Definition {
+    path_step(false, single)
+}
+
+#[component]
+pub(in crate::programs) fn path_done(single: bool) -> Definition {
+    path_step(true, single)
+}
+
+fn path_step(done: bool, single: bool) -> Definition {
     lower_with(5, |b| {
         let [pp0, pp1, ctx, x, y] = inputs(b);
         let height_bit = if single { 5 } else { 4 };
         assert_unsigned(b, ctx, 33 + height_bit + u8::from(done));
         let level = slice(b, ctx, 33, height_bit + 1);
         if done {
-            eq(b, level, id(1 << height_bit));
+            eq(b, level, literal(1 << height_bit));
             return b.receive(&[x, y]);
         }
         let sib: [Word; 2] = advise(b, "sibling", &[ctx]);
@@ -369,30 +446,57 @@ fn path(done: bool, single: bool) -> Definition {
             h,
             [left[0], left[1], right[0], right[1], Word::constant(1), Word::constant(0)],
         );
-        let target = select(b, level.bit(height_bit), id(PATH_DONE), id(PATH));
+        let target = select(b, level.bit(height_bit), id!(path_done), id!(path));
         let root = invoke::<2>(b, target, &[pp0, pp1, next, v[0], v[1]]);
         b.receive(&root)
     }).expect("valid XMSS path definition")
 }
-fn formatter(kind: usize, single: bool) -> Definition {
+#[component]
+pub(in crate::programs) fn leaf_first(single: bool) -> Definition {
+    formatter(Formatter::First, single)
+}
+
+#[component]
+pub(in crate::programs) fn leaf_carry(single: bool) -> Definition {
+    formatter(Formatter::Carry, single)
+}
+
+#[component]
+pub(in crate::programs) fn leaf_plain(single: bool) -> Definition {
+    formatter(Formatter::Plain, single)
+}
+
+#[component]
+pub(in crate::programs) fn leaf_finish(single: bool) -> Definition {
+    formatter(Formatter::Finish, single)
+}
+
+enum Formatter {
+    First,
+    Carry,
+    Plain,
+    Finish,
+}
+
+fn formatter(kind: Formatter, single: bool) -> Definition {
     lower_with(25, |b| {
         let w: [Word; 25] = inputs(b);
         let mut rate = [Word::constant(0); 17];
         match kind {
-            FIRST => {
+            Formatter::First => {
                 let epoch = slice(b, w[5], 0, 32);
                 let layer = field(b, w[5], 32, 1, 55);
                 let address = xor(b, epoch, layer);
                 rate[..3].copy_from_slice(&[w[3], w[4], xor(b, address, Word::constant(2 << 56))]);
                 rate[4..].copy_from_slice(&w[7..20]);
-                send(b, STATE, &[&[id(FULL), w[0]][..], &[Word::constant(0); 25]].concat());
+                send(b, STATE, &[&[id!(sponge_full), w[0]][..], &[Word::constant(0); 25]].concat());
             }
-            CARRY => {
+            Formatter::Carry => {
                 rate[0] = w[6];
                 rate[1..].copy_from_slice(&w[7..23]);
             }
-            PLAIN => rate.copy_from_slice(&w[7..24]),
-            FINISH => {
+            Formatter::Plain => rate.copy_from_slice(&w[7..24]),
+            Formatter::Finish => {
                 rate[0] = w[6];
                 if single {
                     rate[1..13].copy_from_slice(&w[7..19]);
@@ -402,13 +506,13 @@ fn formatter(kind: usize, single: bool) -> Definition {
                 }
                 rate[16] = Word::constant(1 << 63);
             }
-            _ => unreachable!(),
         }
-        invoke::<0>(b, id(FULL), &[&[w[2], w[0], w[1]][..], &rate].concat());
+        invoke::<0>(b, id!(sponge_full), &[&[w[2], w[0], w[1]][..], &rate].concat());
         b.receive(&[])
     }).expect("valid XMSS formatter definition")
 }
-fn sponge_short(single: bool) -> Definition {
+#[component]
+pub(in crate::programs) fn sponge_short(single: bool) -> Definition {
     lower_with(9, |b| {
         let w: [Word; 9] = inputs(b);
         let mut lanes = [Word::constant(0); 25];
@@ -425,34 +529,50 @@ fn sponge_short(single: bool) -> Definition {
         lanes[6] = xor(b, lanes[6], ordinal);
         lanes[10] = slice(b, w[2], 51, 1);
         lanes[16] = Word::constant(1 << 63);
-        let out = invoke::<25>(b, id(PERMUTATION), &lanes);
+        let out = invoke::<25>(b, id!(keccak_f), &lanes);
         b.receive(&out[..2])
     }).expect("valid XMSS sponge_short definition")
 }
-fn sponge_full() -> Definition {
+#[component]
+pub(in crate::programs) fn sponge_full(_single: bool) -> Definition {
     lower_with(20, |b| {
         let w: [Word; 20] = inputs(b);
         let state: [Word; 25] = advise(b, "sponge state", &[w[1]]);
-        receive_port(b, STATE, &[&[id(FULL), w[1]][..], &state].concat());
+        receive_port(b, STATE, &[&[id!(sponge_full), w[1]][..], &state].concat());
         let mut input = state;
         for (v, &rate) in input.iter_mut().zip(&w[3..]) {
             *v = xor(b, *v, rate);
         }
-        let out = invoke::<25>(b, id(PERMUTATION), &input);
+        let out = invoke::<25>(b, id!(keccak_f), &input);
         send(b, STATE, &[&[w[0], w[2]][..], &out].concat());
         b.receive(&[])
     }).expect("valid XMSS sponge_full definition")
 }
+
+#[component]
+pub(in crate::programs) fn keccak_f(_single: bool) -> NativeDefinition {
+    NativeDefinition::from_relation(
+        crate::description::Relation::Keccak,
+        25..50,
+        0..25,
+        crate::native_witness!(zoltraak_witness_runtime::keccak_f_frame),
+    )
+}
+
 pub(super) fn build(single: bool) -> crate::Result<Program> {
-    let mut definitions = vec![entry(), batch(false), batch(true), verify(single)];
-    definitions.extend((0..4).map(|pos| chain(pos, single)));
-    definitions.extend([wots(single), wots_block(single), wots_done(single), path(false, single), path(true, single)]);
-    definitions.extend((FIRST..=FINISH).map(|kind| formatter(kind, single)));
-    definitions.extend([sponge_short(single), sponge_full()]);
-    let keccak = External {
-        component: crate::programs::keccak::callable_permutation(PERMUTATION),
-        inputs: 25,
-        outputs: 25,
-    };
-    Program::compile_with_externals(ROOT as u32, definitions, vec![keccak])
+    build_target(single, REGISTRY.target(ENTRY))
+}
+
+pub(super) fn build_target(
+    single: bool,
+    target: Target<'static, bool>,
+) -> crate::Result<Program> {
+    let registry = target.registry();
+    let program = target.compile(single, vec![])?;
+    const N: usize = REGISTRY.len();
+    if program.source.entry != literal_id!(REGISTRY; entry) as u32
+        || registry.len() != N || registry.symbols::<N>() != REGISTRY.symbols::<N>() {
+        return Err(crate::Error::Statement("registry does not match the XMSS witness layout"));
+    }
+    Ok(program)
 }

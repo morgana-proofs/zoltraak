@@ -2,6 +2,8 @@
 //! and passes its authentication to each queried subtree. Repeated row indices
 //! share a leaf through a binary fork. Every edge strictly increases rank.
 #[cfg(feature = "prover")]
+use crate::{literal_id, programs::xmss_dsl::circuit::{self as components, REGISTRY}};
+#[cfg(feature = "prover")]
 use super::field::Kernel;
 use super::{
     field::{Assembly, Backend, Builder, Definition, Expr, fields, port, wires},
@@ -33,7 +35,7 @@ pub(super) fn group_hash_inputs(
     frames: &mut [Vec<Vec<u64>>],
 ) -> crate::Result<Option<crate::verifier::prover::KeccakInputBlocks>> {
     let branches: usize = frames[LEFT..FORK].iter().map(Vec::len).sum();
-    let short = frames[super::xmss::SHORT_HASH].len();
+    let short = frames[literal_id!(REGISTRY; components::sponge_short)].len();
     let mut sparse = branches + short;
     let lanes: &'static [(usize, usize)] = if short == 0 {
         &[(0, 9), (16, 17)]
@@ -225,7 +227,7 @@ mod tests {
         // XMSS additionally uses lanes 9 and 10. In a mixed node those
         // words must survive grouping, including in calls moved into a block.
         frames[LEFT].truncate(2);
-        frames[super::super::xmss::SHORT_HASH] = vec![vec![]; 3];
+        frames[literal_id!(REGISTRY; components::sponge_short)] = vec![vec![]; 3];
         let rows = &mut frames[partition::PERM];
         for r in &mut rows[..5] {
             r[25 + 10] = 1;

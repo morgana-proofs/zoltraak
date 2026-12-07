@@ -179,9 +179,12 @@ fn emits_and_runs_static_advice_without_host_dispatch() {
     compiler.component("mask", &Mask).unwrap();
     let program = compiler.finish(0).unwrap();
     let source = program.rust_witness(0..1).unwrap();
+    assert!(source.contains("// Component 0 defined at tests/dsl2.rs:"));
     let normalize = |source: &str| {
         source
-            .chars()
+            .lines()
+            .filter(|line| !line.starts_with("// Component "))
+            .flat_map(str::chars)
             .filter(|c| !c.is_whitespace())
             .collect::<String>()
     };

@@ -1,3 +1,4 @@
+use crate::{literal_id, programs::xmss_dsl::circuit::{self as components, REGISTRY}};
 use super::circuit as c;
 use super::{Claim, XmssProgram};
 use crate::verifier::{Header, pack_frames};
@@ -62,21 +63,21 @@ struct Solver {
 impl Solver {
     fn new() -> Self {
         Self {
-            frames: vec![Vec::new(); super::COMPONENT_NAMES.len()],
+            frames: vec![Vec::new(); components::REGISTRY.len()],
         }
     }
 
     fn short(&mut self, pp: Digest, header: u64, payload: [u64; 6]) -> Digest {
         let input = short_input(pp, header, payload);
         let output = permute(input);
-        self.frames[c::SHORT].push([pp.as_slice(), &[header], &payload, &output].concat());
-        self.frames[c::PERMUTATION].push([output, input].concat());
+        self.frames[literal_id!(REGISTRY; components::sponge_short)].push([pp.as_slice(), &[header], &payload, &output].concat());
+        self.frames[literal_id!(REGISTRY; components::keccak_f)].push([output, input].concat());
         [output[0], output[1]]
     }
 
     fn chain_end(&mut self, tree: Tree, ordinal: usize, end: Digest) {
         let context = tree.chain_context(ordinal, 3);
-        self.frames[c::CHAIN + 3].push([tree.pp.as_slice(), &[context], &end, &end].concat());
+        self.frames[literal_id!(REGISTRY; components::chain_0) + 3].push([tree.pp.as_slice(), &[context], &end, &end].concat());
     }
 
     fn chain(&mut self, tree: Tree, ordinal: usize, from: usize, value: Digest) -> Digest {
@@ -92,7 +93,7 @@ impl Solver {
         for position in from..3 {
             let context = tree.chain_context(ordinal, position);
             let next_context = tree.chain_context(ordinal, position + 1);
-            self.frames[c::CHAIN + position].push(
+            self.frames[literal_id!(REGISTRY; components::chain_0) + position].push(
                 [
                     tree.pp.as_slice(),
                     &[context],
@@ -127,9 +128,9 @@ impl Solver {
                 *lane ^= word;
             }
             let output = permute(input);
-            self.frames[c::FULL]
+            self.frames[literal_id!(REGISTRY; components::sponge_full)]
                 .push([&[return_to, token, token + 1][..], &state, rate, &output].concat());
-            self.frames[c::PERMUTATION].push([output, input].concat());
+            self.frames[literal_id!(REGISTRY; components::keccak_f)].push([output, input].concat());
             state = output;
         }
         state
@@ -163,7 +164,7 @@ impl Solver {
                 block_ends.as_flattened(),
             ]
             .concat();
-            if formatter == c::FIRST {
+            if formatter == literal_id!(REGISTRY; components::leaf_first) {
                 format_frame.push(tree.leaf_address());
             }
             self.frames[formatter].push(format_frame);
@@ -190,7 +191,7 @@ impl Solver {
                 let position = if slot < count { usize::from(digit) } else { 3 };
                 *call = [
                     tree.chain_context(start + slot, position),
-                    (c::CHAIN + position) as u64,
+                    (literal_id!(REGISTRY; components::chain_0) + position) as u64,
                 ];
             }
             let checksums = [
@@ -200,8 +201,8 @@ impl Solver {
             ];
             remaining >>= 2 * count;
             pending = match formatter {
-                c::FIRST => block_ends[6][1],
-                c::PLAIN => block_ends[8][1],
+                id if id == literal_id!(REGISTRY; components::leaf_first) => block_ends[6][1],
+                id if id == literal_id!(REGISTRY; components::leaf_plain) => block_ends[8][1],
                 _ => 0,
             };
             let next = c::block_successor(block) as u64;
@@ -214,7 +215,7 @@ impl Solver {
                 formatter as u64,
                 return_to,
             ];
-            self.frames[c::WOTS_BLOCK].push(
+            self.frames[literal_id!(REGISTRY; components::wots_block)].push(
                 [
                     control.as_slice(),
                     leaf,
@@ -227,7 +228,7 @@ impl Solver {
                 .concat(),
             );
         }
-        self.frames[c::WOTS_DONE].push(
+        self.frames[literal_id!(REGISTRY; components::wots_done)].push(
             [
                 &[
                     token + 8,
@@ -260,7 +261,7 @@ impl Solver {
         let low = [message[2], message[3], randomizer[0], randomizer[1]];
         let high = [randomizer[0], randomizer[1], 1, 0];
         let lanes = if tree.layer == 0 { low } else { high };
-        let first_perm = self.frames[c::PERMUTATION].len();
+        let first_perm = self.frames[literal_id!(REGISTRY; components::keccak_f)].len();
         let encoded = self.short(
             tree.pp,
             header,
@@ -282,11 +283,11 @@ impl Solver {
         let state = self.leaf_sponge(tree, token, &ends);
         // Preserve instance order: the eight leaf permutations precede the short
         // hashes in the committed column. Only Vec handles move here.
-        self.frames[c::PERMUTATION][first_perm..].rotate_right(c::FORMATTERS.len());
+        self.frames[literal_id!(REGISTRY; components::keccak_f)][first_perm..].rotate_right(c::FORMATTERS.len());
         self.wots_blocks(tree, token, digits, &values, &ends, state);
         let leaf = [state[0], state[1]];
         let selects: [[u64; 2]; 4] = std::array::from_fn(|i| [low[i] ^ lanes[i], lanes[i]]);
-        self.frames[c::WOTS].push(
+        self.frames[literal_id!(REGISTRY; components::wots)].push(
             [
                 &[address as u64][..],
                 &tree.pp,
@@ -311,7 +312,7 @@ impl Solver {
         siblings: &[[u8; 16]; 16],
         expected: Option<Digest>,
     ) -> Digest {
-        let first_step = self.frames[c::PATH].len();
+        let first_step = self.frames[literal_id!(REGISTRY; components::path)].len();
         let mut index = tree.epoch;
         for (level, sibling) in siblings.iter().enumerate() {
             let sibling: Digest = words(sibling);
@@ -330,13 +331,13 @@ impl Solver {
                 header,
                 [left[0], left[1], right[0], right[1], 1, 0],
             );
-            let target = if level == 15 { c::PATH_DONE } else { c::PATH };
+            let target = if level == 15 { literal_id!(REGISTRY; components::path_done) } else { literal_id!(REGISTRY; components::path) };
             // The circuit stores the shared swap mask for each pair of lanes
             // and the three nontrivial carries of the four-bit level increment.
             let carries = (level & !(level + 1)) >> 1;
             let swap: [[u64; 3]; 2] =
                 std::array::from_fn(|i| [value[i] ^ left[i], left[i], right[i]]);
-            self.frames[c::PATH].push(
+            self.frames[literal_id!(REGISTRY; components::path)].push(
                 [
                     tree.pp.as_slice(),
                     &[context],
@@ -353,11 +354,11 @@ impl Solver {
             value = next;
         }
         let root = expected.unwrap_or(value);
-        for frame in &mut self.frames[c::PATH][first_step..] {
+        for frame in &mut self.frames[literal_id!(REGISTRY; components::path)][first_step..] {
             frame[5..7].copy_from_slice(&root);
         }
         let context = u64::from(index) | (tree.layer << 32) | (16 << 33);
-        self.frames[c::PATH_DONE].push([tree.pp.as_slice(), &[context], &value, &root].concat());
+        self.frames[literal_id!(REGISTRY; components::path_done)].push([tree.pp.as_slice(), &[context], &value, &root].concat());
         value
     }
 
@@ -386,7 +387,7 @@ impl Solver {
             top_sig,
         );
         self.path(top, top_leaf, top_sig.path(), Some([key[0], key[1]]));
-        self.frames[c::VERIFY].push(
+        self.frames[literal_id!(REGISTRY; components::verify)].push(
             [
                 &[address as u64][..],
                 &key,
@@ -433,13 +434,13 @@ impl XmssProgram {
             return Err(Error::Statement("XMSS batch shape"));
         }
         let mut solver = Solver::new();
-        let root_target = if total == 0 { c::BATCH_DONE } else { c::BATCH };
-        solver.frames[c::ROOT].push(vec![
+        let root_target = if total == 0 { literal_id!(REGISTRY; components::batch_done) } else { literal_id!(REGISTRY; components::batch_next) };
+        solver.frames[literal_id!(REGISTRY; components::entry)].push(vec![
             total as u64,
             u64::from(total == 0),
             root_target as u64,
         ]);
-        solver.frames[c::BATCH_DONE].push(vec![total as u64, 0]);
+        solver.frames[literal_id!(REGISTRY; components::batch_done)].push(vec![total as u64, 0]);
         let dispatcher = tracing::dispatcher::get_default(Clone::clone);
         let mut batches = tracing::info_span!("XMSS signatures").in_scope(|| {
             parallel::map_collect(total, |address| {
@@ -447,11 +448,11 @@ impl XmssProgram {
                     let mut solver = Solver::new();
                     let remaining = (total - address - 1) as u32;
                     let target = if remaining == 0 {
-                        c::BATCH_DONE
+                        literal_id!(REGISTRY; components::batch_done)
                     } else {
-                        c::BATCH
+                        literal_id!(REGISTRY; components::batch_next)
                     };
-                    solver.frames[c::BATCH].push(vec![
+                    solver.frames[literal_id!(REGISTRY; components::batch_next)].push(vec![
                         address as u64,
                         u64::from(remaining) + 1,
                         u64::from(remaining),
@@ -516,7 +517,7 @@ mod tests {
             [0; 25],
         );
         let program = super::super::program();
-        let component = &program.components[c::WOTS_BLOCK];
+        let component = &program.components[literal_id!(REGISTRY; components::wots_block)];
         let rows = component.local_r1cs().unwrap();
         let satisfied = |frame: &[u64]| {
             let bit = |row: &AffineBit| {
@@ -533,7 +534,7 @@ mod tests {
         // Nine chain calls precede the control call. Its arguments 4..8
         // carry the shifted digest, outgoing checksum and pending sponge lane.
         let next_args = &component.left[9][3..];
-        for (block, frame) in solver.frames[c::WOTS_BLOCK].iter_mut().enumerate() {
+        for (block, frame) in solver.frames[literal_id!(REGISTRY; components::wots_block)].iter_mut().enumerate() {
             for tag in 0..8 {
                 frame[0] = 16 + tag;
                 assert_eq!(satisfied(frame), tag as usize == block);
@@ -555,7 +556,7 @@ mod tests {
     #[test]
     fn short_hash_lanes_match_the_affine_call_on_every_basis_bit() {
         let program = super::super::program();
-        let port = &program.components[c::SHORT].left[0][2..27];
+        let port = &program.components[literal_id!(REGISTRY; components::sponge_short)].left[0][2..27];
         let check = |words: [u64; 9]| {
             let input = short_input(
                 [words[0], words[1]],

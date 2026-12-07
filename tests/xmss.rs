@@ -2,19 +2,21 @@
 #[allow(dead_code)]
 #[path = "../examples/support/xmss_legacy_fixture.rs"]
 mod fixture;
-use rcs::programs::xmss_legacy::{self as xmss, Claim, XmssProgram};
+#[path = "../examples/programs/mod.rs"]
+mod programs;
+use rcs::programs::xmss_legacy::Claim;
 
 #[test]
 fn xmss_proofs_match_the_upstream_verification_vectors() {
     parallel::set_num_threads(1);
-    let model = XmssProgram::new().unwrap();
+    let model = programs::xmss_legacy_reference::program().unwrap();
     check_vectors(&model.verifier, |c, s| model.solve(c, s).unwrap());
 }
 
 #[test]
 fn dsl_xmss_proofs_match_the_upstream_verification_vectors() {
     parallel::set_num_threads(1);
-    let model = xmss::dsl::XmssProgram::new().unwrap();
+    let model = programs::xmss_legacy::program().unwrap();
     check_vectors(&model.verifier, |c, s| model.solve(c, s).unwrap());
 }
 

@@ -1,3 +1,4 @@
+use crate::{literal_id, programs::xmss_dsl::circuit::{self as components, REGISTRY}};
 use crate::Program;
 use crate::compiler::{ComponentBuilder as Builder, Word};
 use crate::description::{AffineBit, Component, WordSource};
@@ -66,7 +67,7 @@ fn state_port(component: &mut Component, id: usize, token: Word, state: &[Word; 
 }
 
 fn batch_root() -> Component {
-    let mut b = Builder::new(ROOT as u32, 1);
+    let mut b = Builder::new(literal_id!(REGISTRY; components::entry) as u32, 1);
     zeros(&mut b, Word(0), 32);
     let done = b.allocate_bits(1);
     let target = b.packed_word([done.bit(0).xor(constant(true)), done.bit(0)]);
@@ -77,7 +78,7 @@ fn batch_root() -> Component {
     b.finish().component
 }
 fn batch() -> Component {
-    let mut b = Builder::new(BATCH as u32, 2);
+    let mut b = Builder::new(literal_id!(REGISTRY; components::batch_next) as u32, 2);
     zeros(&mut b, Word(0), 32);
     zeros(&mut b, Word(1), 32);
     let remaining = b.allocate_word();
@@ -90,17 +91,17 @@ fn batch() -> Component {
     let address = b.packed_word((0..32).map(|i| address.bit(i)));
     let done = b.allocate_bits(1);
     let target = b.packed_word([done.bit(0).xor(constant(true)), done.bit(0)]);
-    call(&mut b, VERIFY, [Word(0)]);
+    call(&mut b, literal_id!(REGISTRY; components::verify), [Word(0)]);
     b.dynamic_call(target, &[address, remaining]);
     b.finish().component
 }
 fn batch_done() -> Component {
-    let mut b = Builder::new(BATCH_DONE as u32, 2);
+    let mut b = Builder::new(literal_id!(REGISTRY; components::batch_done) as u32, 2);
     zeros(&mut b, Word(1), 0);
     b.finish().component
 }
 fn verify() -> Component {
-    let mut b = Builder::new(VERIFY as u32, 1);
+    let mut b = Builder::new(literal_id!(REGISTRY; components::verify) as u32, 1);
     let public_key = words::<4>(&mut b);
     let message = words::<4>(&mut b);
     b.read_once(
@@ -114,7 +115,7 @@ fn verify() -> Component {
     let top_leaf = words::<2>(&mut b);
     let pp = &public_key[2..];
     b.call_sources(
-        WordSource::Constant(WOTS as u64),
+        WordSource::Constant(literal_id!(REGISTRY; components::wots) as u64),
         &[
             Word(0).source(),
             pp[0].source(),
@@ -130,7 +131,7 @@ fn verify() -> Component {
     );
     call(
         &mut b,
-        PATH,
+        literal_id!(REGISTRY; components::path),
         pp.iter()
             .copied()
             .chain([index])
@@ -144,7 +145,7 @@ fn verify() -> Component {
             .chain([constant(true)]),
     );
     b.call_sources(
-        WordSource::Constant(WOTS as u64),
+        WordSource::Constant(literal_id!(REGISTRY; components::wots) as u64),
         &[
             Word(0).source(),
             pp[0].source(),
@@ -160,7 +161,7 @@ fn verify() -> Component {
     );
     call(
         &mut b,
-        PATH,
+        literal_id!(REGISTRY; components::path),
         pp.iter()
             .copied()
             .chain([top])
@@ -196,7 +197,7 @@ fn short_call(
         .chain(payload)
         .chain(output.into_iter().map(Word::source))
         .collect::<Vec<_>>();
-    b.call_sources(WordSource::Constant(SHORT as u64), &args);
+    b.call_sources(WordSource::Constant(literal_id!(REGISTRY; components::sponge_short) as u64), &args);
 }
 fn hash_header(b: &mut Builder, context: Word, kind: u64) -> Word {
     b.packed_word((0..52).map(|i| match i {
@@ -229,7 +230,7 @@ fn select_word(b: &mut Builder, selector: AffineBit, yes: WordSource, no: WordSo
 }
 fn wots() -> Component {
     // claim address, pp, context, four message words, expected leaf.
-    let mut b = Builder::new(WOTS as u32, 10);
+    let mut b = Builder::new(literal_id!(REGISTRY; components::wots) as u32, 10);
     zeros(&mut b, Word(0), 32);
     zeros(&mut b, Word(3), 33);
     let randomizer = words::<2>(&mut b);
@@ -287,7 +288,7 @@ fn wots() -> Component {
     );
     control_call(
         &mut b,
-        WordSource::Constant(WOTS_BLOCK as u64),
+        WordSource::Constant(literal_id!(REGISTRY; components::wots_block) as u64),
         [
             token.source(),
             Word(1).source(),
@@ -344,7 +345,7 @@ fn check_digit_sum(
 }
 fn wots_block() -> Component {
     // token, pp, context, remaining digest, checksum, pending rate word, leaf.
-    let mut b = Builder::new(WOTS_BLOCK as u32, 10);
+    let mut b = Builder::new(literal_id!(REGISTRY; components::wots_block) as u32, 10);
     fixed(&mut b, Word(0), 3, 1, 0);
     zeros(&mut b, Word(6), 8);
     let values = words::<18>(&mut b);
@@ -502,7 +503,7 @@ fn wots_block() -> Component {
     finish_control(b)
 }
 fn wots_done() -> Component {
-    let mut b = Builder::new(WOTS_DONE as u32, 10);
+    let mut b = Builder::new(literal_id!(REGISTRY; components::wots_done) as u32, 10);
     fixed(&mut b, Word(0), 0, 4, 8);
     zeros(&mut b, Word(4), 0);
     zeros(&mut b, Word(5), 0);
@@ -511,12 +512,12 @@ fn wots_done() -> Component {
     eq(&mut b, state[0], Word(8));
     eq(&mut b, state[1], Word(9));
     let mut component = finish_control(b);
-    state_port(&mut component, WOTS_DONE, Word(0), &state);
+    state_port(&mut component, literal_id!(REGISTRY; components::wots_done), Word(0), &state);
     component
 }
 
 fn chain(position: usize) -> Component {
-    let mut b = Builder::new((CHAIN + position) as u32, 7);
+    let mut b = Builder::new((literal_id!(REGISTRY; components::chain_0) + position) as u32, 7);
     fixed(&mut b, Word(2), 39, 2, position as u64);
     zeros(&mut b, Word(2), 41);
     if position == 3 {
@@ -547,7 +548,7 @@ fn chain(position: usize) -> Component {
     );
     call(
         &mut b,
-        CHAIN + position + 1,
+        literal_id!(REGISTRY; components::chain_0) + position + 1,
         [
             Word(0),
             Word(1),
@@ -562,7 +563,7 @@ fn chain(position: usize) -> Component {
 }
 
 fn path(done: bool) -> Component {
-    let mut b = Builder::new(if done { PATH_DONE } else { PATH } as u32, 7);
+    let mut b = Builder::new(if done { literal_id!(REGISTRY; components::path_done) } else { literal_id!(REGISTRY; components::path) } as u32, 7);
     zeros(&mut b, Word(2), 38);
     if done {
         fixed(&mut b, Word(2), 33, 5, 16);
@@ -623,7 +624,7 @@ fn path(done: bool) -> Component {
         next,
     );
     let target = b.packed_word((0..4).map(|i| {
-        constant(PATH >> i & 1 != 0).xor(if (PATH ^ PATH_DONE) >> i & 1 != 0 {
+        constant(literal_id!(REGISTRY; components::path) >> i & 1 != 0).xor(if (literal_id!(REGISTRY; components::path) ^ literal_id!(REGISTRY; components::path_done)) >> i & 1 != 0 {
             level[4].clone()
         } else {
             constant(false)
@@ -649,7 +650,7 @@ fn formatter(id: usize) -> Component {
     let mut b = Builder::new(id as u32, 25);
     let mut rate = Vec::with_capacity(17);
     match id {
-        FIRST => {
+        id if id == literal_id!(REGISTRY; components::leaf_first) => {
             let address = leaf_address(&mut b, Word(5));
             rate.extend([
                 Word(3).source(),
@@ -659,12 +660,12 @@ fn formatter(id: usize) -> Component {
             ]);
             rate.extend((7..20).map(|i| Word(i).source()));
         }
-        CARRY => {
+        id if id == literal_id!(REGISTRY; components::leaf_carry) => {
             rate.push(Word(6).source());
             rate.extend((7..23).map(|i| Word(i).source()));
         }
-        PLAIN => rate.extend((7..24).map(|i| Word(i).source())),
-        FINISH => {
+        id if id == literal_id!(REGISTRY; components::leaf_plain) => rate.extend((7..24).map(|i| Word(i).source())),
+        id if id == literal_id!(REGISTRY; components::leaf_finish) => {
             rate.extend([Word(6).source(), WordSource::Constant(1)]);
             rate.extend([const { WordSource::Constant(0) }; 14]);
             rate.push(WordSource::Constant(1 << 63));
@@ -674,7 +675,7 @@ fn formatter(id: usize) -> Component {
     // The permutation joins this rate message with the preceding permutation's
     // state. Affine formatters never commit a duplicate copy of that state.
     b.call_sources(
-        WordSource::Constant(FULL as u64),
+        WordSource::Constant(literal_id!(REGISTRY; components::sponge_full) as u64),
         &[
             &[
                 WordSource::Constant(0),
@@ -686,9 +687,9 @@ fn formatter(id: usize) -> Component {
         ]
         .concat(),
     );
-    if id == FIRST {
+    if id == literal_id!(REGISTRY; components::leaf_first) {
         b.call_sources(
-            WordSource::Constant(FULL as u64),
+            WordSource::Constant(literal_id!(REGISTRY; components::sponge_full) as u64),
             &[
                 [WordSource::Constant(1), Word(0).source()].as_slice(),
                 &[const { WordSource::Constant(0) }; 25],
@@ -700,7 +701,7 @@ fn formatter(id: usize) -> Component {
 }
 
 fn sponge(full: bool) -> Component {
-    let (id, out_word) = if full { (FULL, 45) } else { (SHORT, 9) };
+    let (id, out_word) = if full { (literal_id!(REGISTRY; components::sponge_full), 45) } else { (literal_id!(REGISTRY; components::sponge_short), 9) };
     let mut initial = vec![constant(false); 1600];
     if full {
         for lane in 0..25 {
@@ -746,7 +747,7 @@ fn sponge(full: bool) -> Component {
         .collect();
         let control = [
             WordSource::Constant(0),
-            WordSource::Constant(FULL as u64),
+            WordSource::Constant(literal_id!(REGISTRY; components::sponge_full) as u64),
             WordSource::Constant(0),
         ]
         .into_iter()
@@ -755,7 +756,7 @@ fn sponge(full: bool) -> Component {
         .collect();
         let state = [
             WordSource::Constant(0),
-            WordSource::Constant(FULL as u64),
+            WordSource::Constant(literal_id!(REGISTRY; components::sponge_full) as u64),
             WordSource::Constant(1),
             Word(1).source(),
         ]
@@ -780,7 +781,7 @@ fn sponge(full: bool) -> Component {
     left.push(
         [
             WordSource::Constant(0),
-            WordSource::Constant(PERMUTATION as u64),
+            WordSource::Constant(literal_id!(REGISTRY; components::keccak_f) as u64),
         ]
         .into_iter()
         .chain(input)
@@ -798,19 +799,27 @@ fn sponge(full: bool) -> Component {
 }
 
 pub(super) fn build() -> Program {
-    let mut components = vec![batch_root(), batch(), batch_done(), verify()];
-    components.extend((0..4).map(chain));
-    components.extend([wots(), wots_block(), wots_done(), path(false), path(true)]);
-    components.extend((FIRST..=FINISH).map(formatter));
-    components.extend([
-        sponge(false),
-        sponge(true),
-        crate::programs::keccak::callable_permutation(PERMUTATION),
-    ]);
+    let mut components = vec![
+        (literal_id!(REGISTRY; components::entry), batch_root()),
+        (literal_id!(REGISTRY; components::batch_next), batch()),
+        (literal_id!(REGISTRY; components::batch_done), batch_done()),
+        (literal_id!(REGISTRY; components::verify), verify()),
+        (literal_id!(REGISTRY; components::wots), wots()),
+        (literal_id!(REGISTRY; components::wots_block), wots_block()),
+        (literal_id!(REGISTRY; components::wots_done), wots_done()),
+        (literal_id!(REGISTRY; components::path), path(false)),
+        (literal_id!(REGISTRY; components::path_done), path(true)),
+        (literal_id!(REGISTRY; components::sponge_short), sponge(false)),
+        (literal_id!(REGISTRY; components::sponge_full), sponge(true)),
+        (literal_id!(REGISTRY; components::keccak_f), crate::programs::keccak::callable_permutation(literal_id!(REGISTRY; components::keccak_f))),
+    ];
+    components.extend((0..4).map(|position| (literal_id!(REGISTRY; components::chain_0) + position, chain(position))));
+    components.extend([literal_id!(REGISTRY; components::leaf_first), literal_id!(REGISTRY; components::leaf_carry), literal_id!(REGISTRY; components::leaf_plain), literal_id!(REGISTRY; components::leaf_finish)].map(|id| (id, formatter(id))));
+    components.sort_unstable_by_key(|(id, _)| *id);
     Program {
         version: crate::PROTOCOL_VERSION,
-        entry: ROOT as u32,
-        components,
+        entry: literal_id!(REGISTRY; components::entry) as u32,
+        components: components.into_iter().map(|(_, component)| component).collect(),
     }
 }
 

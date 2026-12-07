@@ -1,10 +1,9 @@
 //! Paired wall-clock comparison of the standalone XMSS witness generators.
 //! xmss_witness [--interpreter | --grouped | --grouped-prove | --packed | --prove] SIGNATURES THREADS [FIXTURES=12] [PAIRS=8] [FIRST_OFFSET=51]
 //! Use --emit-rust to regenerate the bounded signature witness functions.
-#[path = "support/xmss_fixture.rs"]
+#[path = "../support/xmss_fixture.rs"]
 mod fixture;
 
-use rcs::programs::xmss_1_layer::{COMPONENT_NAMES, XmssProgram};
 use serde_json::json;
 use std::{hint::black_box, time::Instant};
 
@@ -34,11 +33,15 @@ fn timed_proof(
     ns
 }
 
-fn main() {
+pub fn run(
+    definition: impl FnOnce() -> rcs::Result<rcs::programs::xmss_1_layer::XmssProgram>,
+    build: impl FnOnce() -> rcs::Result<rcs::programs::xmss_1_layer::XmssProgram>,
+    component_names: &[&str],
+) {
     if std::env::args().nth(1).as_deref() == Some("--emit-rust") {
         print!(
             "{}",
-            XmssProgram::new()
+            definition()
                 .unwrap()
                 .signature_witness_source()
                 .unwrap()
@@ -61,7 +64,7 @@ fn main() {
     assert!(args.next().is_none() && fixtures > 0 && pairs > 0 && pairs % 2 == 0);
     parallel::set_num_threads(threads);
     parallel::init();
-    let dsl = XmssProgram::new().unwrap();
+    let dsl = build().unwrap();
     let grouped = matches!(phase.as_str(), "--grouped" | "--grouped-prove")
         .then(|| dsl.prepare_grouped().unwrap());
     let (baseline_program, baseline_verifier) = (&dsl.program.source, &dsl.verifier);
@@ -156,7 +159,7 @@ fn main() {
     }
     println!(
         "{}",
-        json!({"scheme":"xmss_1_layer","baseline":if grouped.is_some() {"compiled"} else {"interpreted"},"candidate":if grouped.is_some() {"compiled grouped"} else {"compiled"},"signatures":count,"threads":threads,"phase":phase.strip_prefix("--").unwrap_or("frames"),"components":COMPONENT_NAMES,
+        json!({"scheme":"xmss_1_layer","baseline":if grouped.is_some() {"compiled"} else {"interpreted"},"candidate":if grouped.is_some() {"compiled grouped"} else {"compiled"},"signatures":count,"threads":threads,"phase":phase.strip_prefix("--").unwrap_or("frames"),"components":component_names,
         "current_widths":widths(baseline_program),"dsl_widths":widths(&dsl.program.source),
         "current_rows":rows(baseline_program),"dsl_rows":rows(&dsl.program.source),
         "current_shape":shapes[0],"dsl_shape":shapes[1],"fixtures":measurements})

@@ -92,6 +92,14 @@ fn inline_cell_counters_must_advance_without_wraparound() {
 fn outer_proof_authenticates_inline_reads() {
     use super::super::{AggregateProgram, Segment, tests::fixture};
     let (app, source) = AggregateProgram::build(Backend::Dsl).unwrap();
+    let app = app
+        .with_signature_witness(
+            |host, args| zoltraak_witness::xmss_1_layer::witness_verify_signature(host, args),
+        )
+        .with_recursive_witness(zoltraak_witness::recursive::PROGRAM_ID, |id, host, args| {
+            zoltraak_witness::recursive::run(id, host, args)
+        })
+        .unwrap();
     for c in &source.components[ROOT..END] {
         assert!(
             c.left

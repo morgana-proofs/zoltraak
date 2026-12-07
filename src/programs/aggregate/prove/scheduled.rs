@@ -209,7 +209,7 @@ fn execution_frames(
     let key = app.verifier.program_id();
     let words = public_input(key, rows, &output);
     app.partition
-        .begin(&mut execution_frames, &words, rows, child_count as u64, key)?;
+        .begin(app.recursive_witness, &mut execution_frames, &words, rows, child_count as u64, key)?;
     let suffixes = app.segment_suffixes(&replays, &children)?;
     let mut suffixes = suffixes.into_iter();
     for (frames, has_child) in segment_frames {

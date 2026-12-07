@@ -161,6 +161,23 @@ fn xmss_signature_graph_registers_with_the_scheduler() {
 }
 
 #[test]
+fn xmss_bundle_links_inside_a_larger_registry() {
+    use rcs::dsl::{Builder, Definition, typed::component};
+    use rcs::programs::xmss_1_layer::{COMPONENTS, ENTRY};
+
+    #[component]
+    fn extra(_: bool) -> Definition {
+        Builder::new(0).finish(&[])
+    }
+
+    let registry = rcs::component_registry!(extra, ...COMPONENTS,);
+    assert_eq!(registry.names::<21>()[8], "extra");
+    assert_eq!(registry.names::<21>()[9], "wots_root");
+    let program = registry.target(ENTRY).compile(true, vec![]).unwrap();
+    assert_eq!(program.source.components.len(), 21);
+}
+
+#[test]
 fn groups_images_by_their_exact_preimage() {
     use rcs::dsl::{Builder, WitnessGroup, WitnessImage, Word};
 

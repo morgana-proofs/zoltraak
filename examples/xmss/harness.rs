@@ -3,19 +3,18 @@
 #[global_allocator]
 static ALLOCATOR: allocator::Jemalloc = allocator::Jemalloc;
 
-#[path = "support/xmss_fixture.rs"]
+#[path = "../support/xmss_fixture.rs"]
 mod fixture;
 #[cfg(feature = "leanvm-comparison")]
-#[path = "support/xmss_leanvm.rs"]
+#[path = "../support/xmss_leanvm.rs"]
 mod leanvm;
-#[path = "support/profile.rs"]
+#[path = "../support/profile.rs"]
 mod profile;
 
-use rcs::programs::xmss_1_layer::XmssProgram;
 use serde_json::json;
 use std::time::Instant;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(build: impl FnOnce() -> rcs::Result<rcs::programs::xmss_1_layer::XmssProgram>) -> Result<(), Box<dyn std::error::Error>> {
     let (mut count, mut repeats, mut threads) = (1usize, 3usize, 1usize);
     let mut fixture_offset = 0usize;
     let (mut trace, mut solve_only, mut known_answers) = (false, false, false);
@@ -70,7 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let fixture_hash = keccak256::hash(&fixture_bytes);
     let start = Instant::now();
-    let model = XmssProgram::new()?;
+    let model = build()?;
     let compile_ms = start.elapsed().as_secs_f64() * 1000.;
     let profile = profile::Profile::default();
     let mut samples = Vec::new();

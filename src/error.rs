@@ -42,16 +42,16 @@ pub(crate) fn require(ok: bool, name: &'static str) -> Result<()> {
     }
 }
 
-impl From<zoltraak_witness::NativeError> for Error {
-    fn from(error: zoltraak_witness::NativeError) -> Self {
+impl From<zoltraak_witness_runtime::NativeError> for Error {
+    fn from(error: zoltraak_witness_runtime::NativeError) -> Self {
         match error {
-            zoltraak_witness::NativeError::InvalidTarget => {
+            zoltraak_witness_runtime::NativeError::InvalidTarget => {
                 Self::Statement("DSL component ID exceeds u32")
             }
-            zoltraak_witness::NativeError::InvalidArguments => {
+            zoltraak_witness_runtime::NativeError::InvalidArguments => {
                 Self::Statement("DSL component argument length")
             }
-            zoltraak_witness::NativeError::ZeroInverse => Self::Reduction("DSL nonzero"),
+            zoltraak_witness_runtime::NativeError::ZeroInverse => Self::Reduction("DSL nonzero"),
         }
     }
 }

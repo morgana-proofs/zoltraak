@@ -3,16 +3,19 @@
 #[global_allocator]
 static ALLOCATOR: allocator::Jemalloc = allocator::Jemalloc;
 
-#[path = "support/xmss_fixture.rs"]
+#[path = "../support/xmss_fixture.rs"]
 mod fixture;
-#[path = "support/profile.rs"]
+#[path = "../support/profile.rs"]
 mod profile;
 
-use rcs::programs::xmss_1_layer::{COMPONENT_NAMES, XmssProgram};
 use serde_json::json;
 use std::time::Instant;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(
+    build: impl FnOnce() -> rcs::Result<rcs::programs::xmss_1_layer::XmssProgram>,
+    prepare_verifier: impl FnOnce() -> rcs::Result<rcs::Verifier>,
+    component_names: &[&str],
+) -> Result<(), Box<dyn std::error::Error>> {
     let (mut count, mut repeats, mut fixture_offset) = (8usize, 5usize, 0usize);
     let mut args = std::env::args().skip(1);
     while let Some(key) = args.next() {
@@ -30,12 +33,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (claims, signatures): (Vec<_>, Vec<_>) = fixture::batch_from(fixture_offset, count)
         .into_iter()
         .unzip();
-    let model = XmssProgram::new()?;
+    let model = build()?;
     let (statement, header, words) = model.solve(&claims, &signatures)?;
     let committed_words = words.len();
     let proof = model.verifier.prove_owned(&statement, &header, words)?;
     let started = Instant::now();
-    let verifier = rcs::programs::xmss_1_layer::verifier()?;
+    let verifier = prepare_verifier()?;
     let prepare_verifier_ms = started.elapsed().as_secs_f64() * 1000.;
     let bytes = &proof;
     let hash = keccak256::hash(&bytes);
@@ -66,7 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    let components: Vec<_> = COMPONENT_NAMES
+    let components: Vec<_> = component_names
         .iter()
         .zip(&statement.counts)
         .map(|(name, count)| json!({"name":name,"instances":count}))

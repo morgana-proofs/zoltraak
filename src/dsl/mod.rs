@@ -25,6 +25,8 @@ pub(crate) mod affine;
 mod execute;
 mod lower;
 mod program;
+mod native;
+mod registry;
 mod rust;
 pub mod typed;
 pub(crate) use rust::rust_recursive_witness;
@@ -41,8 +43,8 @@ pub use witness_graph::{
     InputId, InputKind, WitnessComputeGroup, WitnessGraph, WitnessGroup, WitnessImage, WitnessInput,
     WitnessOutput, WitnessStep,
 };
-pub use zoltraak_witness::NativeHost;
-pub use zoltraak_witness::scheduler;
+pub use zoltraak_witness_runtime::NativeHost;
+pub use zoltraak_witness_runtime::scheduler;
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

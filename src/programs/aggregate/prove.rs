@@ -32,18 +32,42 @@ pub struct PreparedChildren {
 }
 
 impl AggregateProgram {
+    /// Attach the generated XMSS witness entrypoint for singleton rows.
+    pub fn with_signature_witness(mut self, run: xmss::SignatureKernel) -> Self {
+        self.signature_witness = Some(run);
+        self
+    }
+
+    /// Attach the generated recursive entrypoint for this program key.
+    pub fn with_recursive_witness(
+        mut self,
+        program_id: [u8; 32],
+        run: RecursiveKernel,
+    ) -> Result<Self> {
+        if self.backend == field::Backend::Dsl && self.verifier.program_id().0 != program_id {
+            return Err(Error::Description(
+                "compiled recursive witness program is stale".into(),
+            ));
+        }
+        if self.recursive_witness.is_some() {
+            return Err(Error::Statement("recursive witness kernels already attached"));
+        }
+        for kernel in &self.recursive_kernels {
+            let plan = kernel.get().expect("linked recursive kernel");
+            plan.runner.set(run).expect("recursive witness installed twice");
+        }
+        self.recursive_witness = Some(run);
+        Ok(self)
+    }
+
     pub fn prepare_children(
         &self,
         pairs: &[Claim],
         segments: &[Segment<'_>],
     ) -> Result<PreparedChildren> {
         let _span = tracing::info_span!("Recursive witness preparation").entered();
-        if self.backend == field::Backend::Dsl
-            && self.verifier.program_id().0 != zoltraak_witness::recursive::PROGRAM_ID
-        {
-            return Err(Error::Description(
-                "compiled recursive witness program is stale".into(),
-            ));
+        if self.recursive_witness.is_none() {
+            return Err(Error::Statement("recursive witness kernels are not attached"));
         }
         scheduled::prepare(self, pairs, segments)
     }

@@ -242,7 +242,9 @@ dependencies = [
  "serde_json",
  "tracing",
  "verifier",
+ "zoltraak-dsl-macros",
  "zoltraak-witness",
+ "zoltraak-witness-runtime",
 ]
 
 [[package]]
@@ -450,9 +452,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
+name = "zoltraak-dsl-macros"
+version = "0.1.0"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "zoltraak-witness"
 version = "0.1.0"
 dependencies = [
+ "zoltraak-witness-runtime",
+]
+
+[[package]]
+name = "zoltraak-witness-runtime"
+version = "0.1.0"
+dependencies = [
  "experimental_primitives",
+ "keccak256 0.1.0 (git+https://github.com/morgana-proofs/leanVM?rev=14dd27313b57f291d5480d2b0fdfbb2c55f55314)",
+ "tracing",
  "verifier",
 ]

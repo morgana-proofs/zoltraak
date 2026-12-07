@@ -1,6 +1,7 @@
 //! A range cursor arrives at exactly one of singleton, child, and done. Each
 //! nonterminal consumes at least one address. The second cursor numbers child
 //! proofs, including when adjacent ranges contain equal public statements.
+use crate::{literal_id, programs::xmss_dsl::circuit::{self as components, REGISTRY}};
 use super::*;
 use crate::compiler::{ComponentBuilder, WitnessPlan, Word};
 use crate::description::{FieldAffine, Layer, Relation, Tuple};
@@ -9,8 +10,8 @@ use WordSource::{Constant as K, Witness as W};
 pub(super) const ROOT: usize = 0;
 pub(super) const SINGLE: usize = 1;
 pub(super) const DONE: usize = 2;
-pub(super) const CHILD: usize = xmss::COMPONENT_NAMES.len();
-pub(super) const PERM: usize = xmss::KECCAK_PERMUTATION;
+pub(super) const CHILD: usize = components::REGISTRY.len();
+pub(super) const PERM: usize = literal_id!(REGISTRY; components::keccak_f);
 pub(super) const BASE: usize = CHILD + 1;
 pub(super) const CURSOR: u64 = u64::from_le_bytes(*b"RCSspan1");
 pub(super) const OUTPUT: u64 = u64::from_le_bytes(*b"RCSout01");
@@ -88,7 +89,7 @@ pub(super) fn build(
     uint(&mut b, start);
     let next = b.increment(start.low32());
     let next = WordSource::Affine((0..32).map(|i| next.bit(i)).collect());
-    b.call(xmss::VERIFY_SIGNATURE as u32, &[start]); // verify_signature consumes the actual public row.
+    b.call(literal_id!(REGISTRY; components::verify) as u32, &[start]); // verify_signature consumes the actual public row.
     let outgoing = cursor(next, W(2));
     let mut single = b.finish();
     single.component.left.push(outgoing);
@@ -173,7 +174,7 @@ fn word_walk(source: &mut Program, public: &[u64]) -> Result<Partition> {
     let w = inputs(&single, 8);
     single.receive(CURSOR, &w);
     let next = single.add32(w[1], k(1));
-    single.call(k(xmss::VERIFY_SIGNATURE as u64), &w[1..2], 0);
+    single.call(k(literal_id!(REGISTRY; components::verify) as u64), &w[1..2], 0);
     single.send(CURSOR, &[&[w[0], next][..], &w[2..]].concat());
     let mut done = Builder::new(6);
     let w = inputs(&done, 6);
@@ -199,7 +200,7 @@ fn word_walk(source: &mut Program, public: &[u64]) -> Result<Partition> {
     neutral.extend(public[5..].iter().copied().map(k));
     base.receive(OUTPUT, &neutral);
     let mut sig = vec![None; 4];
-    sig[xmss::VERIFY_SIGNATURE] = Some((1, 0));
+    sig[literal_id!(REGISTRY; components::verify)] = Some((1, 0));
     let defs = [
         (ROOT, root.finish(&[]).word_frame()),
         (SINGLE, single.finish_permutation(&[])),
@@ -224,13 +225,15 @@ fn word_walk(source: &mut Program, public: &[u64]) -> Result<Partition> {
 #[cfg(feature = "prover")]
 impl Partition {
     fn word_frame(
+        run: Option<field::RecursiveKernel>,
         k: &crate::dsl::Kernel,
         args: &[u64],
         advice: &[u64],
         out: &mut [Vec<Vec<u64>>],
     ) -> Result<()> {
-        let (frame, _) = field::run_compiled(k, args, advice, |request| match request {
-            field::Request::Call(target, _) if target == xmss::VERIFY_SIGNATURE => Ok(vec![]),
+        let run = run.ok_or(Error::Statement("recursive witness kernels are not attached"))?;
+        let (frame, _) = field::run_compiled(run, k, args, advice, |request| match request {
+            field::Request::Call(target, _) if target == literal_id!(REGISTRY; components::verify) => Ok(vec![]),
             _ => Err(Error::Statement("recursive partition request")),
         })?;
         out[k.component_id() as usize].push(frame);
@@ -238,6 +241,7 @@ impl Partition {
     }
     pub fn begin(
         &self,
+        run: Option<field::RecursiveKernel>,
         out: &mut [Vec<Vec<u64>>],
         words: &[u64],
         n: u32,
@@ -254,16 +258,22 @@ impl Partition {
                 }
             }
             Self::Dsl(k) => {
-                Self::word_frame(&k[0], words, &[total], out)?;
-                Self::word_frame(&k[2], &done, &[], out)?;
+                Self::word_frame(run, &k[0], words, &[total], out)?;
+                Self::word_frame(run, &k[2], &done, &[], out)?;
                 if total == 0 {
-                    Self::word_frame(&k[4], &key.words(), &[], out)?;
+                    Self::word_frame(run, &k[4], &key.words(), &[], out)?;
                 }
             }
         }
         Ok(())
     }
-    pub fn visit(&self, id: usize, args: &[u64], out: &mut [Vec<Vec<u64>>]) -> Result<()> {
+    pub fn visit(
+        &self,
+        run: Option<field::RecursiveKernel>,
+        id: usize,
+        args: &[u64],
+        out: &mut [Vec<Vec<u64>>],
+    ) -> Result<()> {
         match self {
             Self::Reference { single, child } => {
                 let plan = if id == SINGLE { single } else { child };
@@ -271,10 +281,11 @@ impl Partition {
                 plan.complete(&mut row);
                 out[id].push(row);
             }
-            Self::Dsl(k) if id == SINGLE => Self::word_frame(&k[1], args, &[], out)?,
+            Self::Dsl(k) if id == SINGLE => Self::word_frame(run, &k[1], args, &[], out)?,
             Self::Dsl(k) => {
                 let (n, start, end) = (args[0], args[1], args[8]);
                 Self::word_frame(
+                    run,
                     &k[3],
                     args,
                     &[end - start - 2, n - end, n - (end - start) - 1],

@@ -56,9 +56,10 @@ impl AggregateProgram {
         .concat();
         match segment {
             Segment::Singleton(signature) => {
-                self.partition.visit(partition::SINGLE, &args, &mut out)?;
+                self.partition.visit(self.recursive_witness, partition::SINGLE, &args, &mut out)?;
                 let start = range.start;
-                let frames = xmss::XmssProgram::signature_frames(start, &pairs[start], signature)?;
+                let run = self.signature_witness.ok_or(Error::Statement("XMSS witness kernel is not attached"))?;
+                let frames = xmss::XmssProgram::signature_frames(run, start, &pairs[start], signature)?;
                 append(&mut out, frames);
                 Ok((out, None))
             }
@@ -83,7 +84,7 @@ impl AggregateProgram {
                     &mut trace,
                 )?;
                 args.push(range.end as u64);
-                self.partition.visit(partition::CHILD, &args, &mut out)?;
+                self.partition.visit(self.recursive_witness, partition::CHILD, &args, &mut out)?;
                 self.intake.frames(&mut out, range, ordinal, node)?;
                 self.layers
                     .frames(&mut out, ordinal, &trace, &fresh.keccak)?;

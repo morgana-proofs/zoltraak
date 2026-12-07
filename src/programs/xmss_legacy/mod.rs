@@ -10,7 +10,7 @@ mod witness;
 use crate::Program;
 
 use super::xmss_dsl::prepare;
-pub use super::xmss_dsl::{COMPONENT_NAMES, Claim};
+pub use super::xmss_dsl::Claim;
 pub fn program() -> Program {
     circuit::build()
 }

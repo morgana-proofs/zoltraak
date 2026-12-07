@@ -190,6 +190,11 @@ impl<T> Cell<'_, T> {
 }
 
 pub(crate) type Word<'scope> = Cell<'scope, dsl::Word>;
+impl super::ComponentWord for Word<'_> {
+    fn constant_component_id(id: usize) -> Self {
+        Self::constant(id as u64)
+    }
+}
 pub(crate) type Bit<'scope> = Cell<'scope, dsl::Bit>;
 type Field<'scope> = Cell<'scope, [dsl::Word; 2]>;
 type FieldExpr<'scope> = Cell<'scope, Expr>;

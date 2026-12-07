@@ -14,7 +14,8 @@ leanvm-comparison = ["bench", "dep:leanvm_aggregation", "dep:leanvm_experimental
 profile-verifier = ["dep:tracing"]
 
 [dependencies]
-zoltraak-witness = { path = "witness" }
+zoltraak-dsl-macros = { path = "dsl-macros" }
+zoltraak-witness-runtime = { path = "witness-runtime", features = ["keccak"] }
 allocator = { git = "https://github.com/morgana-proofs/leanVM", rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314", optional = true }
 leanvm_verifier = { package = "verifier", git = "https://github.com/morgana-proofs/leanVM", rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314" }
 keccak256 = { git = "https://github.com/morgana-proofs/leanVM", rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314" }
@@ -31,6 +32,7 @@ serde_json = "1"
 leanvm_experimental_core = { package = "experimental_lean_vm_core", git = "https://github.com/morgana-proofs/leanVM", rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314", optional = true }
 
 [dev-dependencies]
+zoltraak-witness = { path = "witness" }
 fiat_shamir = { package = "fiat_shamir_prover", git = "https://github.com/morgana-proofs/leanVM", rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314" }
 
 [[example]]

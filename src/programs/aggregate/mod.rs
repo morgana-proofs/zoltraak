@@ -28,6 +28,8 @@ use crate::{Component, Digest, E, Error, Program, Proof, Result, Statement, Veri
 const WIRES: usize = 11;
 /// The WHIR schedule embedded in the recursive child verifier.
 pub const CHILD_LOG_INV_RATE: usize = 2;
+/// Root component of the recursive partition walk.
+pub const ENTRY: u32 = partition::ROOT as u32;
 
 /// The child proof is always interpreted under the same prepared application key.
 /// The public signature pairs remain in the statement's read-once memory.
@@ -42,6 +44,10 @@ pub struct AggregateProgram {
     pub verifier: Verifier,
     #[cfg(feature = "prover")]
     backend: field::Backend,
+    #[cfg(feature = "prover")]
+    signature_witness: Option<xmss::SignatureKernel>,
+    #[cfg(feature = "prover")]
+    recursive_witness: Option<field::RecursiveKernel>,
     partition: partition::Partition,
     recursive_kernels: Vec<field::Linked>,
     #[cfg(feature = "prover")]
@@ -149,9 +155,23 @@ impl AggregateProgram {
     pub fn new() -> Result<Self> {
         Ok(Self::build(field::Backend::Reference)?.0)
     }
+    pub fn with_leaf_target(
+        target: crate::dsl::typed::Target<'static, bool>,
+        entry: u32,
+    ) -> Result<Self> {
+        let leaves = xmss::program_with_target(target)?;
+        Ok(Self::build_with_leaves(field::Backend::Reference, leaves, entry)?.0)
+    }
     /// Prepare the self-aggregating program with word DSL components.
     pub fn new_dsl() -> Result<Self> {
         Ok(Self::build(field::Backend::Dsl)?.0)
+    }
+    pub fn dsl_with_leaf_target(
+        target: crate::dsl::typed::Target<'static, bool>,
+        entry: u32,
+    ) -> Result<Self> {
+        let leaves = xmss::program_with_target(target)?;
+        Ok(Self::build_with_leaves(field::Backend::Dsl, leaves, entry)?.0)
     }
 
     /// Emits the recursively linked witness kernels for this application key.
@@ -171,16 +191,27 @@ impl AggregateProgram {
         Ok(source)
     }
     fn build(backend: field::Backend) -> Result<(Self, Program)> {
+        Self::build_with_leaves(backend, xmss::program()?, ENTRY)
+    }
+
+    fn build_with_leaves(
+        backend: field::Backend,
+        leaves: Program,
+        entry: u32,
+    ) -> Result<(Self, Program)> {
+        if entry != ENTRY {
+            return Err(Error::Statement("expected the recursive partition entry"));
+        }
         let profile = Profile {
             boolean: BooleanBackend::Rmfe16,
             ..Default::default()
         };
-        let leaves = xmss::program()?;
         let initial = crate::verifier::Program::from_rcs(&leaves, profile)?;
         let mut shape = fold::Layout::from(&initial);
         let mut metadata = initial.components;
         loop {
             let mut source = leaves.clone();
+            source.entry = entry;
             let neutral = MatrixPair::neutral(Digest([0; 32]), shape.tensor(), shape.rows());
             let partition = partition::build(
                 &mut source,
@@ -214,6 +245,10 @@ impl AggregateProgram {
                     Self {
                         #[cfg(feature = "prover")]
                         backend,
+                        #[cfg(feature = "prover")]
+                        signature_witness: None,
+                        #[cfg(feature = "prover")]
+                        recursive_witness: None,
                         verifier: Verifier::new(program)?,
                         partition,
                         recursive_kernels,
@@ -271,6 +306,8 @@ impl AggregateProgram {
 
 #[cfg(feature = "prover")]
 mod prove;
+#[cfg(feature = "prover")]
+pub use field::{RecursiveHost, RecursiveKernel};
 #[cfg(feature = "prover")]
 pub use prove::{PreparedChildren, Segment};
 

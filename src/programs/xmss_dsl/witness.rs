@@ -1,5 +1,5 @@
+use crate::{literal_id, programs::xmss_dsl::circuit::{self as components, REGISTRY}};
 use super::{Claim, Scheme, XmssProgram, layout as c};
-#[cfg(any(test, feature = "bench"))]
 use crate::dsl::Request;
 use crate::{
     Error, Result, Statement,
@@ -14,7 +14,7 @@ fn digest(bytes: &[u8; 16]) -> [u64; 2] {
     ]
 }
 
-struct Signature<'a, S: Scheme> {
+pub struct Signature<'a, S: Scheme> {
     addr: usize,
     claim: &'a Claim,
     signature: &'a S::Signature,
@@ -22,13 +22,9 @@ struct Signature<'a, S: Scheme> {
     frames: Vec<Vec<Vec<u64>>>,
 }
 impl<S: Scheme> Signature<'_, S> {
-    fn generated(mut self) -> Result<Vec<Vec<Vec<u64>>>> {
+    fn generated(mut self, run: SignatureKernel<S>) -> Result<Vec<Vec<Vec<u64>>>> {
         let address = self.addr as u64;
-        if S::SINGLE_LAYER {
-            zoltraak_witness::xmss_1_layer::witness_verify_signature(&mut self, [address])?;
-        } else {
-            zoltraak_witness::xmss_legacy::witness_verify_signature(&mut self, [address])?;
-        }
+        run(&mut self, [address])?;
         Ok(self.frames)
     }
 }
@@ -90,31 +86,26 @@ impl<S: Scheme> NativeHost for Signature<'_, S> {
         }
         Ok(())
     }
-    fn external(&mut self, owner: u32, target: u32, args: &[u64], out: &mut [u64]) -> Result<()> {
-        if target as usize != c::PERMUTATION || out.len() != 25 {
-            return Err(Error::Statement("unknown XMSS witness call"));
-        }
-        let mut state: [u64; 25] = args
-            .try_into()
-            .map_err(|_| Error::Statement("XMSS Keccak input"))?;
-        tracing::info_span!("Keccak evaluation").in_scope(|| keccak256::keccak_f(&mut state));
-        if owner as usize == c::FULL {
-            self.sponge = state;
-        }
-        self.frames[c::PERMUTATION].push([state.as_slice(), args].concat());
-        out.copy_from_slice(&state);
-        Ok(())
+    fn external(&mut self, _: u32, _: u32, _: &[u64], _: &mut [u64]) -> Result<()> {
+        Err(Error::Statement("unknown XMSS witness call"))
     }
+
+    fn push_native_frame(&mut self, owner: u32, component: u32, frame: Vec<u64>) {
+        if component as usize == literal_id!(REGISTRY; components::keccak_f) && owner as usize == literal_id!(REGISTRY; components::sponge_full) {
+            self.sponge.copy_from_slice(&frame[..25]);
+        }
+        self.push_frame(component, frame);
+    }
+
     fn push_frame(&mut self, component: u32, frame: Vec<u64>) {
         self.frames[component as usize].push(frame);
     }
 }
 
 impl<S: Scheme> Signature<'_, S> {
-    #[cfg(any(test, feature = "bench"))]
     fn interpreted(mut self, app: &XmssProgram<S>) -> Result<Vec<Vec<Vec<u64>>>> {
         let mut result = app.program.run_with(
-            c::VERIFY as u32,
+            literal_id!(REGISTRY; components::verify) as u32,
             &[self.addr as u64],
             |owner, req, size, _| match req {
                 Request::Advice { site, context } => {
@@ -122,22 +113,25 @@ impl<S: Scheme> Signature<'_, S> {
                     self.advice(owner, site, context, &mut out)?;
                     Ok(Some(out))
                 }
-                Request::Call { target, arguments } if *target as usize == c::PERMUTATION => {
-                    let mut out = vec![0; size];
-                    self.external(owner, *target, arguments, &mut out)?;
-                    Ok(Some(out))
+                Request::Call { target, arguments } if *target as usize == literal_id!(REGISTRY; components::keccak_f) => {
+                    let done = app.program.run_native(*target, arguments)?
+                        .ok_or(Error::Statement("missing XMSS Keccak witness"))?;
+                    for (component, frame) in done.frames {
+                        self.push_native_frame(owner, component, frame);
+                    }
+                    Ok(Some(done.outputs))
                 }
                 Request::Call { .. } => Ok(None),
             },
         )?;
-        result.frames[c::PERMUTATION] = std::mem::take(&mut self.frames[c::PERMUTATION]);
+        result.frames[literal_id!(REGISTRY; components::keccak_f)] = std::mem::take(&mut self.frames[literal_id!(REGISTRY; components::keccak_f)]);
         Ok(result.frames)
     }
 }
 
 // Each signature runs in its own worker. The calls emitted by a batch frame
 // correspond to signature and successor jobs already scheduled by the coordinator.
-struct BatchFrames<'a>(&'a mut [Vec<Vec<u64>>]);
+pub struct BatchFrames<'a>(&'a mut [Vec<Vec<u64>>]);
 impl NativeHost for BatchFrames<'_> {
     type Error = Error;
     fn advice(&mut self, _: u32, site: &'static str, args: &[u64], out: &mut [u64]) -> Result<()> {
@@ -149,7 +143,7 @@ impl NativeHost for BatchFrames<'_> {
         Ok(())
     }
     fn external(&mut self, _: u32, id: u32, _: &[u64], out: &mut [u64]) -> Result<()> {
-        if out.is_empty() && matches!(id as usize, c::BATCH | c::BATCH_DONE | c::VERIFY) {
+        if out.is_empty() && [literal_id!(REGISTRY; components::batch_next), literal_id!(REGISTRY; components::batch_done), literal_id!(REGISTRY; components::verify)].contains(&(id as usize)) {
             Ok(())
         } else {
             Err(Error::Statement("XMSS batch call"))
@@ -159,9 +153,27 @@ impl NativeHost for BatchFrames<'_> {
         self.0[id as usize].push(frame);
     }
 }
+pub type SignatureKernel<S> = fn(&mut Signature<'_, S>, [u64; 1]) -> Result<[u64; 0]>;
+pub type BatchKernel = fn(u32, &mut BatchFrames<'_>, &[u64]) -> Result<Vec<u64>>;
+
+pub(super) struct Compiled<S: Scheme> {
+    signature: SignatureKernel<S>,
+    batch: BatchKernel,
+}
+
 impl<S: Scheme> XmssProgram<S> {
+    /// Attach the generated witness entrypoints selected by the executable.
+    pub fn with_witness(mut self, signature: SignatureKernel<S>, batch: BatchKernel) -> Self {
+        self.witness = Some(Compiled { signature, batch });
+        self
+    }
+
+    fn compiled(&self) -> Result<&Compiled<S>> {
+        self.witness.as_ref().ok_or(Error::Statement("XMSS witness kernels are not attached"))
+    }
+
     fn batch_step(&self, id: usize, args: &[u64], frames: &mut [Vec<Vec<u64>>]) -> Result<()> {
-        zoltraak_witness::xmss_batch::run(id as u32, &mut BatchFrames(frames), args)?;
+        (self.compiled()?.batch)(id as u32, &mut BatchFrames(frames), args)?;
         Ok(())
     }
     pub fn solve_frames(
@@ -169,10 +181,10 @@ impl<S: Scheme> XmssProgram<S> {
         claims: &[Claim],
         signatures: &[S::Signature],
     ) -> Result<(Statement, Vec<Vec<Vec<u64>>>)> {
-        self.batch(claims, signatures, None, |job| job.generated())
+        let run = self.compiled()?.signature;
+        self.batch(claims, signatures, None, |job| job.generated(run))
     }
-    /// Benchmark the very same linked kernels through the stage interpreter.
-    #[cfg(any(test, feature = "bench"))]
+    /// Interpret each signature and use the attached batch kernel for dispatch.
     pub fn solve_frames_interpreted(
         &self,
         claims: &[Claim],
@@ -181,11 +193,10 @@ impl<S: Scheme> XmssProgram<S> {
         self.batch(claims, signatures, None, |job| job.interpreted(self))
     }
 
-    #[cfg(feature = "bench")]
     pub fn prepare_grouped(&self) -> Result<GroupedSignatures<'_, S>> {
         use crate::dsl::InputKind;
 
-        let graph = self.program.kernel(c::VERIFY as u32)?.witness_graph();
+        let graph = self.program.kernel(literal_id!(REGISTRY; components::verify) as u32)?.witness_graph();
         let mut groups = graph.groups.iter().filter(|group| group.completes_frame());
         let argument = graph
             .inputs
@@ -215,8 +226,8 @@ impl<S: Scheme> XmssProgram<S> {
         }
         let empty = || vec![vec![]; self.program.source.components.len()];
         let mut frames = empty();
-        self.batch_step(c::ROOT, &[n as u64], &mut frames)?;
-        self.batch_step(c::BATCH_DONE, &[n as u64, 0], &mut frames)?;
+        self.batch_step(literal_id!(REGISTRY; components::entry), &[n as u64], &mut frames)?;
+        self.batch_step(literal_id!(REGISTRY; components::batch_done), &[n as u64, 0], &mut frames)?;
         let batches = parallel::map_collect(n, |index| {
             let addr = addresses.map_or(index, |addresses| addresses[index]);
             let mut rows = run(Signature::<S> {
@@ -226,7 +237,7 @@ impl<S: Scheme> XmssProgram<S> {
                 sponge: [0; 25],
                 frames: empty(),
             })?;
-            self.batch_step(c::BATCH, &[addr as u64, (n - addr) as u64], &mut rows)?;
+            self.batch_step(literal_id!(REGISTRY; components::batch_next), &[addr as u64, (n - addr) as u64], &mut rows)?;
             Ok(rows)
         });
         let mut batches = batches.into_iter().collect::<Result<Vec<_>>>()?;
@@ -263,11 +274,9 @@ impl<S: Scheme> XmssProgram<S> {
     }
 }
 
-/// Bench-only dispatcher for the existing whole-signature kernel.
-#[cfg(feature = "bench")]
+/// Scheduler-backed dispatcher for the existing whole-signature kernel.
 pub struct GroupedSignatures<'a, S: Scheme>(&'a XmssProgram<S>);
 
-#[cfg(feature = "bench")]
 impl<S: Scheme> GroupedSignatures<'_, S> {
     pub fn solve_frames(
         &self,
@@ -294,13 +303,15 @@ impl<S: Scheme> GroupedSignatures<'_, S> {
             .map(|job| *inputs[job].value().expect("ready signature input"))
             .collect();
         assert_eq!(addresses.len(), claims.len());
+        let run = self.0.compiled()?.signature;
         self.0
-            .batch(claims, signatures, Some(&addresses), |job| job.generated())
+            .batch(claims, signatures, Some(&addresses), |job| job.generated(run))
     }
 }
 
 impl<S: Scheme> XmssProgram<S> {
     pub(in crate::programs) fn signature_frames(
+        run: SignatureKernel<S>,
         addr: usize,
         claim: &Claim,
         signature: &S::Signature,
@@ -310,8 +321,8 @@ impl<S: Scheme> XmssProgram<S> {
             claim,
             signature,
             sponge: [0; 25],
-            frames: vec![vec![]; super::COMPONENT_NAMES.len()],
+            frames: vec![vec![]; components::REGISTRY.len()],
         }
-        .generated()
+        .generated(run)
     }
 }

@@ -108,7 +108,7 @@ impl<F> Schedule<F> {
 fn polynomial(t: &mut ProofTranscript, claim: E, degree: usize) -> Result<Vec<E>> {
     let c = t.next_scalar()?;
     let tail = t.next_scalars(degree - 1)?;
-    Ok([vec![c, claim + E::sum(tail.iter().copied())], tail].concat())
+    Ok([vec![c, claim + tail.iter().copied().sum::<E>()], tail].concat())
 }
 fn shared(
     t: &mut ProofTranscript,
@@ -221,7 +221,7 @@ pub(super) fn reduce(
         t.grind_check(grinding_bits(rmfe::PROJECTION_DEGREE))?;
         let xi = t.sample();
         let next = rmfe::embedding_weights(xi);
-        (poly_eval(&coeff, xi), next, E::sum(next))
+        (poly_eval(&coeff, xi), next, (next).into_iter().sum::<E>())
     } else {
         (ZERO, [ZERO; 16], ONE)
     };

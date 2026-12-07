@@ -1,186 +1,155 @@
 #!/usr/bin/env python3
-"""Compare recursive XMSS leaf and root timings on this tree and local master."""
-
+"""Compare the compiled RCS XMSS leaf and recursive root with two stock leanVM revisions."""
 import argparse
 import hashlib
 import json
 import math
 import os
-import random
+from pathlib import Path
 import shutil
 import statistics
 import subprocess
 import tempfile
-from pathlib import Path
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLE = "aggregate_scale"
-METRICS = (
-    ("leaf_ms", "Leaf"),
-    ("prepare_ms", "Root witness prep"),
-    ("root_ms", "Root total"),
-)
+UPSTREAM = "https://github.com/leanEthereum/leanVM.git"
+REVISIONS = {
+    "website": "2af6d8f490ec198bed25d87948c89bd896b87832",
+    "latest": "5e77be1c5fc2d4dbade2092993260b10bae593ae",
+}
+RECORD_SIZE = 32 + 32 + 1556
 
 
-def git(*args):
-    return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
+def build(work, repo, offline, jobs):
+    env = dict(os.environ, RUSTFLAGS="-C target-cpu=native")
+    env["RUSTUP_TOOLCHAIN"] = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
+    args = ["cargo", "build", "--release", "--locked", "-j", str(jobs)]
+    if offline:
+        args.append("--offline")
+    rcs_target = work / "rcs-target"
+    subprocess.run(args + ["--features", "bench", "--example", "aggregate_scale"],
+                   cwd=ROOT, env=dict(env, CARGO_TARGET_DIR=str(rcs_target)), check=True)
+    bins = {"rcs": rcs_target / "release/examples/aggregate_scale"}
+    for label, rev in REVISIONS.items():
+        src = work / label
+        subprocess.run(["git", "clone", "--quiet", "--no-checkout", str(repo), src], check=True)
+        subprocess.run(["git", "checkout", "--quiet", "--detach", rev], cwd=src, check=True)
+        example = src / "bench/examples/rcs_xmss_scale.rs"
+        example.parent.mkdir(exist_ok=True)
+        shutil.copyfile(ROOT / "scripts/leanvm/xmss_scale.rs", example)
+        target = work / (label + "-target")
+        subprocess.run(args + ["-p", "leanvm-bench", "--example", "rcs_xmss_scale"],
+                       cwd=src, env=dict(env, CARGO_TARGET_DIR=str(target),
+                                         RUSTC_WRAPPER=str(src / "scripts/tier-rustc")), check=True)
+        bins[label] = target / "release/examples/rcs_xmss_scale"
+    return bins
 
 
-def digest(path):
-    with path.open("rb") as file:
-        return hashlib.file_digest(file, "sha256").hexdigest()
+def campaign(output, bins, records, leaf, fanout, workers, repeats):
+    cpus = sorted(os.sched_getaffinity(0))[:workers]
+    if len(cpus) != workers:
+        raise ValueError("not enough available CPUs for the requested worker count")
+    mask = ",".join(map(str, cpus))
+    stages = output / "children"
+    stages.mkdir()
+    log = output / "run.log"
+    def run(label, mode):
+        cmd = ["taskset", "-c", mask, str(bins[label]), mode, str(workers), "0", str(leaf),
+               str(fanout), str(stages / label), str(records)]
+        with log.open("ab") as out:
+            result = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=out)
+            out.write(result.stdout)
+        if result.returncode:
+            raise RuntimeError(f"{label} {mode} exited {result.returncode}. See {log}")
+        if mode == "measure":
+            return json.loads(result.stdout.splitlines()[-1])
 
-
-def build(source, target, output, args, env):
-    cmd = [
-        "cargo", "build", "--release", "--locked", "--features", "bench",
-        "--example", EXAMPLE, "--target-dir", str(target),
-    ]
-    if args.offline:
-        cmd.append("--offline")
-    if args.jobs is not None:
-        cmd.extend(["--jobs", str(args.jobs)])
-    subprocess.run(cmd, cwd=source, env=env, check=True)
-    shutil.copy2(target / "release" / "examples" / EXAMPLE, output)
-
-
-def summarize(samples, threads):
-    for label in ("master", "current"):
-        for workers in threads:
-            rows = [row for row in samples if (row["branch"], row["threads"]) == (label, workers)]
-            group = {"branch": label, "threads": workers, "samples": len(rows)}
-            for key, _ in METRICS:
-                seconds = [row[key] / 1000 for row in rows]
-                group[key.removesuffix("_ms")] = {
-                    "mean_s": statistics.mean(seconds),
-                    "stdev_s": statistics.stdev(seconds) if len(seconds) > 1 else None,
-                }
-            yield group
-
-
-def report(summary):
-    lines = [
-        "| Branch | Workers | " + " | ".join(label + " (s)" for _, label in METRICS) + " |",
-        "|---|---:|" + "---:|" * len(METRICS),
-    ]
-    for group in summary:
-        fields = [group["branch"], str(group["threads"])]
-        for key, _ in METRICS:
-            values = group[key.removesuffix("_ms")]
-            deviation = values["stdev_s"]
-            mean = values["mean_s"]
-            fields.append(f"{mean:.3f} ± {deviation:.3f}" if deviation is not None else f"{mean:.3f}")
-        lines.append("| " + " | ".join(fields) + " |")
-    return "\n".join(lines) + "\n"
+    if not records.exists():
+        print(f"Generating {leaf * fanout:,} signers using the website revision", flush=True)
+        run("website", "export")
+    if records.stat().st_size % RECORD_SIZE or records.stat().st_size < leaf * fanout * RECORD_SIZE:
+        raise ValueError("signer file must contain complete one-layer records for all leaves")
+    with records.open("rb") as stream:
+        signer_digest = hashlib.sha256(stream.read(leaf * fanout * RECORD_SIZE)).hexdigest()
+    labels = ["rcs", *REVISIONS]
+    for label in labels:
+        print(f"Staging and verifying {fanout} distinct {label} leaves", flush=True)
+        run(label, "stage")
+    rows = {label: [] for label in labels}
+    with (output / "samples.jsonl").open("w") as raw:
+        for i in range(repeats):
+            # Rotate first position; never time two provers concurrently.
+            for label in labels[i % len(labels):] + labels[:i % len(labels)]:
+                print(f"Measuring {label}, pass {i+1}/{repeats}", flush=True)
+                row = run(label, "measure")
+                if (row["threads"], row["leaf_rows"], row["root_rows"], row["leaf_log_inv_rate"], row["root_log_inv_rate"]) != (workers, leaf, leaf * fanout, 2, 1):
+                    raise ValueError(f"{label} reported a different workload")
+                if any(not math.isfinite(row[k]) or row[k] <= 0 for k in ("leaf_ms", "root_ms")):
+                    raise ValueError(f"{label} returned an invalid timing")
+                row.update(backend=label, repeat=i+1)
+                rows[label].append(row)
+                raw.write(json.dumps(row)+"\n")
+                raw.flush()
+    meta = dict(revisions=REVISIONS, signer_sha256=signer_digest, workers=workers, cpus=cpus,
+                binary_sha256={name: hashlib.sha256(binary.read_bytes()).hexdigest() for name, binary in bins.items()},
+                repeats=repeats, signatures_per_leaf=leaf, children=fanout, log_inv_rates=[2, 1],
+                rustc=subprocess.check_output(["rustc", "-V"], cwd=ROOT, text=True).strip(),
+                rcs_donor=tomllib.loads((ROOT / "Cargo.toml").read_text())["dependencies"]["donor"]["rev"])
+    (output / "metadata.json").write_text(json.dumps(meta, indent=2)+"\n")
+    summary = [f"{workers} pinned workers, {leaf:,} signatures per leaf, {fanout} leaves, {repeats} measured passes.",
+               "", "| Prover | Leaf (s) | Root (s) | One leaf + root (s) | Leaf bytes | Root bytes |",
+               "|---|---:|---:|---:|---:|---:|"]
+    for label in labels:
+        group = rows[label]
+        def median(key):
+            return statistics.median(r[key] for r in group)
+        leaf_s, root_s = median("leaf_ms") / 1000, median("root_ms") / 1000
+        summary.append(f"| {label} | {leaf_s:.3f} | {root_s:.3f} | {leaf_s + root_s:.3f} | {median('leaf_bytes'):,.0f} | {median('root_bytes'):,.0f} |")
+    summary.extend(["", "RCS phase medians in milliseconds", "",
+                    "| Stage | Witness | Packing | Proof |", "|---|---:|---:|---:|"])
+    for stage, keys in [("Leaf", ("leaf_prepare_ms", "leaf_pack_ms", "leaf_prove_ms")),
+                        ("Root", ("prepare_ms", "root_pack_ms", "root_prove_ms"))]:
+        times = [statistics.median(r[k] for r in rows["rcs"]) for k in keys]
+        summary.append(f"| {stage} | " + " | ".join(f"{t:.1f}" for t in times) + " |")
+    table = "\n".join(summary)+"\n"
+    (output / "summary.md").write_text(table)
+    print(table)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, required=True, help="empty directory for logs and results")
-    parser.add_argument("--baseline", default="master", help="local Git ref to compare")
-    parser.add_argument("--fixtures", type=int, default=10)
-    parser.add_argument("--threads", type=int, nargs="+", default=[1, 8])
-    parser.add_argument("--leaf-size", type=int, default=1400)
-    parser.add_argument("--fanout", type=int, default=16)
-    parser.add_argument("--first-offset", type=int, default=51)
-    parser.add_argument("--jobs", type=int, help="Cargo build concurrency")
-    parser.add_argument("--offline", action="store_true", help="build using Cargo's local cache")
-    args = parser.parse_args()
-    cpus = sorted(os.sched_getaffinity(0))
-    if (
-        args.fixtures < 1 or args.leaf_size < 2 or args.fanout < 2 or args.first_offset < 0
-        or (args.jobs is not None and args.jobs < 1)
-        or len(set(args.threads)) != len(args.threads)
-        or any(n < 1 or n > len(cpus) for n in args.threads)
-    ):
-        parser.error(f"expected valid dimensions and distinct worker counts within {len(cpus)} available CPUs")
-
-    output = args.output.resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    if any(output.iterdir()):
-        parser.error("--output must be empty")
-
-    master = git("rev-parse", "--verify", f"{args.baseline}^{{commit}}")
-    env = os.environ.copy()
-    env.setdefault("RUSTFLAGS", "-C target-cpu=native")
-    target = (ROOT / env.get("CARGO_TARGET_DIR", "target")).resolve()
-    masks = {threads: cpus[:threads] for threads in args.threads}
-    metadata = {
-        "baseline_commit": master,
-        "working_tree_head": git("rev-parse", "HEAD"),
-        "working_tree_status": git("status", "--short"),
-        "fixtures": args.fixtures,
-        "leaf_size": args.leaf_size,
-        "fanout": args.fanout,
-        "first_offset": args.first_offset,
-        "cpu_masks": masks,
-        "rustflags": env["RUSTFLAGS"],
-        "rustc": subprocess.check_output(["rustc", "-Vv"], text=True),
-        "driver_sha256": digest(ROOT / "examples" / f"{EXAMPLE}.rs"),
-    }
-    with tempfile.TemporaryDirectory(prefix="aggregate-compare-") as temp:
-        work = Path(temp)
-        binaries = {name: work / name for name in ("master", "current")}
-        baseline = work / "baseline"
-        baseline.mkdir()
-        archive = work / "baseline.tar"
-        subprocess.run(["git", "archive", "--output", str(archive), master], cwd=ROOT, check=True)
-        subprocess.run(["tar", "-xf", str(archive), "-C", str(baseline)], check=True)
-        shutil.copyfile(ROOT / "examples" / f"{EXAMPLE}.rs", baseline / "examples" / f"{EXAMPLE}.rs")
-
-        for name, source in (("master", baseline), ("current", ROOT)):
-            print(f"Building {name}", flush=True)
-            build(source, target, binaries[name], args, env)
-        metadata["binaries_sha256"] = {name: digest(path) for name, path in binaries.items()}
-        (output / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
-
-        def run(name, mode, threads, offset, cache, log_name):
-            cmd = [
-                "taskset", "-c", ",".join(map(str, masks[threads])),
-                str(binaries[name]), mode, str(threads), str(offset),
-                str(args.leaf_size), str(args.fanout), str(cache),
-            ]
-            log_path = output / f"{log_name}.stderr"
-            with log_path.open("w") as log:
-                try:
-                    return subprocess.check_output(cmd, cwd=ROOT, text=True, stderr=log)
-                except subprocess.CalledProcessError as error:
-                    raise RuntimeError(f"{log_name} failed; see {log_path}") from error
-
-        configs = [(name, n) for n in args.threads for name in binaries]
-        random.Random(57).shuffle(configs)
-        samples = []
-        stride = args.leaf_size * args.fanout
-        with (output / "samples.jsonl").open("w") as raw:
-            for fixture in range(args.fixtures):
-                offset = args.first_offset + fixture * stride
-                print(f"Fixture {fixture + 1}/{args.fixtures}: preparing child proofs", flush=True)
-                with tempfile.TemporaryDirectory(dir=work, prefix="fixture-") as cache:
-                    run("master", "stage", max(args.threads), offset, cache, f"{fixture}-stage")
-                    paired = []
-                    order = configs if fixture % 2 == 0 else reversed(configs)
-                    for name, threads in order:
-                        print(f"Fixture {fixture + 1}/{args.fixtures}: {name}, {threads} workers", flush=True)
-                        log_name = f"{fixture}-{name}-{threads}"
-                        row = json.loads(run(name, "measure", threads, offset, cache, log_name))
-                        if (row["offset"], row["threads"]) != (offset, threads):
-                            raise RuntimeError(f"benchmark returned the wrong configuration for {log_name}")
-                        if any(not math.isfinite(row[key]) or row[key] < 0 for key, _ in METRICS):
-                            raise RuntimeError(f"invalid timing for {log_name}")
-                        row.update(branch=name, fixture=fixture)
-                        raw.write(json.dumps(row) + "\n")
-                        raw.flush()
-                        paired.append(row)
-                    for key in ("leaf_id", "root_id"):
-                        if len({row[key] for row in paired}) != 1:
-                            raise RuntimeError(f"{key} differs across configurations for fixture {fixture}")
-                    samples.extend(paired)
-
-    summary = list(summarize(samples, args.threads))
-    (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    table = report(summary)
-    (output / "summary.md").write_text(table)
-    print(table, end="")
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--output", required=True, type=Path)
+    p.add_argument("--leanvm-repo", help="local clone with both upstream revisions, or a Git URL")
+    p.add_argument("--signer-records", type=Path, help="existing upstream one-layer signer records")
+    p.add_argument("--leaf-size", type=int, default=1300)
+    p.add_argument("--fanout", type=int, default=16)
+    p.add_argument("--threads", type=int, default=16)
+    p.add_argument("--repeats", type=int, default=5)
+    p.add_argument("--jobs", type=int, default=6)
+    p.add_argument("--offline", action="store_true", help="use a local clone and cached Cargo dependencies")
+    args = p.parse_args()
+    if args.leaf_size < 2 or not 2 <= args.fanout <= 16 or min(args.jobs, args.threads, args.repeats) < 1:
+        p.error("invalid tree, worker count or repeats")
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    if any(out.iterdir()):
+        p.error("--output must be empty")
+    local = ROOT / "leanVM"
+    has_sources = local.is_dir() and all(
+        subprocess.run(["git", "-C", local, "cat-file", "-e", rev + "^{commit}"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        for rev in REVISIONS.values()
+    )
+    repo = args.leanvm_repo or (local if has_sources else UPSTREAM)
+    if args.offline and not Path(repo).is_dir():
+        p.error("--offline requires a local LeanVM checkout")
+    records = args.signer_records.resolve() if args.signer_records else out / "signers.bin"
+    if args.signer_records and not records.is_file():
+        p.error("--signer-records must exist")
+    with tempfile.TemporaryDirectory(prefix="rcs-xmss-") as build_dir:
+        bins = build(Path(build_dir), repo, args.offline, args.jobs)
+        campaign(out, bins, records, args.leaf_size, args.fanout, args.threads, args.repeats)
 
 
 if __name__ == "__main__":

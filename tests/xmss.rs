@@ -1,8 +1,8 @@
 #![cfg(feature = "prover")]
 #[allow(dead_code)]
-#[path = "../examples/support/xmss_fixture.rs"]
+#[path = "../examples/support/xmss_legacy_fixture.rs"]
 mod fixture;
-use rcs::programs::xmss::{self, Claim, XmssProgram};
+use rcs::programs::xmss_legacy::{self as xmss, Claim, XmssProgram};
 
 #[test]
 fn xmss_proofs_match_the_upstream_verification_vectors() {
@@ -22,7 +22,7 @@ fn check_vectors(
     verifier: &rcs::Verifier,
     solve: impl Fn(
         &[Claim],
-        &[lean_xmss::LeanXmssSignature],
+        &[lean_xmss_legacy::LeanXmssSignature],
     ) -> (rcs::Statement, rcs::verifier::Header, Vec<u64>),
 ) {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/xmss");
@@ -40,8 +40,8 @@ fn check_vectors(
             assert!(!expected, "{case}");
             continue;
         };
-        let native = lean_xmss::verify(
-            &lean_xmss::LeanXmssPublicKey::from_bytes(&claim.public_key),
+        let native = lean_xmss_legacy::verify(
+            &lean_xmss_legacy::LeanXmssPublicKey::from_bytes(&claim.public_key),
             &claim.message,
             &signature,
         );

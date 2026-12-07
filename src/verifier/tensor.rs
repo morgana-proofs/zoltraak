@@ -25,27 +25,31 @@ impl Operands {
     fn at(&self, p: &Program, op: &[E], a: &[E]) -> E {
         let w = p.words();
         let s = p.slots();
-        let gamma = E::sum(
-            self.gamma
-                .iter()
-                .enumerate()
-                .map(|(j, &v)| v * eq_index(&a[..w], j)),
-        );
+        let gamma = self
+            .gamma
+            .iter()
+            .enumerate()
+            .map(|(j, &v)| v * eq_index(&a[..w], j))
+            .sum::<E>();
         let tuple = gamma
             * eq_eval(&self.slot[..s], &a[w..w + s])
             * eq_index(&self.slot[s..], 0)
             * eq_index(&a[w + s..], 0);
         let native = eq_eval(a, &self.native);
         let boolean = eq_eval(a, &self.boolean);
-        E::sum(CHANNELS.iter().enumerate().map(|(i, _)| {
-            self.scales[i]
-                * eq_index(op, i)
-                * match i {
-                    0..=2 => native,
-                    3..=5 => boolean,
-                    _ => tuple,
-                }
-        }))
+        CHANNELS
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                self.scales[i]
+                    * eq_index(op, i)
+                    * match i {
+                        0..=2 => native,
+                        3..=5 => boolean,
+                        _ => tuple,
+                    }
+            })
+            .sum::<E>()
     }
 }
 /// A fresh conditional obligation from a fully read tiled proof.
@@ -131,11 +135,15 @@ impl Verifier {
             let v = w * source.at(e.column.map_or(1, |x| 2 * x as usize));
             sums[e.component as usize][op] += if e.value() == ONE { v } else { v * e.value() };
         }
-        let value = E::sum(sums.iter().enumerate().map(|(c, terms)| {
-            crate::transcript::dot(terms, &q.operands.scales)
-                * eq_index(&q.z0, c)
-                * eq_index(&q.z, c)
-        }));
+        let value = sums
+            .iter()
+            .enumerate()
+            .map(|(c, terms)| {
+                crate::transcript::dot(terms, &q.operands.scales)
+                    * eq_index(&q.z0, c)
+                    * eq_index(&q.z, c)
+            })
+            .sum::<E>();
         require(value == q.value, "tiled coefficient functional")
     }
     pub fn decide_accumulator(&self, q: &Accumulator) -> Result<()> {
@@ -154,11 +162,11 @@ impl Verifier {
                 if e.value() == ONE { v } else { v * e.value() };
         }
         let op = crate::transcript::eq_kernel(op);
-        let value = E::sum(
-            sums.iter()
-                .enumerate()
-                .map(|(c, v)| eq_index(z, c) * crate::transcript::dot(&op, v)),
-        );
+        let value = sums
+            .iter()
+            .enumerate()
+            .map(|(c, v)| eq_index(z, c) * crate::transcript::dot(&op, v))
+            .sum::<E>();
         require(value == q.value, "tiled accumulator decision")
     }
     /// One degree-two sumcheck for all inherited points and fresh functionals.
@@ -172,25 +180,23 @@ impl Verifier {
         let digest = self.fold_digest(inherited, fresh)?;
         let mut t = ProofTranscript::new(proof, self.id, digest, true);
         let weights = t.samples(inherited.len() + fresh.len());
-        let target = E::sum(
-            inherited
-                .iter()
-                .map(|q| q.value)
-                .chain(fresh.iter().map(|q| q.value))
-                .zip(&weights)
-                .map(|(q, &w)| q * w),
-        );
+        let target = inherited
+            .iter()
+            .map(|q| q.value)
+            .chain(fresh.iter().map(|q| q.value))
+            .zip(&weights)
+            .map(|(q, &w)| q * w)
+            .sum::<E>();
         let terminal = sumcheck::verify(&mut t, target, dim, 2)?;
         let value = t.next_scalar()?;
         let point = terminal.point;
-        let h = E::sum(
-            inherited
-                .iter()
-                .map(|q| eq_eval(&q.point, &point))
-                .chain(fresh.iter().map(|q| q.weight(&self.program, &point)))
-                .zip(weights)
-                .map(|(x, w)| x * w),
-        );
+        let h = inherited
+            .iter()
+            .map(|q| eq_eval(&q.point, &point))
+            .chain(fresh.iter().map(|q| q.weight(&self.program, &point)))
+            .zip(weights)
+            .map(|(x, w)| x * w)
+            .sum::<E>();
         require(terminal.value == h * value, "tiled accumulator sumcheck")?;
         t.finish()?;
         Ok(Accumulator {

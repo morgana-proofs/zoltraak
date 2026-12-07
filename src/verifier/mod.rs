@@ -101,6 +101,7 @@ impl Verifier {
     ) -> Result<TemplateClaim> {
         Ok(self
             .reduce_child(statement, header, proof, None, None)?
+            .0
             .tensor)
     }
     /// Recovers the twelve round-matrix evaluations for an honest child's advice.
@@ -110,7 +111,7 @@ impl Verifier {
         header: &Header,
         proof: &Proof,
     ) -> Result<ChildObligations> {
-        self.reduce_child(statement, header, proof, None, None)
+        Ok(self.reduce_child(statement, header, proof, None, None)?.0)
     }
     /// Verifies the proof conditional on T and the returned K obligations.
     pub fn defer_child(
@@ -120,7 +121,9 @@ impl Verifier {
         proof: &Proof,
         advice: &[E],
     ) -> Result<ChildObligations> {
-        self.reduce_child(statement, header, proof, Some(advice), None)
+        Ok(self
+            .reduce_child(statement, header, proof, Some(advice), None)?
+            .0)
     }
     #[cfg(feature = "prover")]
     pub(crate) fn trace_child(
@@ -130,9 +133,16 @@ impl Verifier {
         proof: &Proof,
         trace: &mut round_matrix::ChildTrace,
     ) -> Result<ChildObligations> {
-        let checked = self.child_obligations(statement, header, proof)?;
+        let (checked, read) = self.reduce_child(statement, header, proof, None, None)?;
         let advice = checked.keccak.iter().map(|q| q.value).collect::<Vec<_>>();
-        self.reduce_child(statement, header, proof, Some(&advice), Some(trace))?;
+        self.reduce_child(
+            statement,
+            header,
+            proof,
+            Some(&advice),
+            Some((&read.scalars, trace)),
+        )?;
+        trace.read = read;
         Ok(checked)
     }
     fn reduce_child(
@@ -141,16 +151,27 @@ impl Verifier {
         header: &Header,
         proof: &Proof,
         advice: Option<&[E]>,
-        trace: Option<&mut round_matrix::ChildTrace>,
-    ) -> Result<ChildObligations> {
+        trace: Option<(&[E], &mut round_matrix::ChildTrace)>,
+    ) -> Result<(ChildObligations, leanvm_verifier::Read)> {
         let mut projections = round_matrix::Projections {
             advice,
-            trace: trace.map(|v| (proof.stream.as_slice(), v)),
+            trace,
             ..Default::default()
         };
         let s = Shape::new(self, statement, header)?;
+        // The same logical leaf can be encoded with different zero-prefix lengths.
+        // The opening authenticates the whole reconstructed leaf. A recursive witness
+        // likewise carries the whole leaf, which always has a full-width encoding.
+        let (&lanes, bytes) = proof
+            .split_last()
+            .ok_or(crate::Error::Statement("empty execution proof"))?;
+        let lanes = usize::from(lanes);
+        require(
+            (1..=1 << leanvm_verifier::INITIAL_FOLDING_FACTOR).contains(&lanes),
+            "WHIR level-zero lane count",
+        )?;
         let mut t = ProofTranscript::new(
-            proof,
+            bytes,
             self.id,
             header.digest(statement),
             projections.trace.is_none(),
@@ -159,7 +180,7 @@ impl Verifier {
         let ood = leanvm_verifier::read_ood(&mut t, s.stack, leanvm_verifier::OOD_GRINDING_BITS)?;
         let prefix = keccak::read(&mut t, &s, &mut projections)?;
         if let Some((_, trace)) = &mut projections.trace {
-            trace.prefix_end = t.stream_offset();
+            trace.prefix_end = t.scalars_read();
         }
         let quadratic::Reduction {
             operands,
@@ -195,21 +216,25 @@ impl Verifier {
             &mut t,
             &s,
             root,
+            lanes,
             ood,
             &logical,
             p,
             endpoints,
             projections.trace.as_mut().map(|(_, t)| &mut **t),
         )?;
-        t.finish()?;
+        let read = t.finish()?;
         require(
             advice.is_none_or(|v| v.len() == projections.claims.len()),
             "Keccak matrix advice length",
         )?;
-        Ok(ChildObligations {
-            tensor: claim,
-            keccak: projections.claims,
-        })
+        Ok((
+            ChildObligations {
+                tensor: claim,
+                keccak: projections.claims,
+            },
+            read,
+        ))
     }
 }
 #[cfg_attr(
@@ -220,6 +245,7 @@ fn close(
     t: &mut ProofTranscript,
     s: &Shape,
     root: Digest,
+    lanes: usize,
     ood: leanvm_verifier::StackClaim<'static>,
     r: &LocalPoint,
     p: E,
@@ -241,7 +267,7 @@ fn close(
             "empty Keccak bit witness",
         )?;
     }
-    let target = p + E::sum(extra.iter().map(|(_, v, w)| *v * *w));
+    let target = p + extra.iter().map(|(_, v, w)| *v * *w).sum::<E>();
     let open = sumcheck::verify(t, target, width + 6, 2)?;
     let v = t.next_scalar()?;
     let mut eval = |kind, view, p: &LocalPoint, source: &[E]| {
@@ -276,13 +302,15 @@ fn close(
     ];
     #[cfg(feature = "prover")]
     if let Some(collector) = trace {
-        collector.whir = whir_trace::read(t, root, s.stack, s.statement.log_inv_rate as usize)?;
+        collector.whir =
+            whir_trace::read(t, root, s.stack, lanes, s.statement.log_inv_rate as usize)?;
         return Ok(());
     }
     leanvm_verifier::verify_stacked_opening(
         t,
         root,
         s.stack,
+        lanes,
         s.statement.log_inv_rate as usize,
         &claims,
     )?;

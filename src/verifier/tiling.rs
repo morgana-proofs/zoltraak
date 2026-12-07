@@ -90,14 +90,13 @@ impl LocalPoint {
 impl Shape<'_> {
     pub(super) fn support(&self, y: &[E], z: &[E]) -> E {
         let zz = Suffix::new(z, self.chunk());
-        E::sum(
-            self.statement
-                .counts
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| **n != 0)
-                .map(|(i, &n)| zz.fixed(i as u64, 0) * prefix_weight(y, n as usize)),
-        )
+        self.statement
+            .counts
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| **n != 0)
+            .map(|(i, &n)| zz.fixed(i as u64, 0) * prefix_weight(y, n as usize))
+            .sum::<E>()
     }
     #[cfg_attr(
         feature = "profile-verifier",
@@ -112,37 +111,35 @@ impl Shape<'_> {
         );
         let ey = matched(&r.y, s);
         let ex: Vec<_> = (0..ey.len()).map(|b| matched(&r.a, &s[b..])).collect();
-        E::sum(
-            self.header
-                .tiles
-                .iter()
-                .filter(|t| t.view == view)
-                .map(|t| {
-                    let c = t.component as usize;
-                    let (a, b) = (usize::from(t.local.free_bits), usize::from(t.instance_bits));
-                    z.fixed(u64::from(t.component), 0)
-                        * x.fixed(t.local.offset, a)
-                        * y.fixed(offset(u64::from(self.statement.counts[c]), b), b)
-                        * src.fixed(t.source_offset, a + b)
-                        * ey[b]
-                        * ex[b][a]
-                }),
-        )
+        self.header
+            .tiles
+            .iter()
+            .filter(|t| t.view == view)
+            .map(|t| {
+                let c = t.component as usize;
+                let (a, b) = (usize::from(t.local.free_bits), usize::from(t.instance_bits));
+                z.fixed(u64::from(t.component), 0)
+                    * x.fixed(t.local.offset, a)
+                    * y.fixed(offset(u64::from(self.statement.counts[c]), b), b)
+                    * src.fixed(t.source_offset, a + b)
+                    * ey[b]
+                    * ex[b][a]
+            })
+            .sum::<E>()
     }
     pub(super) fn active_slots(&self, slot: &[E], y: &[E], z: &[E], side: usize) -> E {
-        E::sum(
-            self.program
-                .components
-                .iter()
-                .zip(&self.statement.counts)
-                .enumerate()
-                .filter(|(_, (c, n))| c.slots[side] != 0 && **n != 0)
-                .map(|(idx, (c, &n))| {
-                    eq_index(z, idx)
-                        * prefix_weight(y, n as usize)
-                        * prefix_weight(slot, c.slots[side] as usize)
-                }),
-        )
+        self.program
+            .components
+            .iter()
+            .zip(&self.statement.counts)
+            .enumerate()
+            .filter(|(_, (c, n))| c.slots[side] != 0 && **n != 0)
+            .map(|(idx, (c, &n))| {
+                eq_index(z, idx)
+                    * prefix_weight(y, n as usize)
+                    * prefix_weight(slot, c.slots[side] as usize)
+            })
+            .sum::<E>()
     }
 }
 

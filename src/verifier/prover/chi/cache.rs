@@ -46,7 +46,8 @@ impl Cache {
             let size = (1 + HALF_ROUNDS) * BITS;
             let mut cache = Vec::<Plane>::with_capacity(size);
             let (initial, rounds) = cache.spare_capacity_mut()[..size].split_at_mut(BITS);
-            let stream = primitives::stream::Stream::new();
+            // SAFETY: this worker owns its destination until the stream drops and fences its writes.
+            let stream = unsafe { primitives::stream::Stream::new() };
             stream.copy(initial, &state);
             let mut u = vec![[0; WORDS]; BITS];
             for (round, dst) in rounds.chunks_exact_mut(BITS).enumerate() {

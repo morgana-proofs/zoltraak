@@ -102,7 +102,7 @@ fn handles_fanout_duplicate_dependencies_and_late_registration() {
 #[test]
 fn xmss_signature_graph_registers_with_the_scheduler() {
     use rcs::dsl::{InputKind, WitnessOutput};
-    use rcs::programs::xmss::dsl::XmssProgram;
+    use rcs::programs::xmss_legacy::dsl::XmssProgram;
 
     let model = XmssProgram::new().unwrap();
     let signature = (0..model.program.source.components.len() as u32)
@@ -276,7 +276,7 @@ fn spawned_component_returns_a_hint_before_its_frame_is_ready() {
 #[test]
 fn zero_witness_entrypoint_feeds_a_hint_to_a_compiled_circuit() {
     use rcs::dsl::scheduler::{Hint, WitnessComponent};
-    use zoltraak_witness::{NativeError, NativeHost, xmss::witness_chain_3};
+    use zoltraak_witness::{NativeError, NativeHost, xmss_legacy::witness_chain_3};
 
     enum Job {
         ReadOpening([u64; 2], Hint<[u64; 2]>),

@@ -61,7 +61,7 @@ impl Assembly {
     pub fn new(p: Program, mode: Backend) -> Self {
         let mut signatures = vec![None; p.components.len()];
         signatures[super::super::partition::PERM] = Some((25, 25));
-        signatures[crate::programs::xmss::VERIFY_SIGNATURE] = Some((1, 0));
+        signatures[crate::programs::xmss_1_layer::VERIFY_SIGNATURE] = Some((1, 0));
         Self {
             mode,
             components: p.components.into_iter().map(Item::Raw).collect(),

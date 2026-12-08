@@ -101,9 +101,10 @@ Keep ordinary Rust helpers unannotated. Several registered functions can
 call the same helper while retaining their own identities. The compiler
 uses the generated `Component` implementation as its typed build contract.
 
-The constructor form `#[component]` also accepts a function that returns a
-prebuilt definition. The [XMSS component module](../programs/xmss_dsl/circuit.rs)
-shows both forms, including the native Keccak relation.
+A native component can declare `#[component(inputs = N)]` on a constructor
+that returns a `NativeDefinition`. The declared input width must match the
+native argument projection. See the
+[Keccak-f registration](../programs/xmss_dsl/circuit.rs).
 
 A library can export a reusable bundle using `component_registry!`. A program
 chooses a complete registry and then selects its root. The XMSS example does

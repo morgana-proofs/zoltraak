@@ -68,6 +68,12 @@ impl NativeDefinition {
         (self.arguments.len(), self.returns.len())
     }
 
+    #[doc(hidden)]
+    pub fn with_input_count(self, inputs: usize) -> Self {
+        assert_eq!(self.arguments.len(), inputs, "declared native component input width");
+        self
+    }
+
     pub(super) fn component(&self, id: u32) -> Result<Component> {
         let words = u32::try_from(self.words).map_err(|_| Error::Statement("native witness width"))?;
         if self.arguments.start > self.arguments.end

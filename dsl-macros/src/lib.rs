@@ -1,7 +1,7 @@
 use proc_macro::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::{
-    Expr, FnArg, ItemFn, Lit, LitStr, MetaNameValue, Token,
+    Expr, FnArg, ItemFn, Lit, LitStr, MetaNameValue, ReturnType, Token, Type,
     parse::{Parse, ParseStream},
     parse_macro_input,
     punctuated::Punctuated,
@@ -50,7 +50,10 @@ pub fn component(options: TokenStream, item: TokenStream) -> TokenStream {
         Some(id) => quote!(::core::option::Option::Some(#id)),
         None => quote!(::core::option::Option::None),
     };
-    if let Some(inputs) = options.inputs {
+    let native = matches!(&function.sig.output,
+        ReturnType::Type(_, ty) if matches!(ty.as_ref(),
+            Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "NativeDefinition")));
+    if let Some(inputs) = options.inputs.as_ref().filter(|_| !native) {
         let mut arguments = function.sig.inputs.iter();
         let (fields, new_args, init, definition_args, instance, build) = match (
             arguments.next(),
@@ -131,6 +134,10 @@ pub fn component(options: TokenStream, item: TokenStream) -> TokenStream {
     };
     let config = &config.ty;
     let output = &function.sig.output;
+    let definition = match options.inputs {
+        Some(inputs) => quote!(super::#name(config).with_input_count(#inputs)),
+        None => quote!(super::#name(config)),
+    };
     quote! {
         #function
 
@@ -147,7 +154,7 @@ pub fn component(options: TokenStream, item: TokenStream) -> TokenStream {
 
             #[track_caller]
             pub fn definition(config: #config) #output {
-                super::#name(config)
+                #definition
             }
         }
     }.into()

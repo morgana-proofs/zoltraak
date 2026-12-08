@@ -422,21 +422,21 @@ macro_rules! component_registry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dsl::{Builder, typed::component};
+    use crate::dsl::typed::{ComponentBuilder, Config, component};
 
-    #[component]
-    fn root((): ()) -> Definition {
-        Builder::new(0).finish(&[])
+    #[component(inputs = 0)]
+    fn root<'scope>(b: &mut impl ComponentBuilder<'scope, 64, Config>) {
+        b.receive(&[]);
     }
 
-    #[component]
-    fn first((): ()) -> Definition {
-        Builder::new(0).finish(&[])
+    #[component(inputs = 0)]
+    fn first<'scope>(b: &mut impl ComponentBuilder<'scope, 64, Config>) {
+        b.receive(&[]);
     }
 
-    #[component]
-    fn second((): ()) -> Definition {
-        Builder::new(0).finish(&[])
+    #[component(inputs = 0)]
+    fn second<'scope>(b: &mut impl ComponentBuilder<'scope, 64, Config>) {
+        b.receive(&[]);
     }
 
     #[test]

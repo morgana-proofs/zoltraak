@@ -327,7 +327,7 @@ macro_rules! witness_advice {
 mod backend;
 
 pub use backend::{CompiledComponent, Compiler, Config, Interpreter, Program};
-pub(crate) use backend::{Bit, PackedWords, Scope, Selector, Word, lower_component, lower_with};
+pub(crate) use backend::{PackedWords, Scope, Word, lower_component, lower_with};
 
 #[doc(hidden)]
 #[track_caller]

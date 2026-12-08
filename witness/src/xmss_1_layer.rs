@@ -2,7 +2,7 @@
 use zoltraak_witness_runtime as zoltraak_witness;
 use zoltraak_witness::NativeHost;
 
-// Component 3 defined at src/programs/xmss_dsl/circuit.rs:176.
+// Component 3 defined at src/programs/xmss_dsl/circuit.rs:191.
 pub fn witness_verify_signature<H: NativeHost>(h: &mut H, args: [u64; 1]) -> Result<[u64; 0], H::Error> {
     let mut r = [0u64; 14];
     r[..1].copy_from_slice(&args);
@@ -16,7 +16,7 @@ pub fn witness_verify_signature<H: NativeHost>(h: &mut H, args: [u64; 1]) -> Res
     Ok([])
 }
 
-// Component 4 defined at src/programs/xmss_dsl/circuit.rs:235.
+// Component 4 defined at src/programs/xmss_dsl/circuit.rs:250.
 pub fn witness_chain_0<H: NativeHost>(h: &mut H, args: [u64; 5]) -> Result<[u64; 2], H::Error> {
     let mut r = [0u64; 23];
     r[..5].copy_from_slice(&args);
@@ -41,7 +41,7 @@ pub fn witness_chain_0<H: NativeHost>(h: &mut H, args: [u64; 5]) -> Result<[u64;
     Ok([r[21], r[22]])
 }
 
-// Component 5 defined at src/programs/xmss_dsl/circuit.rs:235.
+// Component 5 defined at src/programs/xmss_dsl/circuit.rs:250.
 pub fn witness_chain_1<H: NativeHost>(h: &mut H, args: [u64; 5]) -> Result<[u64; 2], H::Error> {
     let mut r = [0u64; 24];
     r[..5].copy_from_slice(&args);
@@ -66,7 +66,7 @@ pub fn witness_chain_1<H: NativeHost>(h: &mut H, args: [u64; 5]) -> Result<[u64;
     Ok([r[22], r[23]])
 }
 
-// Component 6 defined at src/programs/xmss_dsl/circuit.rs:235.
+// Component 6 defined at src/programs/xmss_dsl/circuit.rs:250.
 pub fn witness_chain_2<H: NativeHost>(h: &mut H, args: [u64; 5]) -> Result<[u64; 2], H::Error> {
     let mut r = [0u64; 24];
     r[..5].copy_from_slice(&args);
@@ -91,7 +91,7 @@ pub fn witness_chain_2<H: NativeHost>(h: &mut H, args: [u64; 5]) -> Result<[u64;
     Ok([r[22], r[23]])
 }
 
-// Component 7 defined at src/programs/xmss_dsl/circuit.rs:235.
+// Component 7 defined at src/programs/xmss_dsl/circuit.rs:250.
 pub fn witness_chain_3<H: NativeHost>(h: &mut H, args: [u64; 5]) -> Result<[u64; 2], H::Error> {
     let mut r = [0u64; 7];
     r[..5].copy_from_slice(&args);
@@ -99,7 +99,7 @@ pub fn witness_chain_3<H: NativeHost>(h: &mut H, args: [u64; 5]) -> Result<[u64;
     Ok([r[3], r[4]])
 }
 
-// Component 8 defined at src/programs/xmss_dsl/circuit.rs:257.
+// Component 8 defined at src/programs/xmss_dsl/circuit.rs:272.
 pub fn witness_wots_root<H: NativeHost>(h: &mut H, args: [u64; 8]) -> Result<[u64; 2], H::Error> {
     let mut r = [0u64; 27];
     r[..8].copy_from_slice(&args);
@@ -125,7 +125,7 @@ pub fn witness_wots_root<H: NativeHost>(h: &mut H, args: [u64; 8]) -> Result<[u6
     Ok([r[25], r[26]])
 }
 
-// Component 9 defined at src/programs/xmss_dsl/circuit.rs:293.
+// Component 9 defined at src/programs/xmss_dsl/circuit.rs:308.
 pub fn witness_wots_block<H: NativeHost>(h: &mut H, args: [u64; 8]) -> Result<[u64; 2], H::Error> {
     let mut r = [0u64; 183];
     r[..8].copy_from_slice(&args);
@@ -284,7 +284,7 @@ pub fn witness_wots_block<H: NativeHost>(h: &mut H, args: [u64; 8]) -> Result<[u
     Ok([r[169], r[170]])
 }
 
-// Component 10 defined at src/programs/xmss_dsl/circuit.rs:394.
+// Component 10 defined at src/programs/xmss_dsl/circuit.rs:409.
 pub fn witness_wots_done<H: NativeHost>(h: &mut H, args: [u64; 8]) -> Result<[u64; 2], H::Error> {
     let mut r = [0u64; 36];
     r[..8].copy_from_slice(&args);
@@ -293,7 +293,7 @@ pub fn witness_wots_done<H: NativeHost>(h: &mut H, args: [u64; 8]) -> Result<[u6
     Ok([r[11], r[12]])
 }
 
-// Component 11 defined at src/programs/xmss_dsl/circuit.rs:417.
+// Component 11 defined at src/programs/xmss_dsl/circuit.rs:432.
 pub fn witness_path_next<H: NativeHost>(h: &mut H, args: [u64; 5]) -> Result<[u64; 2], H::Error> {
     let mut r = [0u64; 39];
     r[..5].copy_from_slice(&args);
@@ -337,7 +337,7 @@ pub fn witness_path_next<H: NativeHost>(h: &mut H, args: [u64; 5]) -> Result<[u6
     Ok([r[35], r[36]])
 }
 
-// Component 12 defined at src/programs/xmss_dsl/circuit.rs:417.
+// Component 12 defined at src/programs/xmss_dsl/circuit.rs:432.
 pub fn witness_path_done<H: NativeHost>(h: &mut H, args: [u64; 5]) -> Result<[u64; 2], H::Error> {
     let mut r = [0u64; 7];
     r[..5].copy_from_slice(&args);
@@ -345,7 +345,7 @@ pub fn witness_path_done<H: NativeHost>(h: &mut H, args: [u64; 5]) -> Result<[u6
     Ok([r[3], r[4]])
 }
 
-// Component 13 defined at src/programs/xmss_dsl/circuit.rs:482.
+// Component 13 defined at src/programs/xmss_dsl/circuit.rs:497.
 pub fn witness_leaf_first<H: NativeHost>(h: &mut H, args: [u64; 25]) -> Result<[u64; 0], H::Error> {
     let mut r = [0u64; 30];
     r[..25].copy_from_slice(&args);
@@ -359,7 +359,7 @@ pub fn witness_leaf_first<H: NativeHost>(h: &mut H, args: [u64; 25]) -> Result<[
     Ok([])
 }
 
-// Component 14 defined at src/programs/xmss_dsl/circuit.rs:482.
+// Component 14 defined at src/programs/xmss_dsl/circuit.rs:497.
 pub fn witness_leaf_carry<H: NativeHost>(h: &mut H, args: [u64; 25]) -> Result<[u64; 0], H::Error> {
     let mut r = [0u64; 25];
     r[..25].copy_from_slice(&args);
@@ -368,7 +368,7 @@ pub fn witness_leaf_carry<H: NativeHost>(h: &mut H, args: [u64; 25]) -> Result<[
     Ok([])
 }
 
-// Component 15 defined at src/programs/xmss_dsl/circuit.rs:482.
+// Component 15 defined at src/programs/xmss_dsl/circuit.rs:497.
 pub fn witness_leaf_plain<H: NativeHost>(h: &mut H, args: [u64; 25]) -> Result<[u64; 0], H::Error> {
     let mut r = [0u64; 25];
     r[..25].copy_from_slice(&args);
@@ -377,7 +377,7 @@ pub fn witness_leaf_plain<H: NativeHost>(h: &mut H, args: [u64; 25]) -> Result<[
     Ok([])
 }
 
-// Component 16 defined at src/programs/xmss_dsl/circuit.rs:482.
+// Component 16 defined at src/programs/xmss_dsl/circuit.rs:497.
 pub fn witness_leaf_finish<H: NativeHost>(h: &mut H, args: [u64; 25]) -> Result<[u64; 0], H::Error> {
     let mut r = [0u64; 25];
     r[..25].copy_from_slice(&args);
@@ -386,7 +386,7 @@ pub fn witness_leaf_finish<H: NativeHost>(h: &mut H, args: [u64; 25]) -> Result<
     Ok([])
 }
 
-// Component 17 defined at src/programs/xmss_dsl/circuit.rs:516.
+// Component 17 defined at src/programs/xmss_dsl/circuit.rs:531.
 pub fn witness_sponge_short<H: NativeHost>(h: &mut H, args: [u64; 9]) -> Result<[u64; 2], H::Error> {
     let mut r = [0u64; 41];
     r[..9].copy_from_slice(&args);
@@ -403,7 +403,7 @@ pub fn witness_sponge_short<H: NativeHost>(h: &mut H, args: [u64; 9]) -> Result<
     Ok([r[16], r[17]])
 }
 
-// Component 18 defined at src/programs/xmss_dsl/circuit.rs:538.
+// Component 18 defined at src/programs/xmss_dsl/circuit.rs:553.
 pub fn witness_sponge_full<H: NativeHost>(h: &mut H, args: [u64; 20]) -> Result<[u64; 0], H::Error> {
     let mut r = [0u64; 87];
     r[..20].copy_from_slice(&args);
@@ -431,7 +431,7 @@ pub fn witness_sponge_full<H: NativeHost>(h: &mut H, args: [u64; 20]) -> Result<
     Ok([])
 }
 
-// Native component 19 defined at src/programs/xmss_dsl/circuit.rs:554, using zoltraak_witness_runtime::keccak_f_frame.
+// Native component 19 defined at src/programs/xmss_dsl/circuit.rs:569, using zoltraak_witness_runtime::keccak_f_frame.
 pub fn witness_native_19<H: NativeHost>(h: &mut H, owner: u32, args: [u64; 25]) -> Result<[u64; 25], H::Error> {
     let frame = zoltraak_witness_runtime::keccak_f_frame(args);
     let outputs = frame[0..25].try_into().expect("validated native return layout");

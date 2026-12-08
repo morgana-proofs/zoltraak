@@ -116,6 +116,7 @@ RUSTFLAGS='-C target-cpu=native' cargo test --release --locked --features bench 
 
 ## Documentation
 
+- [Writing programs in the typed DSL](src/dsl/README.md)
 - [Protocol and program interfaces](docs/protocol.txt)
 - [XMSS signature dispatch, witness generation and benchmark method](docs/xmss.txt)
 - [Kernel sources and licenses](src/kernels/UPSTREAM)

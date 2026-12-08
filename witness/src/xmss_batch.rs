@@ -2,7 +2,7 @@
 use zoltraak_witness_runtime as zoltraak_witness;
 use zoltraak_witness::NativeHost;
 
-// Component 0 defined at src/programs/xmss_dsl/circuit.rs:140.
+// Component 0 defined at src/programs/xmss_dsl/circuit.rs:147.
 #[inline(never)]
 pub fn witness_component_0<H: NativeHost>(h: &mut H, args: [u64; 1]) -> Result<[u64; 0], H::Error> {
     let mut r = vec![0u64; 5];
@@ -35,7 +35,7 @@ pub fn witness_component_1<H: NativeHost>(h: &mut H, args: [u64; 2]) -> Result<[
     Ok(outputs)
 }
 
-// Component 2 defined at src/programs/xmss_dsl/circuit.rs:159.
+// Component 2 defined at src/programs/xmss_dsl/circuit.rs:166.
 #[inline(never)]
 pub fn witness_component_2<H: NativeHost>(h: &mut H, args: [u64; 2]) -> Result<[u64; 0], H::Error> {
     let mut r = vec![0u64; 2];

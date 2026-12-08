@@ -36,6 +36,10 @@ pub trait RcsBuilder<const WORD_BITS: usize> {
 }
 
 pub trait Component<const WORD_BITS: usize, C: CircuitConfig<WORD_BITS>> {
+    const ID: &'static str = "";
+    const SYMBOL: &'static str = "";
+    const PINNED_ID: Option<usize> = None;
+
     fn input_word_count(&self) -> usize;
     fn build<'scope>(&self, builder: &mut impl ComponentBuilder<'scope, WORD_BITS, C>);
 
@@ -323,6 +327,12 @@ macro_rules! witness_advice {
 mod backend;
 
 pub use backend::{CompiledComponent, Compiler, Config, Interpreter, Program};
-pub(crate) use backend::{Bit, Scope, Selector, Word, lower_component, lower_with};
+pub(crate) use backend::{Bit, PackedWords, Scope, Selector, Word, lower_component, lower_with};
+
+#[doc(hidden)]
+#[track_caller]
+pub fn lower_registered_component(component: &impl Component<64, Config>) -> super::Definition {
+    lower_component(component).expect("valid registered component definition")
+}
 
 pub use super::scheduler;

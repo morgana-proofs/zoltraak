@@ -1,5 +1,4 @@
 //! Tiled recursive constraint systems with one packed-word WHIR commitment.
-#[cfg(all(test, feature = "prover"))]
 extern crate self as rcs;
 
 pub mod compiler;

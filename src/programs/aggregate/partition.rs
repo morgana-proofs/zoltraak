@@ -161,53 +161,58 @@ pub(super) fn build(
 }
 
 fn word_walk(source: &mut Program, public: &[u64]) -> Result<Partition> {
-    use crate::dsl::{Builder, Word as V};
-    let k = V::constant;
-    let inputs = |b: &Builder, n: usize| (0..n).map(|i| b.input(i)).collect::<Vec<_>>();
+    use crate::dsl::typed::{ComponentBuilder, Word as V, lower_with};
+
     // Every recursive child opens the root words and the Boolean Keccak tiles.
-    let mut root = Builder::new(public.len());
-    let w = inputs(&root, public.len());
-    let total = root.advice("words", &[], 1)[0];
-    root.send(CURSOR, &[&[w[0], k(0), k(0), total][..], &w[1..5]].concat());
-    root.send(OUTPUT, &[&[total][..], &w[1..]].concat());
-    let mut single = Builder::new(8);
-    let w = inputs(&single, 8);
-    single.receive(CURSOR, &w);
-    let next = single.add32(w[1], k(1));
-    single.call(k(literal_id!(REGISTRY; components::verify) as u64), &w[1..2], 0);
-    single.send(CURSOR, &[&[w[0], next][..], &w[2..]].concat());
-    let mut done = Builder::new(6);
-    let w = inputs(&done, 6);
-    done.receive(CURSOR, &[&[w[0], w[0], w[1], w[1]][..], &w[2..]].concat());
-
-    let mut child = Builder::new(9);
-    let w = inputs(&child, 9);
-    child.receive(CURSOR, &w[..8]);
-    let slack = child.advice("words", &[], 3);
-    // end >= start + 2, end <= N, and at least one row is outside the child.
-    let two = child.add32(w[1], k(2));
-    child.assert_add32(two, slack[0], w[8]);
-    child.assert_add32(w[8], slack[1], w[0]);
-    let outside = child.add32(w[1], slack[1]);
-    child.assert_add32(slack[2], k(1), outside);
-    let inc = child.add32(w[2], k(1));
-    child.send(CURSOR, &[&[w[0], w[8], inc][..], &w[3..8]].concat());
-    child.send(CHILD_INPUT, &[&[w[1], w[8], w[2]][..], &w[4..8]].concat());
-
-    let mut base = Builder::new(4);
-    let mut neutral = vec![k(0)];
-    neutral.extend(inputs(&base, 4));
-    neutral.extend(public[5..].iter().copied().map(k));
-    base.receive(OUTPUT, &neutral);
+    let root = lower_with(public.len(), |b| {
+        let k = V::constant;
+        let w = b.input_word_vec(public.len());
+        let [total] = b.advice_words("words", &[]);
+        b.send_tagged(CURSOR, &[&w[0], &k(0), &k(0), &total, &w[1], &w[2], &w[3], &w[4]]);
+        let output = std::iter::once(&total).chain(&w[1..]).collect::<Vec<_>>();
+        b.send_tagged(OUTPUT, &output);
+        b.receive(&[]);
+    })?.word_frame();
+    let single = lower_with(8, |b| {
+        let k = V::constant;
+        let w = b.input_words::<8>();
+        let [n, start, ordinal, total, d0, d1, d2, d3] = w;
+        b.receive_tagged(CURSOR, &w.each_ref());
+        let [next] = b.add_words32([&start], [&k(1)]);
+        b.call::<0>(&k(literal_id!(REGISTRY; components::verify) as u64), &[start]);
+        b.send_tagged(CURSOR, &[&n, &next, &ordinal, &total, &d0, &d1, &d2, &d3]);
+    })?;
+    let done = lower_with(6, |b| {
+        let [n, total, d0, d1, d2, d3] = b.input_words();
+        b.receive_tagged(CURSOR, &[&n, &n, &total, &total, &d0, &d1, &d2, &d3]);
+    })?;
+    let child = lower_with(9, |b| {
+        let k = V::constant;
+        let w = b.input_words::<9>();
+        let [n, start, ordinal, total, d0, d1, d2, d3, end] = w;
+        b.receive_tagged(CURSOR, &[&n, &start, &ordinal, &total, &d0, &d1, &d2, &d3]);
+        let [gap, tail, other] = b.advice_words("words", &[]);
+        // end >= start + 2, end <= N, and at least one row is outside the child.
+        let [two] = b.add_words32([&start], [&k(2)]);
+        b.assert_word_sums([&two], [&gap], [&end], 32);
+        b.assert_word_sums([&end], [&tail], [&n], 32);
+        let [outside] = b.add_words32([&start], [&tail]);
+        b.assert_word_sums([&other], [&k(1)], [&outside], 32);
+        let [inc] = b.add_words32([&ordinal], [&k(1)]);
+        b.send_tagged(CURSOR, &[&n, &end, &inc, &total, &d0, &d1, &d2, &d3]);
+        b.send_tagged(CHILD_INPUT, &[&start, &end, &ordinal, &d0, &d1, &d2, &d3]);
+    })?;
+    let base = lower_with(4, |b| {
+        let k = V::constant;
+        let domain = b.input_words::<4>();
+        let mut neutral = vec![k(0)];
+        neutral.extend(domain);
+        neutral.extend(public[5..].iter().copied().map(k));
+        b.receive_tagged(OUTPUT, &neutral.iter().collect::<Vec<_>>());
+    })?;
     let mut sig = vec![None; 4];
     sig[literal_id!(REGISTRY; components::verify)] = Some((1, 0));
-    let defs = [
-        (ROOT, root.finish(&[]).word_frame()),
-        (SINGLE, single.finish_permutation(&[])),
-        (DONE, done.finish_permutation(&[])),
-        (CHILD, child.finish_permutation(&[])),
-        (BASE, base.finish_permutation(&[])),
-    ];
+    let defs = [(ROOT, root), (SINGLE, single), (DONE, done), (CHILD, child), (BASE, base)];
     let mut kernels = Vec::new();
     for (id, d) in defs {
         let c = d.compile(id as u32, &sig)?;

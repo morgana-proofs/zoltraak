@@ -162,15 +162,17 @@ fn xmss_signature_graph_registers_with_the_scheduler() {
 
 #[test]
 fn xmss_bundle_links_inside_a_larger_registry() {
-    use rcs::dsl::{Builder, Definition, typed::component};
+    use rcs::dsl::typed::{Component, ComponentBuilder, Config, component};
     use rcs::programs::xmss_1_layer::{COMPONENTS, ENTRY};
 
-    #[component]
-    fn extra(_: bool) -> Definition {
-        Builder::new(0).finish(&[])
+    #[component(inputs = 0)]
+    fn extra<'scope>(b: &mut impl ComponentBuilder<'scope, 64, Config>) {
+        b.receive(&[]);
     }
 
-    let registry = rcs::component_registry!(extra, ...COMPONENTS,);
+    assert_eq!(extra::ID, <extra as Component<64, Config>>::ID);
+    rcs::component_registry!(REGISTRY: [extra, ...COMPONENTS]);
+    let registry = REGISTRY;
     assert_eq!(registry.names::<21>()[8], "extra");
     assert_eq!(registry.names::<21>()[9], "wots_root");
     let program = registry.target(ENTRY).compile(true, vec![]).unwrap();

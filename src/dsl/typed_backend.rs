@@ -9,6 +9,10 @@ use super::{
     WitnessProgram,
 };
 
+#[path = "typed_layout.rs"]
+mod layout;
+pub(crate) use layout::PackedWords;
+
 pub struct Config;
 
 impl CircuitConfig<64> for Config {
@@ -233,31 +237,39 @@ pub(crate) fn lower_with(
     input_count: usize,
     build: impl for<'scope> FnOnce(&mut Scope<'scope>),
 ) -> crate::Result<dsl::Definition> {
-    let mut scope = Scope {
-        builder: dsl::Builder::new(input_count),
-        input_count,
-        next_input: 0,
-        outputs: Vec::new(),
-        callable: false,
-        finished: false,
-        error: None,
-        brand: PhantomData,
-    };
+    let mut scope = Scope::new(input_count);
     build(&mut scope);
-    if let Some(error) = scope.error {
-        return Err(Error::Description(error.into()));
-    }
-    if scope.next_input != input_count {
-        return Err(Error::Description("component input count mismatch".into()));
-    }
-    Ok(if scope.callable {
-        scope.builder.finish(&scope.outputs)
-    } else {
-        scope.builder.finish_permutation(&scope.outputs)
-    })
+    scope.finish()
 }
 
 impl Scope<'_> {
+    #[track_caller]
+    fn new(input_count: usize) -> Self {
+        Self {
+            builder: dsl::Builder::new(input_count),
+            input_count,
+            next_input: 0,
+            outputs: Vec::new(),
+            callable: false,
+            finished: false,
+            error: None,
+            brand: PhantomData,
+        }
+    }
+
+    fn finish(self) -> crate::Result<dsl::Definition> {
+        if let Some(error) = self.error {
+            return Err(Error::Description(error.into()));
+        }
+        if self.next_input != self.input_count {
+            return Err(Error::Description("component input count mismatch".into()));
+        }
+        Ok(if self.callable {
+            self.builder.finish(&self.outputs)
+        } else {
+            self.builder.finish_permutation(&self.outputs)
+        })
+    }
     fn outputs(&mut self, results: &[Word<'_>], callable: bool) {
         if self.finished {
             self.error = Some("component outputs were declared twice");
@@ -276,6 +288,50 @@ impl Scope<'_> {
             self.error = Some("component input count mismatch");
             dsl::Word::constant(0)
         }
+    }
+}
+
+impl<'scope> Scope<'scope> {
+    pub(crate) fn input_word_vec(&mut self, count: usize) -> Vec<Word<'scope>> {
+        (0..count).map(|_| Cell::new(self.input())).collect()
+    }
+
+    fn call_words(
+        &mut self,
+        target: Word<'scope>,
+        arguments: &[Word<'scope>],
+        count: usize,
+    ) -> Vec<Word<'scope>> {
+        self.builder
+            .call(target.0, &raw_words(arguments), count)
+            .into_iter()
+            .map(Cell::new)
+            .collect()
+    }
+
+    pub(crate) fn advice_word_vec(
+        &mut self,
+        site: &'static str,
+        inputs: &[Word<'scope>],
+        count: usize,
+    ) -> Vec<Word<'scope>> {
+        self.builder
+            .advice(site, &raw_words(inputs), count)
+            .into_iter()
+            .map(Cell::new)
+            .collect()
+    }
+
+    fn field_limb(&mut self, value: &FieldExpr<'scope>, limb: usize) -> Word<'scope> {
+        Cell::new(self.builder.field_limb(&value.0, limb))
+    }
+
+    pub(crate) fn send_words(&mut self, tag: u64, words: &[Word<'scope>]) {
+        self.builder.send(tag, &raw_words(words));
+    }
+
+    pub(crate) fn receive_words(&mut self, tag: u64, words: &[Word<'scope>]) {
+        self.builder.receive(tag, &raw_words(words));
     }
 }
 
@@ -568,7 +624,7 @@ impl<'scope> ComponentBuilder<'scope, 64, Config> for Scope<'scope> {
     }
 
     fn field_expr_to_words(&mut self, value: &FieldExpr<'scope>) -> Vec<Word<'scope>> {
-        (0..2).map(|limb| Cell::new(self.builder.field_limb(&value.0, limb))).collect()
+        (0..2).map(|limb| self.field_limb(value, limb)).collect()
     }
 
     fn word_bit(&mut self, word: &Word<'scope>, index: u8) -> Bit<'scope> {

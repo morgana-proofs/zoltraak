@@ -208,9 +208,6 @@ impl Builder {
         self.checks.left = left;
         self.checks.right = right;
     }
-    pub(crate) fn one_hot(&mut self, index: Word, bits: u8) -> Word {
-        self.decode(index, bits).flags
-    }
     #[track_caller]
     pub fn new(input_words: usize) -> Self {
         let mut b = Self {

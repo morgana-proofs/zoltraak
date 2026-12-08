@@ -2,22 +2,22 @@ use crate::{id, literal_id};
 use super::layout::{CHAIN_COUNTS, CHAIN_STARTS, SINGLE_COUNTS};
 use crate::dsl::{
     Definition, Program,
-    typed::{ComponentRegistry, NativeDefinition, Target},
-    typed::{Bit, ComponentBuilder, Scope as Builder, Selector, Word, component, lower_with},
+    typed::{NativeDefinition, Target},
+    typed::{Bit, ComponentBuilder, Config, Scope as Builder, Selector, Word, component, lower_with},
 };
 
 // Full sponge states travel directly between rate blocks. Only the token and
 // rate travel through the WOTS control and formatting components.
 const STATE: u64 = u64::from_le_bytes(*b"XMSSstat");
 
-const CHAINS: ComponentRegistry<'static, bool> = crate::component_registry!(
+crate::component_registry!(CHAINS: [
     chain_0 = 4,
     chain_1 = 5,
     chain_2 = 6,
     chain_3 = 7,
-);
+]);
 
-pub const REGISTRY: ComponentRegistry<'static, bool> = crate::component_registry!(
+crate::component_registry!(pub REGISTRY: [
     entry as verify_batch = 0,
     batch_next = 1,
     batch_done = 2,
@@ -35,7 +35,7 @@ pub const REGISTRY: ComponentRegistry<'static, bool> = crate::component_registry
     sponge_short,
     sponge_full,
     keccak_f,
-);
+]);
 pub const ENTRY: &str = entry::ID;
 
 fn literal<'scope>(n: usize) -> Word<'scope> {
@@ -130,47 +130,62 @@ fn header<'scope>(b: &mut Builder<'scope>, ctx: Word<'scope>, kind: u64, single:
 fn short<'scope>(b: &mut Builder<'scope>, pp: &[Word<'scope>], h: Word<'scope>, lanes: [Word<'scope>; 6]) -> [Word<'scope>; 2] {
     invoke(b, id!(sponge_short), &[pp, &[h], &lanes].concat())
 }
-fn batch_target<'scope>(b: &mut Builder<'scope>, count: Word<'scope>) -> Word<'scope> {
-    let [done] = advise(b, "batch end", &[count]);
-    assert_unsigned(b, done, 1);
-    select(b, done.bit(0), id!(batch_done), id!(batch_next))
-}
-#[component]
-pub(in crate::programs) fn entry(_single: bool) -> Definition {
-    lower_with(1, |b| {
-        let [n] = inputs(b);
-        assert_unsigned(b, n, 32);
-        let target = batch_target(b, n);
-        invoke::<0>(b, target, &[Word::constant(0), n]);
-        b.receive(&[])
-    }).expect("valid XMSS entry definition")
-}
-#[component]
-pub(in crate::programs) fn batch_next(_single: bool) -> Definition {
-    batch(false)
+fn batch_target<'scope, B: ComponentBuilder<'scope, 64, Config>>(
+    b: &mut B,
+    count: B::WordCell,
+) -> B::WordCell {
+    let [done] = b.advice_words("batch end", &[count]);
+    b.assert_words_unsigned([&done], 1);
+    let done = b.word_bit(&done, 0);
+    let finished = id!(batch_done);
+    let next = id!(batch_next);
+    let [difference] = b.xor_words([&finished], [&next]);
+    let [selected] = b.mask_words([&done], [&difference]);
+    b.xor_words([&next], [&selected])[0]
 }
 
-#[component]
-pub(in crate::programs) fn batch_done(_single: bool) -> Definition {
-    batch(true)
+#[component(inputs = 1)]
+pub(in crate::programs) fn entry<'scope>(
+    b: &mut impl ComponentBuilder<'scope, 64, Config>,
+) {
+    let [n] = b.input_words();
+    b.assert_words_unsigned([&n], 32);
+    let target = batch_target(b, n);
+    let [zero] = b.constant_words([0]);
+    b.call::<0>(&target, &[zero, n]);
+    b.receive(&[]);
 }
 
-fn batch(done: bool) -> Definition {
-    lower_with(2, |b| {
-        let [addr, count] = inputs(b);
-        if done {
-            eq(b, count, Word::constant(0));
-        } else {
-            let [left] = advise(b, "remaining", &[count]);
-            assert_add(b, left, Word::constant(1), count, 32);
-            let next = add32(b, addr, Word::constant(1));
-            let target = batch_target(b, left);
-            invoke::<0>(b, id!(verify), &[addr]);
-            invoke::<0>(b, target, &[next, left]);
-        }
-        b.receive(&[])
-    }).expect("valid XMSS batch definition")
+#[component(inputs = 2)]
+pub(in crate::programs) fn batch_next<'scope>(
+    b: &mut impl ComponentBuilder<'scope, 64, Config>,
+) {
+    batch(b, false);
 }
+
+#[component(inputs = 2)]
+pub(in crate::programs) fn batch_done<'scope>(
+    b: &mut impl ComponentBuilder<'scope, 64, Config>,
+) {
+    batch(b, true);
+}
+
+fn batch<'scope>(b: &mut impl ComponentBuilder<'scope, 64, Config>, done: bool) {
+    let [addr, count] = b.input_words();
+    if done {
+        b.assert_words_unsigned([&count], 0);
+    } else {
+        let [left] = b.advice_words("remaining", &[count]);
+        let [one] = b.constant_words([1]);
+        b.assert_word_sums([&left], [&one], [&count], 32);
+        let [next] = b.add_words32([&addr], [&one]);
+        let target = batch_target(b, left);
+        b.call::<0>(&id!(verify), &[addr]);
+        b.call::<0>(&target, &[next, left]);
+    }
+    b.receive(&[]);
+}
+
 #[component]
 pub(in crate::programs) fn verify(single: bool) -> Definition {
     lower_with(1, |b| {

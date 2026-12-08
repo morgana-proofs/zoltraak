@@ -379,8 +379,17 @@ macro_rules! literal_id {
     };
 }
 
+/// Declares a named registry with `component_registry!(COMPONENTS: [...])`,
+/// or returns a registry expression from a list of entries.
 #[macro_export]
 macro_rules! component_registry {
+    ($vis:vis $name:ident : [$($entries:tt)*] $(,)?) => {
+        $vis const $name: $crate::dsl::typed::ComponentRegistry<'static, bool> =
+            $crate::component_registry!(@entries [] $($entries)* ,);
+    };
+    (@entries [$($out:expr,)*] ,) => {
+        $crate::component_registry!(@entries [$($out,)*])
+    };
     (@entries [$($out:expr,)*]) => {
         $crate::dsl::typed::ComponentRegistry { entries: &[$($out,)*] }
     };
@@ -396,7 +405,7 @@ macro_rules! component_registry {
                 $crate::dsl::typed::ComponentId::new($($name)::+::ID),
                 $crate::component_registry!(@symbol $($name)::+; $($symbol)?),
                 $crate::component_registry!(@pin $($name)::+; $($pin)?),
-                |config| $crate::dsl::typed::ComponentDefinition::from($($name)::+(config)),
+                |config| $crate::dsl::typed::ComponentDefinition::from($($name)::+::definition(config)),
             )),
         ] $($rest)*)
     };
@@ -461,16 +470,15 @@ mod tests {
         )
     }
 
-    #[component]
-    fn calls_native((): ()) -> Definition {
+    #[component(inputs = 25)]
+    fn calls_native<'scope>(
+        (): (),
+        builder: &mut impl crate::dsl::typed::ComponentBuilder<'scope, 64, crate::dsl::typed::Config>,
+    ) {
         use self::permutation as renamed;
-        use crate::dsl::typed::{ComponentBuilder, lower_with};
-
-        lower_with(25, |builder| {
-            let args = builder.input_words::<25>();
-            let returns = builder.call::<25>(&id!(renamed), &args);
-            builder.return_words(&returns);
-        }).unwrap()
+        let args = builder.input_words::<25>();
+        let returns = builder.call::<25>(&id!(renamed), &args);
+        builder.return_words(&returns);
     }
 
     #[test]

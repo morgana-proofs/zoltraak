@@ -1,6 +1,6 @@
 //! Field and word operations shared by the recursive protocol definitions.
 mod assembly;
-mod packed;
+use crate::dsl::typed::PackedWords;
 mod reference;
 pub(super) use crate::compiler::field::Expr;
 use crate::{
@@ -50,7 +50,7 @@ pub(super) fn fields(words: &[WordSource]) -> Vec<Expr> {
 
 enum Engine {
     Reference(reference::Builder),
-    Packed(packed::Words),
+    Packed(PackedWords),
 }
 pub(super) struct Builder {
     inner: Engine,
@@ -64,7 +64,7 @@ impl Builder {
     pub fn new(mode: Backend, args: usize, results: usize) -> Self {
         let inner = match mode {
             Backend::Reference => Engine::Reference(reference::Builder::new(args, results)),
-            Backend::Dsl => Engine::Packed(packed::Words::new(args)),
+            Backend::Dsl => Engine::Packed(PackedWords::new(args)),
         };
         Self {
             inner,

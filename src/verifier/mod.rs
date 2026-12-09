@@ -14,6 +14,7 @@
 //! with the other witness claim in one bit-view ringswitch and WHIR opening.
 pub(crate) mod accumulation;
 pub use accumulation::{FoldChild, MatrixPair};
+pub mod component;
 mod execution;
 mod extract;
 pub use extract::ExtractedVerifier;

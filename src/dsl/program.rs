@@ -50,7 +50,7 @@ impl Program {
 
     pub(super) fn link(entry: u32, entries: Vec<LinkComponent>) -> Result<Self> {
         if !matches!(entries.get(entry as usize), Some(LinkComponent::Dsl(_) | LinkComponent::Native(_))) {
-            return Err(Error::Description("unknown DSL entry component".into()));
+            return Err(Error::description_must_not_happen("unknown DSL entry component".into()));
         }
         let signatures: Vec<_> = entries
             .iter()
@@ -93,7 +93,7 @@ impl Program {
         self.kernels
             .get(id as usize)
             .and_then(Option::as_ref)
-            .ok_or(Error::Statement("unknown DSL component"))
+            .ok_or(Error::must_not_happen(crate::ErrorPath::Witness, "unknown DSL component"))
     }
 
     pub(crate) fn run_native(&self, id: u32, arguments: &[u64]) -> Result<Option<super::Finished>> {
@@ -138,7 +138,7 @@ impl Program {
                         Some(answer) => next.resume(&answer)?,
                         None => {
                             let Request::Call { target, arguments } = request else {
-                                return Err(Error::Statement("missing DSL witness advice"));
+                                return Err(Error::must_not_happen(crate::ErrorPath::Witness, "missing DSL witness advice"));
                             };
                             if let Some(done) = self.run_native(target, &arguments)? {
                                 for (id, frame) in done.frames {
@@ -149,7 +149,7 @@ impl Program {
                             }
                             let callee = self.kernel(target)?;
                             if !callee.callable || callee.outputs.len() != next.expected_words() {
-                                return Err(Error::Statement("DSL callee signature"));
+                                return Err(Error::must_not_happen(crate::ErrorPath::Witness, "DSL callee signature"));
                             }
                             stack.push((current, next));
                             current = target;
@@ -194,7 +194,7 @@ impl Builder {
                         .flatten()
                         != Some(signature)
                     {
-                        return Err(Error::Description(
+                        return Err(Error::description_must_not_happen(
                             "unknown DSL callee or call signature".into(),
                         ));
                     }
@@ -210,7 +210,7 @@ impl Builder {
             let last = allowed
                 .iter()
                 .rposition(|&v| v)
-                .ok_or_else(|| Error::Description("no DSL callee with this signature".into()))?;
+                .ok_or_else(|| Error::description_must_not_happen("no DSL callee with this signature".into()))?;
             let size = (last + 1).next_power_of_two();
             allowed.resize(size, false);
             let bits = size.ilog2() as u8;

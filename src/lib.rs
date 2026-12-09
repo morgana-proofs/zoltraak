@@ -11,11 +11,11 @@ pub mod transcript;
 pub mod verifier;
 
 pub use description::{Component, Program, Statement};
-pub use error::{Error, Result};
+pub use error::{Error, ErrorPath, ErrorType, Result};
 pub use leanvm_verifier::{Digest, E, K};
 /// LeanVM transcript bytes. Execution proofs append their level-zero row width in words.
 pub type Proof = Vec<u8>;
-pub use verifier::Verifier;
+pub use verifier::{Predicate, Verifier};
 
 /// Version of the source RCS program description.
 pub const PROTOCOL_VERSION: u32 = 14;

@@ -9,7 +9,9 @@ use super::{
     round_matrix::Projections,
     shape::{Header, Shape},
 };
-use crate::{Result, Statement};
+use super::Verification;
+use std::ops::ControlFlow::Continue;
+use crate::Statement;
 use scalar::{Recorder, Value};
 use serde::Serialize;
 
@@ -49,20 +51,29 @@ enum Instruction {
 impl Verifier {
     /// Extract the complete execution decision, including the fixed tensor
     /// equality. The lane-count suffix remains a run-time input of the Lean verifier.
-    pub fn extract(&self, statement: &Statement, header: &Header) -> Result<ExtractedVerifier> {
-        let shape = Shape::new(self, statement, header)?;
+    pub fn extract(&self, statement: &Statement, header: &Header) -> ExtractedVerifier {
+        let shape = match Shape::new(self, statement, header) {
+            Continue(shape) => shape,
+            std::ops::ControlFlow::Break(detail) => {
+                crate::error::must_not_happen(crate::ErrorPath::ComponentExtraction, detail);
+            }
+        };
         let recorder = Recorder::default();
         let mut t = SymbolicTranscript {
             recorder: &recorder,
         };
-        let claim = execution::reduce(&mut t, &shape, (), &mut Projections::default())?;
-        self.check_fresh(&claim, |a, b, label| t.check_equal(a, b, label))?;
-        Ok(ExtractedVerifier {
+        let Continue(claim) = execution::reduce(&mut t, &shape, (), &mut Projections::default()) else {
+            crate::error::must_not_happen(crate::ErrorPath::ComponentExtraction, "symbolic reduction rejected");
+        };
+        if self.check_fresh(&claim, |a, b, label| t.check_equal(a, b, label)).is_break() {
+            crate::error::must_not_happen(crate::ErrorPath::ComponentExtraction, "symbolic tensor decision rejected");
+        }
+        ExtractedVerifier {
             version: 1,
             program_id: self.id.words(),
             public_digest: header.digest(statement).words(),
             instructions: recorder.finish(),
-        })
+        }
     }
 }
 
@@ -72,29 +83,29 @@ struct SymbolicTranscript<'a> {
 
 impl<'a> Transcript for SymbolicTranscript<'a> {
     type F = Value<'a>;
-    fn next_scalar(&mut self) -> Result<Self::F> {
-        Ok(self.recorder.scalar(Instruction::Read))
+    fn next_scalar(&mut self) -> Verification<Self::F> {
+        Continue(self.recorder.scalar(Instruction::Read))
     }
     fn sample(&mut self) -> Self::F {
         self.recorder.scalar(Instruction::Sample)
     }
-    fn grind_check(&mut self, bits: u32) -> Result<()> {
+    fn grind_check(&mut self, bits: u32) -> Verification<()> {
         self.recorder.effect(Instruction::Grind(bits));
-        Ok(())
+        Continue(())
     }
-    fn check_equal(&mut self, a: Self::F, b: Self::F, label: &'static str) -> Result<()> {
+    fn check_equal(&mut self, a: Self::F, b: Self::F, label: &'static str) -> Verification<()> {
         let r = self.recorder;
         r.effect(Instruction::Check(r.id(a), r.id(b), label));
-        Ok(())
+        Continue(())
     }
     fn sumcheck_round_poly(
         &mut self,
         count: usize,
         claim: Self::F,
         eq: Option<Self::F>,
-    ) -> Result<Vec<Self::F>> {
+    ) -> Verification<Vec<Self::F>> {
         let r = self.recorder;
-        Ok(r.vector(
+        Continue(r.vector(
             Instruction::RoundPoly(count, r.id(claim), eq.map(|x| r.id(x))),
             count,
         ))
@@ -107,15 +118,15 @@ impl CommitmentTranscript for SymbolicTranscript<'_> {
     type Lanes = ();
     type Root = ();
     type Ood = ();
-    fn commit_stack(&mut self, stack: usize, rate: usize, (): ()) -> Result<()> {
+    fn commit_stack(&mut self, stack: usize, rate: usize, (): ()) -> Verification<()> {
         self.recorder.effect(Instruction::CommitStack(stack, rate));
-        Ok(())
+        Continue(())
     }
-    fn read_ood(&mut self, stack: usize) -> Result<()> {
+    fn read_ood(&mut self, stack: usize) -> Verification<()> {
         self.recorder.effect(Instruction::ReadOod(stack));
-        Ok(())
+        Continue(())
     }
-    fn open_stack(&mut self, opening: StackOpening<Self>) -> Result<()> {
+    fn open_stack(&mut self, opening: StackOpening<Self>) -> Verification<()> {
         let r = self.recorder;
         r.effect(Instruction::OpenStack(
             opening.stack,
@@ -123,6 +134,6 @@ impl CommitmentTranscript for SymbolicTranscript<'_> {
             r.ids(&opening.witness.point),
             r.ids(&opening.witness.values),
         ));
-        Ok(())
+        Continue(())
     }
 }

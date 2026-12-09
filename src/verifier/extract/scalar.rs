@@ -1,7 +1,7 @@
 //! Field expressions are constants or references into one extraction. A field
 //! with no equality/comparison operations prevents proof-driven Rust branches.
 use super::Instruction;
-use crate::{E, Result, verifier::protocol::Scalar};
+use crate::{E, verifier::protocol::Scalar};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -178,18 +178,17 @@ impl Scalar for Value<'_> {
             .rev()
             .fold(Self::ZERO, |acc, &c| acc * point + c)
     }
-    fn multilinear_eval(table: &[Self], point: &[Self]) -> Result<Self> {
-        crate::error::require(
-            point.len() < usize::BITS as usize && table.len() == 1 << point.len(),
-            "multilinear dimension",
-        )?;
-        Ok(match table.iter().chain(point).find_map(Self::owner) {
+    fn multilinear_eval(table: &[Self], point: &[Self]) -> Self {
+        if !(point.len() < usize::BITS as usize && table.len() == 1 << point.len()) {
+            crate::error::must_not_happen(crate::ErrorPath::ComponentExtraction, "multilinear dimension");
+        }
+        match table.iter().chain(point).find_map(Self::owner) {
             Some(r) => r.scalar(Instruction::Mle(r.ids(table), r.ids(point))),
             None => Self::constant(E::multilinear_eval(
                 &Self::constants(table),
                 &Self::constants(point),
-            )?),
-        })
+            )),
+        }
     }
     fn keccak_transpose(weights: &[Self]) -> Vec<Self> {
         assert_eq!(weights.len(), 1600);

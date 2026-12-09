@@ -17,8 +17,7 @@ fn heap_address_is_bound_to_the_aligned_suffix() {
     );
     let Definition { body, .. } = b.finish(Some(0), packed);
     let dsl = dsl::Program::compile(0, vec![body]).unwrap();
-    let key = Verifier::new(verifier::Program::from_rcs(&dsl.source, Default::default()).unwrap())
-        .unwrap();
+    let key = Verifier::new(verifier::Program::from_rcs(&dsl.source, Default::default()).unwrap());
     // Include both suffix boundaries, a partial chunk and the largest heap index.
     for (n, u, byte, index, valid) in [
         (0, 0, 0, 1, true),
@@ -41,7 +40,7 @@ fn heap_address_is_bound_to_the_aligned_suffix() {
         let (h, words) = verifier::pack_frames(key.program(), &run.frames, vec![]).unwrap();
         let proof = key.prove(&st, &h, &words).unwrap();
         assert_eq!(
-            key.verify(&st, &h, &proof).is_ok(),
+            key.verify(&st, &h, &proof),
             valid,
             "{args:?}, index {index}"
         );
@@ -128,5 +127,5 @@ fn outer_proof_authenticates_inline_reads() {
         frame[*wire as usize / 64] ^= 1 << (wire % 64);
     }
     let proof = app.prove_prepared(&pairs, parent).unwrap();
-    assert!(app.verify(&pairs, &proof).is_err());
+    assert!(!app.verify(&pairs, &proof));
 }

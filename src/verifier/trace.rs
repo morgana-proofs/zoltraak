@@ -76,8 +76,8 @@ impl super::Verifier {
     ) -> crate::Result<super::ChildObligations> {
         use super::{execution, native::ExecutionProof, round_matrix::Projections, whir_trace};
         use crate::transcript::ProofTranscript;
-        let input = ExecutionProof::new(self, statement, header, proof)?;
-        let (checked, read) = input.checked(None)?;
+        let input = crate::error::rejection_result(ExecutionProof::new(self, statement, header, proof), "child execution proof")?;
+        let (checked, read) = crate::error::rejection_result(input.checked(None), "child execution proof")?;
         let advice: Vec<_> = checked.keccak.iter().map(|q| q.value).collect();
         let mut replay = ProofTranscript::new(input.bytes, self.id, input.public_digest, false);
         let mut projections = Projections {
@@ -90,7 +90,7 @@ impl super::Verifier {
             claims: Vec::new(),
         };
         let (_, opening) =
-            execution::reduce_to_opening(&mut replay, &input.shape, input.lanes, &mut projections)?;
+            crate::error::rejection_result(execution::reduce_to_opening(&mut replay, &input.shape, input.lanes, &mut projections), "child execution proof")?;
         let _ = leanvm_verifier::ring_switch::ring_switch(
             opening.witness.point,
             &opening.witness.values,

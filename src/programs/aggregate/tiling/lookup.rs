@@ -31,7 +31,7 @@ impl<'a> SuffixTree<'a> {
 
     fn cell(&mut self, pos: usize) -> Result<&mut Cell> {
         if pos == 0 || pos >= 2 << self.point.len() {
-            return Err(Error::Reduction("tiling suffix address outside chunk"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "tiling suffix address outside chunk"));
         }
         if !self.nodes.contains_key(&pos) {
             let parent = pos / 2;
@@ -124,12 +124,12 @@ impl<'a> Tables<'a> {
         } else {
             self.matched
                 .get_mut(&key)
-                .ok_or(Error::Reduction("uninitialized matched tiling cell"))?
+                .ok_or(Error::must_not_happen(crate::ErrorPath::Aggregation, "uninitialized matched tiling cell"))?
         };
         let prev = cell.reads;
         cell.reads = prev
             .checked_add(1)
-            .ok_or(Error::Statement("tiling cell read count"))?;
+            .ok_or(Error::must_not_happen(crate::ErrorPath::Aggregation, "tiling cell read count"))?;
         Ok([
             u64::from(prev) | (u64::from(cell.reads) << 32),
             cell.value.c0,

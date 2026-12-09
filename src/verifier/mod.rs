@@ -43,7 +43,15 @@ pub(crate) use tiling::word_basis as tiling_basis;
 #[cfg(feature = "prover")]
 pub(crate) mod whir_trace;
 
-use crate::{Digest, E, Proof, Result, Statement, transcript::grinding_bits};
+use std::ops::ControlFlow::{Break, Continue};
+
+/// Control flow for proof verification. Break rejects the proof.
+pub type Verification<T> = std::ops::ControlFlow<(), T>;
+
+/// The native verifier decision.
+pub type Predicate = bool;
+
+use crate::{Digest, E, Proof, Statement, transcript::grinding_bits};
 use native::ExecutionProof;
 use protocol::Transcript;
 pub use shape::{
@@ -64,21 +72,23 @@ pub struct Verifier {
     #[cfg(feature = "prover")]
     fold_matrices: std::sync::OnceLock<prover::FoldMatrices>,
 }
-fn query<T: Transcript>(t: &mut T, n: usize) -> Result<Vec<T::F>> {
+fn query<T: Transcript>(t: &mut T, n: usize) -> Verification<Vec<T::F>> {
     t.grind_check(grinding_bits(n as u128))?;
-    Ok(t.samples(n))
+    Continue(t.samples(n))
 }
 impl Verifier {
-    pub fn new(program: Program) -> Result<Self> {
-        program.validate()?;
-        let id = program.identity()?;
+    pub fn new(program: Program) -> Self {
+        if let Break(detail) = program.validate() {
+            crate::error::must_not_happen(crate::ErrorPath::Description, detail);
+        }
+        let id = program.identity();
         let fixed = program
             .components
             .iter()
             .position(|c| c.keccak)
             .map(keccak::fixed_entries)
             .unwrap_or_default();
-        Ok(Self {
+        Self {
             program,
             id,
             fixed,
@@ -86,7 +96,7 @@ impl Verifier {
             maps: Default::default(),
             #[cfg(feature = "prover")]
             fold_matrices: Default::default(),
-        })
+        }
     }
     fn entries(&self) -> impl Iterator<Item = &Entry> {
         self.program.tensor.iter().chain(&self.fixed)
@@ -98,8 +108,12 @@ impl Verifier {
         self.id
     }
     /// Check the execution proof and directly evaluate its remaining fixed tensor claim.
-    pub fn verify(&self, statement: &Statement, header: &Header, proof: &Proof) -> Result<()> {
-        self.decide_fresh(&self.verify_core(statement, header, proof)?)
+    #[must_use]
+    pub fn verify(&self, statement: &Statement, header: &Header, proof: &Proof) -> Predicate {
+        let Continue(claim) = self.verify_core(statement, header, proof) else {
+            return false;
+        };
+        self.decide_fresh(&claim)
     }
     /// Authenticate the witness and return the tensor equality that still needs a decision.
     pub fn verify_core(
@@ -107,8 +121,8 @@ impl Verifier {
         statement: &Statement,
         header: &Header,
         proof: &Proof,
-    ) -> Result<TemplateClaim> {
-        Ok(self.child_obligations(statement, header, proof)?.tensor)
+    ) -> Verification<TemplateClaim> {
+        Continue(self.child_obligations(statement, header, proof)?.tensor)
     }
     /// Recovers the twelve round-matrix evaluations for an honest child's advice.
     pub fn child_obligations(
@@ -116,8 +130,8 @@ impl Verifier {
         statement: &Statement,
         header: &Header,
         proof: &Proof,
-    ) -> Result<ChildObligations> {
-        Ok(ExecutionProof::new(self, statement, header, proof)?
+    ) -> Verification<ChildObligations> {
+        Continue(ExecutionProof::new(self, statement, header, proof)?
             .checked(None)?
             .0)
     }
@@ -128,8 +142,8 @@ impl Verifier {
         header: &Header,
         proof: &Proof,
         advice: &[E],
-    ) -> Result<ChildObligations> {
-        Ok(ExecutionProof::new(self, statement, header, proof)?
+    ) -> Verification<ChildObligations> {
+        Continue(ExecutionProof::new(self, statement, header, proof)?
             .checked(Some(advice))?
             .0)
     }

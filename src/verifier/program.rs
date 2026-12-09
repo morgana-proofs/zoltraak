@@ -1,4 +1,5 @@
 //! Lower ordinary RCS calls and component rows into the fixed program tensor.
+use crate::Result;
 use super::*;
 use crate::description::{Relation, WordSource};
 use shape::log;
@@ -103,7 +104,7 @@ impl Program {
                                 emit(ch, row, Some(*col), [1, 0])
                             }
                             (View::Word, WordSource::Affine(_)) => {
-                                return Err(crate::Error::Description(
+                                return Err(crate::Error::description_must_not_happen(
                                     "bitwise tuple map on a native word component".into(),
                                 ));
                             }
@@ -132,7 +133,9 @@ impl Program {
             components,
             tensor,
         };
-        p.validate()?;
+        if let std::ops::ControlFlow::Break(detail) = p.validate() {
+            return Err(crate::Error::description_must_not_happen(detail.into()));
+        }
         Ok(p)
     }
 }

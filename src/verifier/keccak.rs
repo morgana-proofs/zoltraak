@@ -1,6 +1,8 @@
 //! Two twelve-round traces per ordinary Keccak-f call. The low pack bit
 //! selects the trace. The midpoint is the first trace's output and the
 //! second trace's input, at the same address in the committed bit view.
+use super::Verification;
+use std::ops::ControlFlow::Continue;
 use super::{
     protocol::{Scalar, Transcript},
     round_matrix::{Projections, WireWeight},
@@ -8,7 +10,7 @@ use super::{
     tiling::LocalPoint,
 };
 use crate::{
-    E, Result,
+    E,
     programs::keccak::HALF_ROUNDS,
     transcript::grinding_bits,
     verifier::{
@@ -73,10 +75,10 @@ pub(super) fn challenge<T: Transcript>(
     _: LayerAxis,
     value: T::F,
     equality: Option<T::F>,
-) -> Result<(T::F, T::F)> {
+) -> Verification<(T::F, T::F)> {
     let poly = t.sumcheck_round_poly(if equality.is_some() { 3 } else { 4 }, value, equality)?;
     let r = t.sample();
-    Ok((r, T::F::poly_eval(&poly, r)))
+    Continue((r, T::F::poly_eval(&poly, r)))
 }
 pub(super) fn state_point<F: Scalar>(
     s: &Shape,
@@ -116,8 +118,8 @@ fn round<T: Transcript>(
     depth: usize,
     claim: RoundClaim<T::F, WireWeight<T::F>>,
     projections: &mut Projections<T>,
-    mut draw: impl FnMut(&mut T, LayerAxis, T::F, Option<T::F>) -> Result<(T::F, T::F)>,
-) -> Result<RoundClaim<T::F, WireWeight<T::F>>> {
+    mut draw: impl FnMut(&mut T, LayerAxis, T::F, Option<T::F>) -> Verification<(T::F, T::F)>,
+) -> Verification<RoundClaim<T::F, WireWeight<T::F>>> {
     let coeff = t.next_scalars(leanvm_verifier::keccak::PRODUCT_BITS)?;
     let h = claim.point[0];
     let active = active_weight(&claim.mu, &claim.point[1..], count);
@@ -184,7 +186,7 @@ fn round<T: Transcript>(
             beta,
         });
     }
-    Ok(RoundClaim {
+    Continue(RoundClaim {
         value: u + beta * (v + beta * w),
         mu,
         point,
@@ -202,9 +204,9 @@ pub(super) fn read<T: Transcript>(
     t: &mut T,
     s: &Shape,
     projections: &mut Projections<T>,
-) -> Result<Option<Prefix<T::F>>> {
+) -> Verification<Option<Prefix<T::F>>> {
     let Some((_, n)) = s.keccak else {
-        return Ok(None);
+        return Continue(None);
     };
     let y = log(n as u64);
     let q = super::query(t, y + 1 + 11)?;
@@ -229,7 +231,7 @@ pub(super) fn read<T: Transcript>(
     for depth in (1..HALF_ROUNDS).rev() {
         claim = round(t, n, depth, claim, projections, challenge)?;
     }
-    Ok(Some(Prefix { output, claim }))
+    Continue(Some(Prefix { output, claim }))
 }
 
 /// The base round contributes its packed polynomial messages to the common
@@ -239,8 +241,8 @@ pub(super) fn base<T: Transcript>(
     s: &Shape,
     prefix: Prefix<T::F>,
     projections: &mut Projections<T>,
-    challenge: impl FnMut(&mut T, LayerAxis, T::F, Option<T::F>) -> Result<(T::F, T::F)>,
-) -> Result<[Opening<T::F>; 2]> {
+    challenge: impl FnMut(&mut T, LayerAxis, T::F, Option<T::F>) -> Verification<(T::F, T::F)>,
+) -> Verification<[Opening<T::F>; 2]> {
     let (_, n) = s.keccak.unwrap();
     let claim = round(t, n, 0, prefix.claim, projections, challenge)?;
     let low = log(n as u64).min(4);
@@ -248,7 +250,7 @@ pub(super) fn base<T: Transcript>(
     let check = sumcheck::verify(t, claim.value, low + 11, 2)?;
     let (lo, wire) = check.point.split_at(low);
     let value = t.next_scalar()?;
-    let weight = T::F::multilinear_eval(&claim.mu[..1 << low], lo)?
+    let weight = T::F::multilinear_eval(&claim.mu[..1 << low], lo)
         * projections.project(&claim.weights, wire)?;
     t.check_equal(check.value, weight * value, "Keccak input and midpoint")?;
     if let (Some(rec), Some(stream_begin)) = (&mut projections.trace, stream_begin) {
@@ -275,7 +277,7 @@ pub(super) fn base<T: Transcript>(
         });
     }
     let y = [lo, &claim.point[1..]].concat();
-    Ok([
+    Continue([
         prefix.output,
         (state_point(s, &y, wire, claim.point[0], false), value),
     ])

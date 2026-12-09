@@ -78,12 +78,12 @@ impl NativeHost for Signature<'_> {
                     out.copy_from_slice(&self.sponge);
                 }
             }
-            _ => return Err(Error::Statement("XMSS DSL advice request")),
+            _ => return Err(Error::must_not_happen(crate::ErrorPath::Witness, "XMSS DSL advice request")),
         }
         Ok(())
     }
     fn external(&mut self, _: u32, _: u32, _: &[u64], _: &mut [u64]) -> Result<()> {
-        Err(Error::Statement("unknown XMSS witness call"))
+        Err(Error::must_not_happen(crate::ErrorPath::Witness, "unknown XMSS witness call"))
     }
 
     fn push_native_frame(&mut self, owner: u32, component: u32, frame: Vec<u64>) {
@@ -111,7 +111,7 @@ impl Signature<'_> {
                 }
                 Request::Call { target, arguments } if *target as usize == literal_id!(REGISTRY; components::keccak_f) => {
                     let done = app.program.run_native(*target, arguments)?
-                        .ok_or(Error::Statement("missing XMSS Keccak witness"))?;
+                        .ok_or(Error::must_not_happen(crate::ErrorPath::Witness, "missing XMSS Keccak witness"))?;
                     for (component, frame) in done.frames {
                         self.push_native_frame(owner, component, frame);
                     }
@@ -134,7 +134,7 @@ impl NativeHost for BatchFrames<'_> {
         out[0] = match (site, args) {
             ("batch end", &[count]) => u64::from(count == 0),
             ("remaining", &[count]) if count != 0 => count - 1,
-            _ => return Err(Error::Statement("XMSS batch advice")),
+            _ => return Err(Error::must_not_happen(crate::ErrorPath::Witness, "XMSS batch advice")),
         };
         Ok(())
     }
@@ -142,7 +142,7 @@ impl NativeHost for BatchFrames<'_> {
         if out.is_empty() && [literal_id!(REGISTRY; components::batch_next), literal_id!(REGISTRY; components::batch_done), literal_id!(REGISTRY; components::verify)].contains(&(id as usize)) {
             Ok(())
         } else {
-            Err(Error::Statement("XMSS batch call"))
+            Err(Error::must_not_happen(crate::ErrorPath::Witness, "XMSS batch call"))
         }
     }
     fn push_frame(&mut self, id: u32, frame: Vec<u64>) {
@@ -165,7 +165,7 @@ impl XmssProgram {
     }
 
     fn compiled(&self) -> Result<&Compiled> {
-        self.witness.as_ref().ok_or(Error::Statement("XMSS witness kernels are not attached"))
+        self.witness.as_ref().ok_or(Error::must_not_happen(crate::ErrorPath::Witness, "XMSS witness kernels are not attached"))
     }
 
     fn batch_step(&self, id: usize, args: &[u64], frames: &mut [Vec<Vec<u64>>]) -> Result<()> {
@@ -202,7 +202,7 @@ impl XmssProgram {
             if group.preimage == [input.id] && input.words == 1)
             || groups.next().is_some()
         {
-            return Err(Error::Description(
+            return Err(Error::description_must_not_happen(
                 "unexpected XMSS signature preimage".into(),
             ));
         }
@@ -218,7 +218,7 @@ impl XmssProgram {
     ) -> Result<(Statement, Vec<Vec<Vec<u64>>>)> {
         let n = claims.len();
         if n != signatures.len() || n > u32::MAX as usize {
-            return Err(Error::Statement("XMSS batch shape"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Witness, "XMSS batch shape"));
         }
         let empty = || vec![vec![]; self.program.source.components.len()];
         let mut frames = empty();
@@ -245,7 +245,7 @@ impl XmssProgram {
         }
         let counts = frames
             .iter()
-            .map(|f| u32::try_from(f.len()).map_err(|_| Error::Statement("XMSS component count")))
+            .map(|f| u32::try_from(f.len()).map_err(|_| Error::must_not_happen(crate::ErrorPath::Witness, "XMSS component count")))
             .collect::<Result<_>>()?;
         Ok((
             Statement {

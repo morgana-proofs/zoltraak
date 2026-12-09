@@ -316,10 +316,10 @@ impl<C: Copy> Target<'_, C> {
                     format!("components {} and {} both pin ID {id}", a.0, b.0)
                 }
             };
-            return Err(Error::Description(description));
+            return Err(Error::description_must_not_happen(description));
         }
         let root = self.registry.find(self.root).ok_or_else(|| {
-            Error::Description(format!("target {} is not in the component registry", self.root.0))
+            Error::description_must_not_happen(format!("target {} is not in the component registry", self.root.0))
         })? as u32;
         let mut entries: Vec<_> = (0..self.registry.len())
             .map(|i| self.registry.entry(i))
@@ -336,7 +336,7 @@ impl<C: Copy> Target<'_, C> {
             .chain(externals.into_iter().map(LinkComponent::External))
             .collect();
         if let Some(symbol) = LINK_CONTEXT.with(|context| context.borrow().as_ref().unwrap().missing) {
-            return Err(Error::Description(format!("component {symbol} is not in the selected registry")));
+            return Err(Error::description_must_not_happen(format!("component {symbol} is not in the selected registry")));
         }
         Program::link(root, definitions)
     }

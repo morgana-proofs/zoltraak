@@ -1,9 +1,11 @@
 //! Permutation boundary and radix-four product tree.
+use super::Verification;
+use std::ops::ControlFlow::Continue;
 use super::{
     protocol::{Scalar, Transcript},
     sumcheck::{self, EvaluationClaim},
 };
-use crate::{E, Result, Statement, transcript::grinding_bits};
+use crate::{E, Statement, transcript::grinding_bits};
 /// A bus tuple contains a tag, a key and a zero-padded payload. Absent payload
 /// words contribute zero to its independently weighted fingerprint.
 fn fingerprint<F: Scalar>(tag: u64, key: u64, payload: &[u64], gamma: &[F], beta: F) -> F {
@@ -43,7 +45,7 @@ pub(crate) fn verify_tree<T: Transcript>(
     transcript: &mut T,
     variables: usize,
     roots: [T::F; 2],
-) -> Result<[EvaluationClaim<T::F>; 2]> {
+) -> Verification<[EvaluationClaim<T::F>; 2]> {
     let (mut point, mut values) = (Vec::new(), roots.to_vec());
     let mut remaining = variables;
     while remaining > 0 {
@@ -77,11 +79,11 @@ pub(crate) fn verify_tree<T: Transcript>(
         values = children
             .iter()
             .map(|c| T::F::multilinear_eval(c, &y))
-            .collect::<std::result::Result<_, _>>()?;
+            .collect();
         point = [y, x].concat();
         remaining -= step;
     }
-    Ok(std::array::from_fn(|side| EvaluationClaim {
+    Continue(std::array::from_fn(|side| EvaluationClaim {
         point: point.clone(),
         value: values[side],
     }))

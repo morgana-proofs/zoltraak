@@ -1,5 +1,7 @@
 //! Batched final product layer and native/Boolean sumchecks. In each shared
 //! coordinate every active polynomial is fixed before a challenge is drawn.
+use super::Verification;
+use std::ops::ControlFlow::Continue;
 use super::{
     protocol::{Scalar, Transcript},
     shape::{BooleanBackend, Shape},
@@ -7,7 +9,7 @@ use super::{
     tiling::LocalPoint,
 };
 use crate::{
-    E, Result,
+    E,
     transcript::grinding_bits,
     verifier::{product, rmfe},
 };
@@ -39,7 +41,7 @@ struct Frontier<F> {
     mix: F,
     value: F,
 }
-fn frontier<T: Transcript>(t: &mut T, s: &Shape) -> Result<Frontier<T::F>> {
+fn frontier<T: Transcript>(t: &mut T, s: &Shape) -> Verification<Frontier<T::F>> {
     t.grind_check(grinding_bits(fingerprint_degree(s)))?;
     let gamma = t.samples(s.program.tuple_words as usize);
     let beta = t.sample();
@@ -58,7 +60,7 @@ fn frontier<T: Transcript>(t: &mut T, s: &Shape) -> Result<Frontier<T::F>> {
     )?;
     let parents = product::verify_tree(t, s.y() + s.z() + s.slot_bits.saturating_sub(1), roots)?;
     let mix = t.sample();
-    Ok(Frontier {
+    Continue(Frontier {
         point: parents[0].point.clone(),
         gamma,
         beta,
@@ -103,17 +105,17 @@ impl<F> Schedule<F> {
         }
     }
 }
-fn polynomial<T: Transcript>(t: &mut T, claim: T::F, degree: usize) -> Result<Vec<T::F>> {
+fn polynomial<T: Transcript>(t: &mut T, claim: T::F, degree: usize) -> Verification<Vec<T::F>> {
     let c = t.next_scalar()?;
     let tail = t.next_scalars(degree - 1)?;
-    Ok([vec![c, claim + tail.iter().copied().sum::<T::F>()], tail].concat())
+    Continue([vec![c, claim + tail.iter().copied().sum::<T::F>()], tail].concat())
 }
 fn shared<T: Transcript>(
     t: &mut T,
     n: usize,
     values: &mut [T::F; 3],
     degrees: [usize; 3],
-) -> Result<Vec<T::F>> {
+) -> Verification<Vec<T::F>> {
     let mut point = Vec::with_capacity(n);
     for _ in 0..n {
         let polys = [
@@ -128,7 +130,7 @@ fn shared<T: Transcript>(
             *v = T::F::poly_eval(p, r);
         }
     }
-    Ok(point)
+    Continue(point)
 }
 struct Common<F> {
     schedule: Schedule<F>,
@@ -139,7 +141,7 @@ impl<F: Scalar> Common<F> {
         &mut self,
         t: &mut T,
         k: Option<(crate::verifier::keccak::LayerAxis, F, Option<F>)>,
-    ) -> Result<(F, F)> {
+    ) -> Verification<(F, F)> {
         let active = self.schedule.active();
         let mut polys = [vec![], vec![], vec![]];
         for i in 0..3 {
@@ -159,7 +161,7 @@ impl<F: Scalar> Common<F> {
             }
         }
         self.schedule.push(r);
-        Ok((r, value))
+        Continue((r, value))
     }
     fn with_keccak<T: Transcript<F = F>>(
         &mut self,
@@ -167,7 +169,7 @@ impl<F: Scalar> Common<F> {
         axis: crate::verifier::keccak::LayerAxis,
         claim: F,
         eq: Option<F>,
-    ) -> Result<(F, F)> {
+    ) -> Verification<(F, F)> {
         use crate::verifier::keccak::LayerAxis;
         if matches!(axis, LayerAxis::Pack(0)) {
             return super::keccak::challenge(t, axis, claim, eq);
@@ -180,10 +182,10 @@ impl<F: Scalar> Common<F> {
         self.round(t, Some((axis, claim, eq)))
     }
 }
-fn abc<T: Transcript>(t: &mut T, c: T::F, eq: T::F, k: T::F) -> Result<[T::F; 3]> {
+fn abc<T: Transcript>(t: &mut T, c: T::F, eq: T::F, k: T::F) -> Verification<[T::F; 3]> {
     let v = [t.next_scalar()?, t.next_scalar()?, t.next_scalar()?];
     t.check_equal(c, eq * (v[0] * v[1] + k * v[2]), "tiled quadratic terminal")?;
-    Ok(v)
+    Continue(v)
 }
 pub(super) struct Reduction<F = E> {
     pub operands: Operands<F>,
@@ -201,7 +203,7 @@ pub(super) fn reduce<T: Transcript>(
     s: &Shape,
     prefix: Option<super::keccak::Prefix<T::F>>,
     projections: &mut super::round_matrix::Projections<T>,
-) -> Result<Reduction<T::F>> {
+) -> Verification<Reduction<T::F>> {
     let tau = LocalPoint::from_rounds(super::query(t, s.a() + s.y() + s.z())?, s.a(), s.y());
     let q = LocalPoint::from_rounds(super::query(t, s.a() + s.y() + s.z())?, s.a(), s.y());
     let rmfe = s.program.profile.boolean == BooleanBackend::Rmfe16;
@@ -264,7 +266,7 @@ pub(super) fn reduce<T: Transcript>(
         let merged = t.next_scalar()?;
         t.check_equal(
             pending[1],
-            T::F::multilinear_eval(&mu, &lowpoint)? * merged,
+            T::F::multilinear_eval(&mu, &lowpoint) * merged,
             "tiled RMFE ordinary-point normalization",
         )?;
         (
@@ -315,7 +317,7 @@ pub(super) fn reduce<T: Transcript>(
         value += scales[6 + i]
             * (lr[i] + T::F::ONE + (T::F::ONE + f.beta) * s.active_slots(&slot, &y, &z, i));
     }
-    Ok(Reduction {
+    Continue(Reduction {
         operands: Operands {
             native: an.to_vec(),
             boolean: an.to_vec(),

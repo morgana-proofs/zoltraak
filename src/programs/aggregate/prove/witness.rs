@@ -58,23 +58,23 @@ impl AggregateProgram {
             Segment::Singleton(signature) => {
                 self.partition.visit(self.recursive_witness, partition::SINGLE, &args, &mut out)?;
                 let start = range.start;
-                let run = self.signature_witness.ok_or(Error::Statement("XMSS witness kernel is not attached"))?;
+                let run = self.signature_witness.ok_or(Error::must_not_happen(crate::ErrorPath::Aggregation, "XMSS witness kernel is not attached"))?;
                 let frames = xmss::XmssProgram::signature_frames(run, start, &pairs[start], signature)?;
                 append(&mut out, frames);
                 Ok((out, None))
             }
             Segment::Child(node) => {
                 if node.statement.log_inv_rate as usize != CHILD_LOG_INV_RATE {
-                    return Err(Error::Statement("child WHIR rate differs from program key"));
+                    return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "child WHIR rate differs from program key"));
                 }
-                let inherited = read_output(&self.verifier, &node.statement)?;
+                let inherited = crate::error::rejection_result(read_output(&self.verifier, &node.statement), "aggregate public statement")?;
                 if !pairs[range.clone()].iter().map(Claim::words).eq(node
                     .statement
                     .read_once
                     .iter()
                     .cloned())
                 {
-                    return Err(Error::Statement("child public rows differ from its range"));
+                    return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "child public rows differ from its range"));
                 }
                 let mut trace = ChildTrace::default();
                 let fresh = self.verifier.trace_child(
@@ -117,7 +117,7 @@ impl AggregateProgram {
             jobs.extend([Phase::Header, Phase::Shape, Phase::Tiling].map(|p| (i, p)));
             let paths = &r.trace.read.openings;
             if r.trace.whir.len() != paths.len() {
-                return Err(Error::Statement("recursive WHIR level count"));
+                return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "recursive WHIR level count"));
             }
             jobs.extend((0..paths.len()).map(|level| (i, Phase::Merkle(level))));
             jobs.push((i, Phase::Transcript));

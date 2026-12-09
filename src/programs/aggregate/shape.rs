@@ -259,7 +259,7 @@ impl Bounds {
             } else {
                 t.local.offset.checked_sub(cut)
             }
-            .ok_or(crate::Error::Statement("mixed tile view"))?;
+            .ok_or(crate::Error::must_not_happen(crate::ErrorPath::Aggregation, "mixed tile view"))?;
             aux.extend([cut, end, slack]);
             aux.extend(address::pack(self.layout, h, t, counts[c], if view == 1 { View::Bit } else { View::Word }));
             let (f, _) = self.tile.run(&args, &aux, |_, _| unreachable!())?;

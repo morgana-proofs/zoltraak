@@ -376,35 +376,38 @@ fn initial_support_includes_affine_only_components() {
 #[test]
 fn xmss_dispatchers_use_one_permutation_and_bind_the_statement() {
     #[allow(dead_code)]
-    #[path = "../examples/support/xmss_legacy_fixture.rs"]
+    #[path = "../examples/support/xmss_fixture.rs"]
     mod fixture;
-    use rcs::programs::xmss_legacy::XmssProgram;
-    let xmss = XmssProgram::new().unwrap();
+    #[allow(dead_code)]
+    #[path = "../examples/xmss/program.rs"]
+    mod program;
+    use rcs::description::WordSource::Constant;
+
+    let xmss = program::program().unwrap();
     assert_eq!(
         xmss.program
+            .source
             .components
             .iter()
             .filter(|c| c.is_keccak())
             .count(),
         1
     );
-    let permutation = xmss.program.components.len() - 1;
-    assert!(xmss.program.components[permutation].is_keccak());
-    for adapter in &xmss.program.components[permutation - 2..permutation] {
-        let call = adapter.left.last().unwrap();
-        assert!(
-            matches!(call[1], rcs::description::WordSource::Constant(id) if id == permutation as u64)
-        );
+    let permutation = xmss.program.source.components.len() - 1;
+    assert!(xmss.program.source.components[permutation].is_keccak());
+    for adapter in &xmss.program.source.components[permutation - 2..permutation] {
+        let call = adapter.left.iter().find(|tuple| {
+            matches!(tuple.as_slice(), [Constant(0), Constant(id), ..] if *id == permutation as u64)
+        }).expect("Keccak call tuple");
         assert_eq!(call.len(), 52);
     }
     let (empty, header, words) = xmss.solve(&[], &[]).unwrap();
     assert_eq!(empty.counts.last(), Some(&0));
     let proof = xmss.verifier.prove(&empty, &header, &words).unwrap();
     xmss.verifier.verify(&empty, &header, &proof).unwrap();
-    let (claim, signature) = fixture::fixture("verify_valid_known_answer");
+    let (claim, signature) = fixture::known_answer();
     let (mut s, h, words) = xmss.solve(&[claim], &[signature]).unwrap();
-    assert_eq!(s.counts.last(), Some(&186));
-    assert_eq!(words.len(), 25_774);
+    assert_eq!(s.counts.last(), Some(&100));
     let proof = xmss.verifier.prove(&s, &h, &words).unwrap();
     xmss.verifier.verify(&s, &h, &proof).unwrap();
     s.read_once[0][0] ^= 1;

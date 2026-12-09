@@ -1,5 +1,5 @@
 use crate::{id, literal_id};
-use super::layout::{CHAIN_COUNTS, CHAIN_STARTS, SINGLE_COUNTS};
+use super::layout::{CHAIN_STARTS, SINGLE_COUNTS};
 use crate::dsl::{
     Program,
     typed::{NativeDefinition, Target},
@@ -101,7 +101,7 @@ fn field<'scope, B: ComponentBuilder<'scope, 64, Config>>(b: &mut B, w: B::WordC
     let v = slice(b, w, from, n);
     rotate_left(b, v, to.into())
 }
-fn header<'scope, B: ComponentBuilder<'scope, 64, Config>>(b: &mut B, ctx: B::WordCell, kind: u64, single: bool) -> B::WordCell {
+fn header<'scope, B: ComponentBuilder<'scope, 64, Config>>(b: &mut B, ctx: B::WordCell, kind: u64) -> B::WordCell {
     let epoch = slice(b, ctx, 0, 32);
     let layer = field(b, ctx, 32, 1, 37);
     let [tag] = b.constant_words([kind << 38]);
@@ -115,7 +115,7 @@ fn header<'scope, B: ComponentBuilder<'scope, 64, Config>>(b: &mut B, ctx: B::Wo
             xor(b, v, position)
         }
         3 => {
-            let level = field(b, ctx, 33, if single { 6 } else { 5 }, 32);
+            let level = field(b, ctx, 33, 6, 32);
             xor(b, base, level)
         }
         12 => {
@@ -188,7 +188,6 @@ fn batch<'scope>(b: &mut impl ComponentBuilder<'scope, 64, Config>, done: bool) 
 
 #[component(inputs = 1)]
 pub(in crate::programs) fn verify<'scope, B: ComponentBuilder<'scope, 64, Config>>(
-    single: bool,
     b: &mut B,
 ) {
     let [addr] = inputs(b);
@@ -196,71 +195,45 @@ pub(in crate::programs) fn verify<'scope, B: ComponentBuilder<'scope, 64, Config
     receive_port(b, 2, &[&[addr][..], &pubrow].concat());
     let [index] = advise(b, "leaf index", &[]);
     assert_unsigned(b, index, 32);
-    if single {
-        let pp = &pubrow[2..4];
-        let leaf = invoke::<2, _>(
-            b,
-            id!(wots),
-            &[&[addr][..], pp, &[index], &pubrow[4..]].concat(),
-        );
-        b.assert_call(&id!(path), &[pp, &[index], &leaf].concat(), &pubrow[..2]);
-        return b.receive(&[]);
-    }
-    let top_epoch = slice(b, index, 16, 16);
-    let [top_flag, zero] = b.constant_words([1 << 32, 0]);
-    let top = xor(b, top_epoch, top_flag);
     let pp = &pubrow[2..4];
-    let mut message: [B::WordCell; 4] = pubrow[4..].try_into().unwrap();
-    for (level, context) in [index, top].into_iter().enumerate() {
-        let leaf = invoke::<2, _>(
-            b,
-            id!(wots),
-            &[&[addr][..], pp, &[context], &message].concat(),
-        );
-        let args = [pp, &[context], &leaf].concat();
-        if level == 0 {
-            let root = invoke::<2, _>(b, id!(path), &args);
-            message = [root[0], root[1], zero, zero];
-        } else {
-            b.assert_call(&id!(path), &args, &pubrow[..2]);
-        }
-    }
+    let leaf = invoke::<2, _>(
+        b,
+        id!(wots),
+        &[&[addr][..], pp, &[index], &pubrow[4..]].concat(),
+    );
+    b.assert_call(&id!(path), &[pp, &[index], &leaf].concat(), &pubrow[..2]);
     b.receive(&[])
 }
 // Chain dispatch XORs the base ID with the two-bit chain position.
 #[component(inputs = 5)]
 pub(in crate::programs) fn chain_0<'scope, B: ComponentBuilder<'scope, 64, Config>>(
-    single: bool,
     b: &mut B,
 ) {
-    chain(b, 0, single);
+    chain(b, 0);
 }
 
 #[component(inputs = 5)]
 pub(in crate::programs) fn chain_1<'scope, B: ComponentBuilder<'scope, 64, Config>>(
-    single: bool,
     b: &mut B,
 ) {
-    chain(b, 1, single);
+    chain(b, 1);
 }
 
 #[component(inputs = 5)]
 pub(in crate::programs) fn chain_2<'scope, B: ComponentBuilder<'scope, 64, Config>>(
-    single: bool,
     b: &mut B,
 ) {
-    chain(b, 2, single);
+    chain(b, 2);
 }
 
 #[component(inputs = 5)]
 pub(in crate::programs) fn chain_3<'scope, B: ComponentBuilder<'scope, 64, Config>>(
-    single: bool,
     b: &mut B,
 ) {
-    chain(b, 3, single);
+    chain(b, 3);
 }
 
-fn chain<'scope, B: ComponentBuilder<'scope, 64, Config>>(b: &mut B, position: usize, single: bool) {
+fn chain<'scope, B: ComponentBuilder<'scope, 64, Config>>(b: &mut B, position: usize) {
     let [pp0, pp1, ctx, x, y] = inputs(b);
     assert_unsigned(b, ctx, 41);
     let pos = slice(b, ctx, 39, 2);
@@ -269,7 +242,7 @@ fn chain<'scope, B: ComponentBuilder<'scope, 64, Config>>(b: &mut B, position: u
     if position == 3 {
         return b.receive(&[x, y]);
     }
-    let h = header(b, ctx, 1, single);
+    let h = header(b, ctx, 1);
     let [zero, one] = b.constant_words([0, 1]);
     let value = short(b, &[pp0, pp1], h, [x, y, zero, zero, one, zero]);
     let low = slice(b, ctx, 0, 39);
@@ -287,32 +260,16 @@ fn chain<'scope, B: ComponentBuilder<'scope, 64, Config>>(b: &mut B, position: u
 }
 #[component(inputs = 8)]
 pub(in crate::programs) fn wots<'scope, B: ComponentBuilder<'scope, 64, Config>>(
-    single: bool,
     b: &mut B,
 ) {
     let [addr, pp0, pp1, ctx, m0, m1, m2, m3] = inputs(b);
     assert_unsigned(b, addr, 32);
-    assert_unsigned(b, ctx, if single { 32 } else { 33 });
+    assert_unsigned(b, ctx, 32);
     let [r0, r1] = advise(b, "randomizer", &[ctx]);
-    let layer = b.word_bit(&ctx, 32);
-    let [zero, one] = b.constant_words([0, 1]);
-    let lanes = if single {
-        [m0, m1, m2, m3, r0, r1]
-    } else {
-        [
-            m0,
-            m1,
-            select(b, layer, r0, m2),
-            select(b, layer, r1, m3),
-            select(b, layer, one, r0),
-            select(b, layer, zero, r1),
-        ]
-    };
-    let h = header(b, ctx, 12, single);
+    let [zero] = b.constant_words([0]);
+    let lanes = [m0, m1, m2, m3, r0, r1];
+    let h = header(b, ctx, 12);
     let digest = short(b, &[pp0, pp1], h, lanes);
-    if !single {
-        assert_unsigned(b, digest[1], 52);
-    }
     let addr = rotate_left(b, addr, 5);
     let layer = field(b, ctx, 32, 1, 4);
     let token = xor(b, addr, layer);
@@ -325,7 +282,6 @@ pub(in crate::programs) fn wots<'scope, B: ComponentBuilder<'scope, 64, Config>>
 }
 #[component(inputs = 8)]
 pub(in crate::programs) fn wots_block<'scope, B: ComponentBuilder<'scope, 64, Config>>(
-    single: bool,
     b: &mut B,
 ) {
     let [token, pp0, pp1, ctx, lo, hi, in_sum, pending] = inputs(b);
@@ -335,7 +291,7 @@ pub(in crate::programs) fn wots_block<'scope, B: ComponentBuilder<'scope, 64, Co
     let [zero, all_digits, token_mask] = b.constant_words([0, (1 << 18) - 1, !15]);
     let block = slice(b, token, 0, 3);
     let [sel] = b.decode_words([&block], 3);
-    let counts = if single { SINGLE_COUNTS } else { CHAIN_COUNTS };
+    let counts = SINGLE_COUNTS;
     let mask = lookup(b, &sel, &counts.map(|n| (1u64 << (2 * n)) - 1));
     let digits = and(b, lo, mask);
     let disabled = xor(b, mask, all_digits);
@@ -367,7 +323,7 @@ pub(in crate::programs) fn wots_block<'scope, B: ComponentBuilder<'scope, 64, Co
     }
     let shift = lookup(b, &sel, &counts.map(|n| 2 * n as u64));
     let [next_lo, next_hi] = advise(b, "shift digest", &[lo, hi, shift]);
-    for n in [if single { 12u8 } else { 0 }, 14, 16, 18] {
+    for n in [12u8, 14, 16, 18] {
         let active = lookup(b, &sel, &counts.map(|k| u64::from(2 * k == n as usize)));
         let active = b.word_bit(&active, 0);
         let low = slice(b, lo, n, 64 - n);
@@ -432,12 +388,11 @@ pub(in crate::programs) fn wots_block<'scope, B: ComponentBuilder<'scope, 64, Co
 }
 #[component(inputs = 8)]
 pub(in crate::programs) fn wots_done<'scope, B: ComponentBuilder<'scope, 64, Config>>(
-    single: bool,
     b: &mut B,
 ) {
     let [token, _, _, _, lo, hi, sum, _] = inputs(b);
     let block = slice(b, token, 0, 4);
-    let [last_block, zero, checksum] = b.constant_words([8, 0, if single { 133 } else { 106 }]);
+    let [last_block, zero, checksum] = b.constant_words([8, 0, 133]);
     eq(b, block, last_block);
     eq(b, lo, zero);
     eq(b, hi, zero);
@@ -448,23 +403,21 @@ pub(in crate::programs) fn wots_done<'scope, B: ComponentBuilder<'scope, 64, Con
 }
 #[component(inputs = 5)]
 pub(in crate::programs) fn path<'scope, B: ComponentBuilder<'scope, 64, Config>>(
-    single: bool,
     b: &mut B,
 ) {
-    path_step(b, false, single);
+    path_step(b, false);
 }
 
 #[component(inputs = 5)]
 pub(in crate::programs) fn path_done<'scope, B: ComponentBuilder<'scope, 64, Config>>(
-    single: bool,
     b: &mut B,
 ) {
-    path_step(b, true, single);
+    path_step(b, true);
 }
 
-fn path_step<'scope, B: ComponentBuilder<'scope, 64, Config>>(b: &mut B, done: bool, single: bool) {
+fn path_step<'scope, B: ComponentBuilder<'scope, 64, Config>>(b: &mut B, done: bool) {
     let [pp0, pp1, ctx, x, y] = inputs(b);
-    let height_bit = if single { 5 } else { 4 };
+    let height_bit = 5;
     assert_unsigned(b, ctx, 33 + height_bit + u8::from(done));
     let level = slice(b, ctx, 33, height_bit + 1);
     if done {
@@ -490,7 +443,7 @@ fn path_step<'scope, B: ComponentBuilder<'scope, 64, Config>>(b: &mut B, done: b
     let next = xor(b, epoch, layer);
     let level_bits = rotate_left(b, level, 33);
     let next = xor(b, next, level_bits);
-    let h = header(b, next, 3, single);
+    let h = header(b, next, 3);
     let v = short(
         b,
         &[pp0, pp1],
@@ -504,34 +457,30 @@ fn path_step<'scope, B: ComponentBuilder<'scope, 64, Config>>(b: &mut B, done: b
 }
 #[component(inputs = 25)]
 pub(in crate::programs) fn leaf_first<'scope, B: ComponentBuilder<'scope, 64, Config>>(
-    single: bool,
     b: &mut B,
 ) {
-    formatter(b, Formatter::First, single);
+    formatter(b, Formatter::First);
 }
 
 #[component(inputs = 25)]
 pub(in crate::programs) fn leaf_carry<'scope, B: ComponentBuilder<'scope, 64, Config>>(
-    single: bool,
     b: &mut B,
 ) {
-    formatter(b, Formatter::Carry, single);
+    formatter(b, Formatter::Carry);
 }
 
 #[component(inputs = 25)]
 pub(in crate::programs) fn leaf_plain<'scope, B: ComponentBuilder<'scope, 64, Config>>(
-    single: bool,
     b: &mut B,
 ) {
-    formatter(b, Formatter::Plain, single);
+    formatter(b, Formatter::Plain);
 }
 
 #[component(inputs = 25)]
 pub(in crate::programs) fn leaf_finish<'scope, B: ComponentBuilder<'scope, 64, Config>>(
-    single: bool,
     b: &mut B,
 ) {
-    formatter(b, Formatter::Finish, single);
+    formatter(b, Formatter::Finish);
 }
 
 enum Formatter {
@@ -541,7 +490,7 @@ enum Formatter {
     Finish,
 }
 
-fn formatter<'scope, B: ComponentBuilder<'scope, 64, Config>>(b: &mut B, kind: Formatter, single: bool) {
+fn formatter<'scope, B: ComponentBuilder<'scope, 64, Config>>(b: &mut B, kind: Formatter) {
     let w: [B::WordCell; 25] = inputs(b);
     let [zero, one, domain, pad] = b.constant_words([0, 1, 2 << 56, 1 << 63]);
     let mut rate = [zero; 17];
@@ -561,12 +510,8 @@ fn formatter<'scope, B: ComponentBuilder<'scope, 64, Config>>(b: &mut B, kind: F
         Formatter::Plain => rate.copy_from_slice(&w[7..24]),
         Formatter::Finish => {
             rate[0] = w[6];
-            if single {
-                rate[1..13].copy_from_slice(&w[7..19]);
-                rate[13] = one;
-            } else {
-                rate[1] = one;
-            }
+            rate[1..13].copy_from_slice(&w[7..19]);
+            rate[13] = one;
             rate[16] = pad;
         }
     }
@@ -575,19 +520,14 @@ fn formatter<'scope, B: ComponentBuilder<'scope, 64, Config>>(b: &mut B, kind: F
 }
 #[component(inputs = 9)]
 pub(in crate::programs) fn sponge_short<'scope, B: ComponentBuilder<'scope, 64, Config>>(
-    single: bool,
     b: &mut B,
 ) {
     let w: [B::WordCell; 9] = inputs(b);
     let [zero, pad] = b.constant_words([0, 1 << 63]);
     let mut lanes = [zero; 25];
     lanes[..2].copy_from_slice(&w[..2]);
-    let lo = slice(b, w[2], 0, if single { 38 } else { 37 });
-    let hi = if single {
-        field(b, w[2], 38, 7, 56)
-    } else {
-        field(b, w[2], 37, 8, 55)
-    };
+    let lo = slice(b, w[2], 0, 38);
+    let hi = field(b, w[2], 38, 7, 56);
     lanes[2] = xor(b, lo, hi);
     lanes[4..10].copy_from_slice(&w[3..]);
     let ordinal = slice(b, w[2], 45, 6);
@@ -623,16 +563,15 @@ pub(in crate::programs) fn keccak_f(_single: bool) -> NativeDefinition {
     )
 }
 
-pub(super) fn build(single: bool) -> crate::Result<Program> {
-    build_target(single, REGISTRY.target(ENTRY))
+pub(super) fn build() -> crate::Result<Program> {
+    build_target(REGISTRY.target(ENTRY))
 }
 
 pub(super) fn build_target(
-    single: bool,
     target: Target<'static, bool>,
 ) -> crate::Result<Program> {
     let registry = target.registry();
-    let program = target.compile(single, vec![])?;
+    let program = target.compile(true, vec![])?;
     const N: usize = REGISTRY.len();
     if program.source.entry != literal_id!(REGISTRY; entry) as u32
         || registry.len() != N || registry.symbols::<N>() != REGISTRY.symbols::<N>() {

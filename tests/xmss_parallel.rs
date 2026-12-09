@@ -1,27 +1,26 @@
 #![cfg(feature = "prover")]
 
-#[path = "../examples/support/xmss_legacy_fixture.rs"]
+#[path = "../examples/support/xmss_fixture.rs"]
 mod fixture;
 #[path = "../examples/programs/mod.rs"]
 mod programs;
 
-use rcs::programs::xmss_legacy::XmssProgram;
 
 #[test]
 fn dsl_batches_visit_the_same_components_and_permutations() {
     parallel::set_num_threads(4);
-    let reference = XmssProgram::new().unwrap();
-    let dsl = programs::xmss_legacy::program().unwrap();
+    let dsl = programs::xmss_single::program().unwrap();
     let (claims, signatures): (Vec<_>, Vec<_>) = fixture::batch_from(51, 17).into_iter().unzip();
-    let perm = reference
+    let perm = dsl
         .program
+        .source
         .components
         .iter()
         .position(|c| c.is_keccak())
         .unwrap();
     for n in [0, 1, 5, 16, 17] {
-        let (expected, mut reference_rows) = reference
-            .solve_frames(&claims[..n], &signatures[..n])
+        let (expected, mut reference_rows) = dsl
+            .solve_frames_interpreted(&claims[..n], &signatures[..n])
             .unwrap();
         let (statement, mut rows) = dsl.solve_frames(&claims[..n], &signatures[..n]).unwrap();
         assert_eq!(statement, expected);
@@ -44,7 +43,7 @@ fn dsl_batches_visit_the_same_components_and_permutations() {
 #[test]
 fn signature_jobs_preserve_component_prefixes_and_bind_the_entire_batch() {
     parallel::set_num_threads(4);
-    let model = XmssProgram::new().unwrap();
+    let model = programs::xmss_single::program().unwrap();
     let (claims, signatures): (Vec<_>, Vec<_>) = fixture::batch_from(0, 6).into_iter().unzip();
     let (statement, frames) = model.solve_frames(&claims, &signatures).unwrap();
     for n in [0, 1, 5] {

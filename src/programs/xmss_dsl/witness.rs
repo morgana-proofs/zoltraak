@@ -1,5 +1,6 @@
 use crate::{literal_id, programs::xmss_dsl::circuit::{self as components, REGISTRY}};
-use super::{Claim, Scheme, XmssProgram, layout as c};
+use lean_xmss::{LeanXmssSignature, internals::{sig_chain_values, sig_path, sig_randomizer}};
+use super::{Claim, XmssProgram, layout as c};
 use crate::dsl::Request;
 use crate::{
     Error, Result, Statement,
@@ -14,22 +15,22 @@ fn digest(bytes: &[u8; 16]) -> [u64; 2] {
     ]
 }
 
-pub struct Signature<'a, S: Scheme> {
+pub struct Signature<'a> {
     addr: usize,
     claim: &'a Claim,
-    signature: &'a S::Signature,
+    signature: &'a LeanXmssSignature,
     sponge: [u64; 25],
     frames: Vec<Vec<Vec<u64>>>,
 }
-impl<S: Scheme> Signature<'_, S> {
-    fn generated(mut self, run: SignatureKernel<S>) -> Result<Vec<Vec<Vec<u64>>>> {
+impl Signature<'_> {
+    fn generated(mut self, run: SignatureKernel) -> Result<Vec<Vec<Vec<u64>>>> {
         let address = self.addr as u64;
         run(&mut self, [address])?;
         Ok(self.frames)
     }
 }
 
-impl<S: Scheme> NativeHost for Signature<'_, S> {
+impl NativeHost for Signature<'_> {
     type Error = Error;
 
     fn advice(&mut self, _: u32, site: &'static str, w: &[u64], out: &mut [u64]) -> Result<()> {
@@ -37,27 +38,22 @@ impl<S: Scheme> NativeHost for Signature<'_, S> {
             ("public row", &[addr]) if addr == self.addr as u64 => {
                 out.copy_from_slice(&self.claim.words())
             }
-            ("leaf index", []) => out[0] = u64::from(S::index(self.signature)),
-            ("randomizer", &[ctx]) => {
-                out.copy_from_slice(&digest(S::randomizer(self.signature, ctx)))
+            ("leaf index", []) => out[0] = u64::from(self.signature.leaf_index()),
+            ("randomizer", &[_]) => {
+                out.copy_from_slice(&digest(sig_randomizer(self.signature)))
             }
             ("sibling", &[ctx]) => {
-                out.copy_from_slice(&digest(&S::path(self.signature, ctx)[(ctx >> 33) as usize]));
+                out.copy_from_slice(&digest(&sig_path(self.signature)[(ctx >> 33) as usize]));
             }
-            ("chain values", &[ctx, block]) => {
+            ("chain values", &[_, block]) => {
                 let start = c::CHAIN_STARTS[block as usize];
-                let counts = if S::SINGLE_LAYER {
-                    c::SINGLE_COUNTS
-                } else {
-                    c::CHAIN_COUNTS
-                };
-                let n = counts[block as usize];
+                let n = c::SINGLE_COUNTS[block as usize];
                 out.fill(0);
                 for (out, src) in out
                     .as_chunks_mut::<2>()
                     .0
                     .iter_mut()
-                    .zip(&S::values(self.signature, ctx)[start..start + n])
+                    .zip(&sig_chain_values(self.signature)[start..start + n])
                 {
                     *out = digest(src);
                 }
@@ -102,8 +98,8 @@ impl<S: Scheme> NativeHost for Signature<'_, S> {
     }
 }
 
-impl<S: Scheme> Signature<'_, S> {
-    fn interpreted(mut self, app: &XmssProgram<S>) -> Result<Vec<Vec<Vec<u64>>>> {
+impl Signature<'_> {
+    fn interpreted(mut self, app: &XmssProgram) -> Result<Vec<Vec<Vec<u64>>>> {
         let mut result = app.program.run_with(
             literal_id!(REGISTRY; components::verify) as u32,
             &[self.addr as u64],
@@ -153,22 +149,22 @@ impl NativeHost for BatchFrames<'_> {
         self.0[id as usize].push(frame);
     }
 }
-pub type SignatureKernel<S> = fn(&mut Signature<'_, S>, [u64; 1]) -> Result<[u64; 0]>;
+pub type SignatureKernel = fn(&mut Signature<'_>, [u64; 1]) -> Result<[u64; 0]>;
 pub type BatchKernel = fn(u32, &mut BatchFrames<'_>, &[u64]) -> Result<Vec<u64>>;
 
-pub(super) struct Compiled<S: Scheme> {
-    signature: SignatureKernel<S>,
+pub(super) struct Compiled {
+    signature: SignatureKernel,
     batch: BatchKernel,
 }
 
-impl<S: Scheme> XmssProgram<S> {
+impl XmssProgram {
     /// Attach the generated witness entrypoints selected by the executable.
-    pub fn with_witness(mut self, signature: SignatureKernel<S>, batch: BatchKernel) -> Self {
+    pub fn with_witness(mut self, signature: SignatureKernel, batch: BatchKernel) -> Self {
         self.witness = Some(Compiled { signature, batch });
         self
     }
 
-    fn compiled(&self) -> Result<&Compiled<S>> {
+    fn compiled(&self) -> Result<&Compiled> {
         self.witness.as_ref().ok_or(Error::Statement("XMSS witness kernels are not attached"))
     }
 
@@ -179,7 +175,7 @@ impl<S: Scheme> XmssProgram<S> {
     pub fn solve_frames(
         &self,
         claims: &[Claim],
-        signatures: &[S::Signature],
+        signatures: &[LeanXmssSignature],
     ) -> Result<(Statement, Vec<Vec<Vec<u64>>>)> {
         let run = self.compiled()?.signature;
         self.batch(claims, signatures, None, |job| job.generated(run))
@@ -188,12 +184,12 @@ impl<S: Scheme> XmssProgram<S> {
     pub fn solve_frames_interpreted(
         &self,
         claims: &[Claim],
-        signatures: &[S::Signature],
+        signatures: &[LeanXmssSignature],
     ) -> Result<(Statement, Vec<Vec<Vec<u64>>>)> {
         self.batch(claims, signatures, None, |job| job.interpreted(self))
     }
 
-    pub fn prepare_grouped(&self) -> Result<GroupedSignatures<'_, S>> {
+    pub fn prepare_grouped(&self) -> Result<GroupedSignatures<'_>> {
         use crate::dsl::InputKind;
 
         let graph = self.program.kernel(literal_id!(REGISTRY; components::verify) as u32)?.witness_graph();
@@ -216,9 +212,9 @@ impl<S: Scheme> XmssProgram<S> {
     fn batch(
         &self,
         claims: &[Claim],
-        signatures: &[S::Signature],
+        signatures: &[LeanXmssSignature],
         addresses: Option<&[usize]>,
-        run: impl Fn(Signature<'_, S>) -> Result<Vec<Vec<Vec<u64>>>> + Sync,
+        run: impl Fn(Signature<'_>) -> Result<Vec<Vec<Vec<u64>>>> + Sync,
     ) -> Result<(Statement, Vec<Vec<Vec<u64>>>)> {
         let n = claims.len();
         if n != signatures.len() || n > u32::MAX as usize {
@@ -230,7 +226,7 @@ impl<S: Scheme> XmssProgram<S> {
         self.batch_step(literal_id!(REGISTRY; components::batch_done), &[n as u64, 0], &mut frames)?;
         let batches = parallel::map_collect(n, |index| {
             let addr = addresses.map_or(index, |addresses| addresses[index]);
-            let mut rows = run(Signature::<S> {
+            let mut rows = run(Signature {
                 addr,
                 claim: &claims[addr],
                 signature: &signatures[addr],
@@ -266,7 +262,7 @@ impl<S: Scheme> XmssProgram<S> {
     pub fn solve(
         &self,
         claims: &[Claim],
-        signatures: &[S::Signature],
+        signatures: &[LeanXmssSignature],
     ) -> Result<(Statement, Header, Vec<u64>)> {
         let (st, frames) = self.solve_frames(claims, signatures)?;
         let (h, w) = pack_frames(self.verifier.program(), &frames, vec![])?;
@@ -275,13 +271,13 @@ impl<S: Scheme> XmssProgram<S> {
 }
 
 /// Scheduler-backed dispatcher for the existing whole-signature kernel.
-pub struct GroupedSignatures<'a, S: Scheme>(&'a XmssProgram<S>);
+pub struct GroupedSignatures<'a>(&'a XmssProgram);
 
-impl<S: Scheme> GroupedSignatures<'_, S> {
+impl GroupedSignatures<'_> {
     pub fn solve_frames(
         &self,
         claims: &[Claim],
-        signatures: &[S::Signature],
+        signatures: &[LeanXmssSignature],
     ) -> Result<(Statement, Vec<Vec<Vec<u64>>>)> {
         use crate::dsl::scheduler::Scheduler;
 
@@ -309,14 +305,14 @@ impl<S: Scheme> GroupedSignatures<'_, S> {
     }
 }
 
-impl<S: Scheme> XmssProgram<S> {
+impl XmssProgram {
     pub(in crate::programs) fn signature_frames(
-        run: SignatureKernel<S>,
+        run: SignatureKernel,
         addr: usize,
         claim: &Claim,
-        signature: &S::Signature,
+        signature: &LeanXmssSignature,
     ) -> Result<Vec<Vec<Vec<u64>>>> {
-        Signature::<S> {
+        Signature {
             addr,
             claim,
             signature,

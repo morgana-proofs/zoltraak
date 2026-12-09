@@ -1,4 +1,4 @@
-//! Shared word-DSL lowering of the two XMSS signature formats.
+//! Word DSL for single-layer XMSS.
 use crate::{literal_id, programs::xmss_dsl::circuit::{self as components, REGISTRY}};
 pub(in crate::programs) mod circuit;
 pub(in crate::programs) mod layout;
@@ -34,94 +34,22 @@ pub(super) fn prepare(program: &Program) -> crate::Result<crate::Verifier> {
     crate::Verifier::new(crate::verifier::Program::from_rcs(program, profile)?)
 }
 
-#[doc(hidden)]
-pub trait Scheme: Sync {
-    const SINGLE_LAYER: bool;
-    #[cfg(feature = "prover")]
-    type Signature: Sync;
-    #[cfg(feature = "prover")]
-    fn index(sig: &Self::Signature) -> u32;
-    #[cfg(feature = "prover")]
-    fn randomizer(sig: &Self::Signature, ctx: u64) -> &[u8; 16];
-    #[cfg(feature = "prover")]
-    fn path(sig: &Self::Signature, ctx: u64) -> &[[u8; 16]];
-    #[cfg(feature = "prover")]
-    fn values(sig: &Self::Signature, ctx: u64) -> &[[u8; 16]];
-}
-pub struct Single;
-pub struct Legacy;
-impl Scheme for Single {
-    const SINGLE_LAYER: bool = true;
-    #[cfg(feature = "prover")]
-    type Signature = lean_xmss::LeanXmssSignature;
-    #[cfg(feature = "prover")]
-    fn index(sig: &Self::Signature) -> u32 {
-        sig.leaf_index()
-    }
-    #[cfg(feature = "prover")]
-    fn randomizer(sig: &Self::Signature, _: u64) -> &[u8; 16] {
-        lean_xmss::internals::sig_randomizer(sig)
-    }
-    #[cfg(feature = "prover")]
-    fn path(sig: &Self::Signature, _: u64) -> &[[u8; 16]] {
-        lean_xmss::internals::sig_path(sig)
-    }
-    #[cfg(feature = "prover")]
-    fn values(sig: &Self::Signature, _: u64) -> &[[u8; 16]] {
-        lean_xmss::internals::sig_chain_values(sig)
-    }
-}
-#[cfg(feature = "prover")]
-fn legacy_layer(
-    sig: &lean_xmss_legacy::LeanXmssSignature,
-    ctx: u64,
-) -> &lean_xmss_legacy::internals::LayerSignature {
-    use lean_xmss_legacy::internals::{sig_bottom, sig_top};
-    if ctx >> 32 & 1 == 0 {
-        sig_bottom(sig)
-    } else {
-        sig_top(sig)
-    }
-}
-impl Scheme for Legacy {
-    const SINGLE_LAYER: bool = false;
-    #[cfg(feature = "prover")]
-    type Signature = lean_xmss_legacy::LeanXmssSignature;
-    #[cfg(feature = "prover")]
-    fn index(sig: &Self::Signature) -> u32 {
-        sig.leaf_index()
-    }
-    #[cfg(feature = "prover")]
-    fn randomizer(sig: &Self::Signature, ctx: u64) -> &[u8; 16] {
-        legacy_layer(sig, ctx).randomizer()
-    }
-    #[cfg(feature = "prover")]
-    fn path(sig: &Self::Signature, ctx: u64) -> &[[u8; 16]] {
-        legacy_layer(sig, ctx).path()
-    }
-    #[cfg(feature = "prover")]
-    fn values(sig: &Self::Signature, ctx: u64) -> &[[u8; 16]] {
-        legacy_layer(sig, ctx).chain_values()
-    }
-}
-
-pub struct XmssProgram<S: Scheme> {
+pub struct XmssProgram {
     pub program: crate::dsl::Program,
     pub verifier: crate::Verifier,
     registry: ComponentRegistry<'static, bool>,
     #[cfg(feature = "prover")]
-    witness: Option<witness::Compiled<S>>,
-    scheme: std::marker::PhantomData<S>,
+    witness: Option<witness::Compiled>,
 }
-pub(super) fn source<S: Scheme>() -> crate::Result<Program> {
-    Ok(circuit::build(S::SINGLE_LAYER)?.source)
+pub(super) fn source() -> crate::Result<Program> {
+    Ok(circuit::build()?.source)
 }
-pub(super) fn source_with_target<S: Scheme>(
+pub(super) fn source_with_target(
     target: Target<'static, bool>,
 ) -> crate::Result<Program> {
-    Ok(circuit::build_target(S::SINGLE_LAYER, target)?.source)
+    Ok(circuit::build_target(target)?.source)
 }
-impl<S: Scheme> XmssProgram<S> {
+impl XmssProgram {
     /// Build the program definition and verifier key. Executables attach witness kernels separately.
     pub fn new() -> crate::Result<Self> {
         Self::from_target(REGISTRY.target(circuit::ENTRY))
@@ -130,7 +58,7 @@ impl<S: Scheme> XmssProgram<S> {
     /// Select the registry for the fixed XMSS witness layout.
     pub fn from_target(target: Target<'static, bool>) -> crate::Result<Self> {
         let registry = target.registry();
-        let program = circuit::build_target(S::SINGLE_LAYER, target)?;
+        let program = circuit::build_target(target)?;
         let verifier = prepare(&program.source)?;
         Ok(Self {
             program,
@@ -138,7 +66,6 @@ impl<S: Scheme> XmssProgram<S> {
             registry,
             #[cfg(feature = "prover")]
             witness: None,
-            scheme: std::marker::PhantomData,
         })
     }
     pub fn batch_witness_source(&self) -> crate::Result<String> {

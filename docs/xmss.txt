@@ -70,7 +70,5 @@ Its frame holds 25 output lanes and 25 input lanes. Packing adds the private
 25-lane round-12 midpoint and can omit known-zero input lanes. The paired
 GKR checks both halves.
 
-xmss_legacy retains the previous two height-16 trees, 2,404-byte signatures
-and 186 permutations. Its upstream vectors are in tests/fixtures/xmss.
 The one-layer upstream answer and its eleven rejection cases, including
 both off-by-one codeword sums, are in tests/fixtures/xmss_1_layer.

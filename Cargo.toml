@@ -8,7 +8,7 @@ description = "Recursive constraint systems over Boolean component circuits"
 
 [features]
 default = ["prover"]
-prover = ["dep:primitives", "dep:pcs", "dep:parallel", "dep:donor", "dep:tracing", "dep:lean_xmss", "dep:lean_xmss_legacy", "zoltraak-witness/fast-field"]
+prover = ["dep:primitives", "dep:pcs", "dep:parallel", "dep:donor", "dep:tracing", "dep:lean_xmss", "zoltraak-witness/fast-field"]
 bench = ["prover", "dep:allocator"]
 leanvm-comparison = ["bench", "dep:leanvm_aggregation", "dep:leanvm_experimental_core"]
 profile-verifier = ["dep:tracing"]
@@ -24,7 +24,6 @@ pcs = { package = "experimental_pcs", git = "https://github.com/morgana-proofs/l
 parallel = { package = "experimental_parallel", git = "https://github.com/morgana-proofs/leanVM", rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314", optional = true }
 donor = { package = "experimental_keccak_gkr", git = "https://github.com/morgana-proofs/leanVM", rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314", optional = true }
 tracing = { version = "0.1", optional = true }
-lean_xmss_legacy = { package = "lean_xmss", git = "https://github.com/morgana-proofs/leanVM", rev = "9f2d222a6ef7cc18530717ea45e81d01dc22d4cc", default-features = false, optional = true }
 lean_xmss = { git = "https://github.com/morgana-proofs/leanVM", rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314", default-features = false, optional = true }
 leanvm_aggregation = { package = "aggregation", git = "https://github.com/morgana-proofs/leanVM", rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314", optional = true }
 serde = { version = "1", features = ["derive"] }

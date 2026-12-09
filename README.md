@@ -94,7 +94,6 @@ dispatcher, and `aggregate` emits the recursive generator into `recursive.rs`.
   emit xmss_1_layer > "$out/xmss_1_layer.rs"
   emit xmss_batch   > "$out/xmss_batch.rs"
   emit aggregate    > "$out/recursive.rs"
-  emit xmss_legacy  > "$out/xmss_legacy.rs"
   mv "$out"/*.rs witness/src/
   rmdir "$out"
 )

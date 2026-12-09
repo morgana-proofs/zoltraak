@@ -7,6 +7,138 @@ LeanVM.Protocol.Compile.VerifierProgram Unit. One extraction covers every
 proof byte string for those inputs, including different encodings of zero
 lanes. The artifact takes no witness, proof, sample challenges or matrix advice.
 
+Scope of the current extraction
+
+The prepared key fixes the component definitions and program matrices. Each
+statement supplies fresh instance counts, and each header supplies dimensions
+and tiles. These inputs affect transcript control flow. For example, a zero
+Keccak count skips its prefix. A positive count n makes that prefix request
+ceil(log2 n) instance coordinates in addition to the segment and wire coordinates.
+With the same one-layer XMSS key, an empty batch gave 0 Keccak calls and 2
+tiles. A one-signature batch at fixture offset 0 gave 100 calls and 100 tiles.
+
+The current Rust exporter resolves these choices before writing its instruction
+list. A uniform Lean verifier must accept the statement and header at run time,
+validate them against the prepared key and bind their digest into the Fiat–Shamir
+seed. The same exported component definitions should verify proofs for both XMSS
+batches above.
+
+Proposed component interface for a uniform verifier
+
+The executable proposal is in src/verifier/component.rs. ComponentProgram and
+Backend are the author-facing API. The same body runs over Native or Extraction.
+The first example, in tests/verifier_components.rs, takes a round count and
+returns a sumcheck claim and its challenge buffer. A second example keeps a
+parent transcript live while calling a component with a child transcript.
+To run the examples, use
+
+    cargo test --locked --no-default-features --test verifier_components
+
+component::extract takes the fixed program alone. Its serializable graph has
+component-local typed registers, name selection and calls. Each definition ends
+with the registers it returns. The native entry takes the public values in its
+frame and the proof inputs as an indexed slice of byte slices.
+The verify-extracted CLI currently consumes the version-one per-header format
+described below. The component graph is a separate format for review.
+
+A component body takes an argument frame by value and returns a result frame.
+Calls transfer ownership of the buffers and transcripts in that frame. A caller
+can retain one transcript and pass another to a callee. The callee can finish
+its transcript or return it to the caller according to its result layout.
+A predicate can select the callee from program labels or from names selected
+earlier in the same body.
+
+    let callee = b.select_name(final_level, Final.into(), Intermediate.into());
+    let results = b.call(callee, frame)?;
+
+The caller resumes with the returned values. Extraction emits a SelectName
+register and checks every possible callee against the call's input and result
+layouts. A loop can call its next iteration with a smaller remaining count.
+For example, a tiling loop can select a component that returns its running
+sum at the end of the tile slice, or one that evaluates a tile, advances the
+cursor and calls the loop again. Native execution uses the Rust call stack.
+
+The pinned WHIR foldRound fits one such body. It reads four scalars, grinds,
+samples twice and updates the fold state. WHIR as a whole takes the ladder
+derived from stack size and rate. Its controller walks the levels and selects
+the final-level or intermediate-level procedure. Callers can call WHIR by
+name while the component definitions expose those loops to an RCS lowering.
+
+Buffers and transcripts both use move-only handles. These are the component
+operations, with the backend's associated types abbreviated.
+
+    fn alloc(length: Index) -> Result<Buffer>;
+    fn store(h: &mut Buffer, idx: Index, value: Field) -> Result<()>;
+    fn load(h: &mut Buffer, idx: Index) -> Result<Field>;
+
+    fn spawn_transcript(proof: Index, digest: [Field; 2]) -> Result<Transcript>;
+    fn read_scalar(t: &mut Transcript) -> Result<Field>;
+    fn sample(t: &mut Transcript) -> Field;
+    fn grind(t: &mut Transcript, bits: Index) -> Result<()>;
+    fn finish_transcript(t: Transcript) -> Result<()>;
+
+Allocation creates a fresh buffer. A load returns the last value stored at
+the index. Invalid indices and loads from uninitialized cells fail. In the
+graph, both store and load take the current register for that buffer and
+produce its successor. Load also produces the field value read.
+
+Spawning starts a fresh LeanVM sponge and proof cursor. Its seed binds the
+fixed program domain and the supplied digest (low, then high 128-bit half).
+The digest may come from earlier component instructions. The proof index
+selects immutable bytes. Opening an index again starts at the beginning.
+Equal seeds and identical transcript operations on the same bytes reproduce
+the same challenges across handles.
+Reads, samples, grinding and sumcheck rounds each take the current register
+for their transcript and produce its successor. Finishing consumes that
+register and checks that the proof's front and back cursors meet.
+
+For self-aggregation, a verifier can spawn one transcript per child with
+its public digest, and then spawn the fold transcript with the digest of
+the ordered fold records. Each has its own sponge state and uses the same
+Keccak permutation. In LeanVM, this corresponds to a VerifierProgramState per
+handle, with Compile.run using the same permutation for each state.
+The entry starts and returns with zero live transcripts. A successful run
+has opened every supplied proof input and finished every spawned transcript.
+It returns the read logs in spawn order.
+
+In tiling.rs, Shape::initial builds suffix-equality trees for the local,
+instance, component and source coordinates. Each tree starts at 1. For a
+parent p and challenge coordinate r, store children p + p*r and p*r, sharing
+the multiplication. Each tile loads a factor per contributing chunk plus two
+matched-prefix entries. All these cells are written once and can be read by
+many tiles. The RCS lowering can use the existing tiling cell protocol in
+src/programs/aggregate/tiling/{tree,tile}.rs. It constrains initialization and
+links reads of the same value by an incrementing counter. The native sparse
+tensor scan in tensor.rs also uses indexed memory, updating a running sum
+at (component, channel) for each matrix entry. This use needs repeated stores
+if the lowering preserves that scan order.
+
+Reuse of the pinned LeanVM verifier
+
+LeanVM defines its executable verifier in formal/Statement and compares its
+Rust implementation with it on proof vectors (formal/CONTRIBUTING.md, “The
+Lean and the Rust”). Its verified emitter under LeanVM/Guest/Emit targets
+guest bytecode. For verifier components our Lean target remains the existing
+VerifierProgram and its byte-level interpreter runProof.
+
+For example, native.rs calls the pinned Rust ring switch and stacked WHIR
+opening on the current transcript. Machine.openWitness in Program.lean calls
+their Lean counterparts and supplies our zero-padding weight. The opening
+dimensions are already arguments. Keep the ring-switch weight function local
+to the opening adapter so callers can pass points and evaluations as data.
+For an RCS lowering, expose WHIR's level and round loops as components and
+check that their composition implements the same pinned opening.
+
+The part to replace is the outer Rust traversal in Verifier::extract. Export
+component bodies, name selections and calls once for a fixed key. At run time
+the Lean evaluator validates the statement and header, binds their digest and
+selects callees using the public dimensions. Reuse the existing arithmetic
+and transcript operations within each body. Keep the current per-header export
+as a comparison during migration. The upstream Rust/Lean differential tests
+and our own proof fixtures check agreement on examples. Correspondence of the
+new component evaluator to Rust and soundness for the RCS relation still
+require their own proofs.
+
 Reading order
 
   1. src/verifier/shape.rs validates the public key, instance counts, tile

@@ -519,7 +519,7 @@ impl Heading {
                 let from = p[2].evaluate(physical);
                 let edge = (p[3].evaluate(physical), p[4].evaluate(physical));
                 if set.insert(from, edge).is_some() {
-                    return Err(Error::Statement("duplicate child serialization position"));
+                    return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "duplicate child serialization position"));
                 }
             }
             frame.emit(source.id, out);
@@ -584,7 +584,7 @@ impl Heading {
             for _ in 0..N {
                 let (next, value) = edges
                     .remove(cursor)
-                    .ok_or(Error::Statement("incomplete child serialization block"))?;
+                    .ok_or(Error::must_not_happen(crate::ErrorPath::Aggregation, "incomplete child serialization block"))?;
                 chain.push(next);
                 values.push(value);
                 *cursor = next;
@@ -620,7 +620,7 @@ impl Heading {
             state = s;
         }
         if state[..4] != digest {
-            return Err(Error::Reduction("child RCS header digest"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "child RCS header digest"));
         }
         Ok(())
     }

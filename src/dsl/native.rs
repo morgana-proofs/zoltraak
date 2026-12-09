@@ -27,7 +27,7 @@ macro_rules! native_witness {
     ($function:path) => {
         $crate::dsl::typed::NativeWitness::new(stringify!($function), $function, |args| {
             let args = args.try_into()
-                .map_err(|_| $crate::Error::Statement("native witness argument length"))?;
+                .map_err(|_| $crate::Error::new($crate::ErrorPath::Witness, $crate::ErrorType::MustNotHappen, "native witness argument length"))?;
             Ok($function(args).to_vec())
         })
     };
@@ -75,13 +75,13 @@ impl NativeDefinition {
     }
 
     pub(super) fn component(&self, id: u32) -> Result<Component> {
-        let words = u32::try_from(self.words).map_err(|_| Error::Statement("native witness width"))?;
+        let words = u32::try_from(self.words).map_err(|_| Error::must_not_happen(crate::ErrorPath::Witness, "native witness width"))?;
         if self.arguments.start > self.arguments.end
             || self.returns.start > self.returns.end
             || self.arguments.end > self.words
             || self.returns.end > self.words
         {
-            return Err(Error::Statement("native witness frame projection"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Witness, "native witness frame projection"));
         }
         let receipt = [WordSource::Constant(0), WordSource::Constant(id.into())]
             .into_iter()

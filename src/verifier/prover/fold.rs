@@ -1,6 +1,7 @@
 //! A single quadratic sumcheck for all incoming claims. In the row rounds use
 //! (A R_i) against L_i. At the common row point r, switch to the single
 //! A^T eq_r against the sum of the updated column weights L_i(r) R_i.
+use crate::Result;
 mod axis;
 mod matrix;
 mod weights;
@@ -105,7 +106,7 @@ impl Verifier {
         self.fold_matrices.get_or_init(|| FoldMatrices::new(self))
     }
     pub fn prove_child_fold(&self, children: &[FoldChild]) -> Result<Proof> {
-        let mut ps = ProverState::new(self.id.words(), self.node_fold_digest(children)?.words());
+        let mut ps = ProverState::new(self.id.words(), crate::error::rejection_result(self.node_fold_digest(children), "invalid fold children")?.words());
         let p = self.program();
         let prepared = self.prepared_fold();
         let t = prepared.tensor(p);

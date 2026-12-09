@@ -71,7 +71,7 @@ pub(super) fn group_hash_inputs(
         if !fits(&rows[i]) {
             let j = donors
                 .find(|&j| fits(&rows[j]))
-                .ok_or(crate::Error::Statement("missing sparse Keccak inputs"))?;
+                .ok_or(crate::Error::must_not_happen(crate::ErrorPath::Aggregation, "missing sparse Keccak inputs"))?;
             rows.swap(i, j);
         }
     }

@@ -48,8 +48,7 @@ fn sparse_wide_axes_and_independent_tuple_words() {
             entry(Channel::Left, 2048 + 1024, Some(u32::MAX), 0, [3, 23]),
             entry(Channel::BitB, 513, Some(42), 1, [1, 0]),
         ],
-    })
-    .unwrap();
+    });
     let coordinates = |count: usize, seed: u64| {
         (0..count as u64)
             .map(|i| E::new(seed + 19 * i, 7 * seed + i))
@@ -90,7 +89,7 @@ fn sparse_wide_axes_and_independent_tuple_words() {
         value: ZERO,
     };
     q.value = sum(&|x| q.weight(key.program(), x));
-    let mut inherited = key.empty_matrix_pair().unwrap();
+    let mut inherited = key.empty_matrix_pair();
     inherited.tensor = old;
     let mut children = [FoldChild {
         inherited,
@@ -100,9 +99,9 @@ fn sparse_wide_axes_and_independent_tuple_words() {
         },
     }];
     let proof = key.prove_child_fold(&children).unwrap();
-    let opening = key.fold_children(&children, &proof).unwrap();
+    let opening = key.fold_children(&children, &proof).continue_value().unwrap();
     assert_eq!(opening.tensor.value, sum(&|x| eq_eval(&opening.tensor.point, x)));
-    key.decide_pair(&opening).unwrap();
+    assert!(key.decide_pair(&opening));
     children[0].inherited.tensor.value += ONE;
-    assert!(key.fold_children(&children, &proof).is_err());
+    assert!(key.fold_children(&children, &proof).is_break());
 }

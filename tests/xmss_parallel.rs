@@ -31,11 +31,11 @@ fn dsl_batches_visit_the_same_components_and_permutations() {
         assert_eq!(rows[perm], reference_rows[perm]);
         if n == 0 || n == 17 {
             let proof = dsl.verifier.prove(&statement, &header, &words).unwrap();
-            dsl.verifier.verify(&statement, &header, &proof).unwrap();
+            assert!(dsl.verifier.verify(&statement, &header, &proof));
             if n > 0 {
                 let mut wrong = statement;
                 wrong.read_once[n - 1][4] ^= 1;
-                assert!(dsl.verifier.verify(&wrong, &header, &proof).is_err());
+                assert!(!dsl.verifier.verify(&wrong, &header, &proof));
             }
         }
     }
@@ -56,8 +56,8 @@ fn signature_jobs_preserve_component_prefixes_and_bind_the_entire_batch() {
     let (header, words) =
         rcs::verifier::pack_frames(model.verifier.program(), &frames, vec![]).unwrap();
     let proof = model.verifier.prove(&statement, &header, &words).unwrap();
-    model.verifier.verify(&statement, &header, &proof).unwrap();
+    assert!(model.verifier.verify(&statement, &header, &proof));
     let mut wrong = statement;
     wrong.read_once[5][4] ^= 1;
-    assert!(model.verifier.verify(&wrong, &header, &proof).is_err());
+    assert!(!model.verifier.verify(&wrong, &header, &proof));
 }

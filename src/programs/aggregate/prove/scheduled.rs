@@ -117,11 +117,11 @@ pub(super) fn prepare(
 
 fn take_output<T>(hint: Hint<T>) -> Result<T> {
     hint.into_value()
-        .ok_or(Error::Statement("missing or shared aggregation scheduler output"))
+        .ok_or(Error::must_not_happen(crate::ErrorPath::Aggregation, "missing or shared aggregation scheduler output"))
 }
 
 fn schedule_error(error: ScheduleError) -> Error {
-    Error::Description(error.to_string())
+    Error::description_must_not_happen(error.to_string())
 }
 
 fn prepare_prefixes<'a>(
@@ -129,7 +129,7 @@ fn prepare_prefixes<'a>(
     Inputs { pairs, segments }: Inputs<'a>,
 ) -> Result<Prefixes<'a>> {
     let rows = u32::try_from(pairs.len())
-        .map_err(|_| Error::Statement("too many aggregate signature rows"))?;
+        .map_err(|_| Error::must_not_happen(crate::ErrorPath::Aggregation, "too many aggregate signature rows"))?;
     let mut start = 0usize;
     let mut ranges = Vec::with_capacity(segments.len());
     let mut ordinals = Vec::with_capacity(segments.len());
@@ -141,7 +141,7 @@ fn prepare_prefixes<'a>(
             Segment::Child(node) => {
                 let len = node.statement.read_once.len();
                 if len < 2 || len >= pairs.len() {
-                    return Err(Error::Statement(
+                    return Err(Error::must_not_happen(crate::ErrorPath::Aggregation,
                         "recursive range must be a proper subrange of at least two rows",
                     ));
                 }
@@ -152,12 +152,12 @@ fn prepare_prefixes<'a>(
         let end = start
             .checked_add(count)
             .filter(|&v| v <= pairs.len())
-            .ok_or(Error::Statement("aggregate range bounds"))?;
+            .ok_or(Error::must_not_happen(crate::ErrorPath::Aggregation, "aggregate range bounds"))?;
         ranges.push(start..end);
         start = end;
     }
     if start != pairs.len() {
-        return Err(Error::Statement("incomplete aggregate partition"));
+        return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "incomplete aggregate partition"));
     }
     let prefixes = parallel::map_collect(segments.len(), |i| {
         app.prepare_segment(
@@ -184,10 +184,10 @@ fn prepare_prefixes<'a>(
 
 fn prepare_fold<'a>(app: &AggregateProgram, prefixes: Prefixes<'a>) -> Result<Folded<'a>> {
     let (fold, output) = if prefixes.children.is_empty() {
-        (None, app.verifier.empty_matrix_pair()?)
+        (None, app.verifier.empty_matrix_pair())
     } else {
         let fold = app.verifier.prove_child_fold(&prefixes.children)?;
-        let output = app.verifier.fold_children(&prefixes.children, &fold)?;
+        let output = crate::error::rejection_result(app.verifier.fold_children(&prefixes.children, &fold), "generated matrix fold")?;
         (Some(fold), output)
     };
     Ok(Folded { prefixes, fold, output })

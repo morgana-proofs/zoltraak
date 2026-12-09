@@ -1,11 +1,13 @@
 //! Functionals on the fixed theta/rho/pi matrix. Its two 11-bit axes
 //! enumerate output and input wires respectively, with zeros beyond wire 1599.
+use super::Verification;
+use std::ops::ControlFlow::Continue;
 use super::{
     keccak::BITS,
     protocol::{Scalar, Transcript},
 };
 use crate::transcript::{dot, eq_eval, eq_kernel};
-use crate::{E, Error, Result};
+use crate::{E};
 
 pub const WIRE_BITS: usize = 11;
 pub const MATRIX_BITS: usize = 2 * WIRE_BITS;
@@ -153,17 +155,18 @@ impl<T: Transcript> Default for Projections<'_, T> {
     }
 }
 impl<T: Transcript> Projections<'_, T> {
-    pub(super) fn project(&mut self, w: &WireWeight<T::F>, p: &[T::F]) -> Result<T::F> {
+    pub(super) fn project(&mut self, w: &WireWeight<T::F>, p: &[T::F]) -> Verification<T::F> {
         let point: &WirePoint<T::F> = p
             .try_into()
-            .map_err(|_| Error::Statement("Keccak wire width"))?;
+            .unwrap_or_else(|_| crate::error::must_not_happen(crate::ErrorPath::Verification, "Keccak wire width"));
         let Some(beta) = w.beta else {
-            return Ok(w.live_equality(point));
+            return Continue(w.live_equality(point));
         };
         let value = if let Some(advice) = self.advice {
-            *advice
-                .get(self.claims.len())
-                .ok_or(Error::Statement("missing Keccak matrix value"))?
+            let Some(&value) = advice.get(self.claims.len()) else {
+                return std::ops::ControlFlow::Break(());
+            };
+            value
         } else {
             let dense = T::F::keccak_transpose(&w.full());
             T::F::dot(&dense, &T::F::eq_kernel(point)[..BITS])
@@ -174,7 +177,7 @@ impl<T: Transcript> Projections<'_, T> {
             input: *point,
             value,
         });
-        Ok(value)
+        Continue(value)
     }
 }
 

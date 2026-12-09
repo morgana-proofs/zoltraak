@@ -89,7 +89,7 @@ fn lowers_and_executes_a_mixed_component_call() {
         let (header, words) =
             rcs::verifier::pack_frames(verifier.program(), &run.frames, vec![]).unwrap();
         let proof = verifier.prove(&statement, &header, &words).unwrap();
-        verifier.verify(&statement, &header, &proof).unwrap();
+        assert!(verifier.verify(&statement, &header, &proof));
     }
     #[cfg(not(feature = "prover"))]
     assert_eq!(verifier.program().components.len(), 2);

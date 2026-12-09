@@ -36,7 +36,7 @@ impl Rows {
     ) -> Result<()> {
         let block = 1u64
             .checked_shl(trace.depth as u32)
-            .ok_or(Error::Reduction("Merkle tree depth"))?;
+            .ok_or(Error::must_not_happen(crate::ErrorPath::Aggregation, "Merkle tree depth"))?;
         if paths.is_empty()
             || child > u32::MAX as usize
             || level >= 1 << LEVEL_BITS
@@ -46,7 +46,7 @@ impl Rows {
             || trace.queries.iter().any(|&i| i >= block)
             || trace.depth + paths.len().next_power_of_two().ilog2() as usize >= 64
         {
-            return Err(Error::Reduction("recursive Merkle query shape"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "recursive Merkle query shape"));
         }
         let key = [child as u64, level as u64];
         let branch_prefix = key[0] | (key[1] << CHILD_BITS);
@@ -78,7 +78,7 @@ impl Rows {
                     Ok(v)
                 })?;
                 if j != first && digest != hash {
-                    return Err(Error::Reduction("conflicting Merkle rows"));
+                    return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "conflicting Merkle rows"));
                 }
                 digest = hash;
                 frame.emit(BASE + ty, out);
@@ -123,7 +123,7 @@ impl Rows {
             nodes = parents;
         }
         if !matches!(&nodes[..], [node] if node.pos == 1 && node.digest == trace.root.words()) {
-            return Err(Error::Reduction("recursive Merkle root"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "recursive Merkle root"));
         }
         Ok(())
     }

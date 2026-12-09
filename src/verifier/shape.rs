@@ -1,9 +1,11 @@
 //! Fixed program tensor and bounded integer checks on the execution header.
 use crate::{
-    Digest, E, Error, Result, Statement,
+    Digest, E, Statement,
+    error::{transcript_control, unmodeled},
     transcript::{ONE, ZERO},
 };
 use serde::{Deserialize, Serialize};
+use std::ops::ControlFlow::{self, Break, Continue};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BooleanBackend {
@@ -116,11 +118,11 @@ pub struct Program {
 pub(super) fn log(n: u64) -> usize {
     leanvm_verifier::multilinear::log2_ceil(n)
 }
-pub(super) fn ensure(ok: bool, msg: &'static str) -> Result<()> {
+pub(super) fn require_or_reject_statement(ok: bool, msg: &'static str) -> ControlFlow<&'static str, ()> {
     if ok {
-        Ok(())
+        Continue(())
     } else {
-        Err(Error::Statement(msg))
+        Break(msg)
     }
 }
 impl Program {
@@ -142,10 +144,10 @@ impl Program {
     pub fn tensor_dimension(&self) -> usize {
         4 + usize::from(self.output_bits) + usize::from(self.input_bits) + self.z()
     }
-    pub(super) fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> ControlFlow<&'static str, ()> {
         let p = self.profile;
         // Components, input columns, rows and counts have u32 wire encodings.
-        ensure(
+        require_or_reject_statement(
             p.x_max > 0
                 && p.x_max <= 32
                 && p.y_max > 0
@@ -158,22 +160,22 @@ impl Program {
                 && self.z() <= usize::from(p.z_max),
             "tiled profile widths",
         )?;
-        ensure(
+        require_or_reject_statement(
             (self.entry as usize) < self.components.len() && self.tuple_words >= 2,
             "tiled program entry or tuple width",
         )?;
-        ensure(
+        require_or_reject_statement(
             self.slots() + self.words() <= usize::from(self.output_bits),
             "tiled tuple layout",
         )?;
         for c in &self.components {
-            ensure(
+            require_or_reject_statement(
                 c.boolean_words.is_none_or(|n| {
                     !c.keccak && c.view == View::Bit && u64::from(n) * 64 <= 1u64 << self.input_bits
                 }),
                 "mixed component layout",
             )?;
-            ensure(
+            require_or_reject_statement(
                 !c.keccak
                     || (c.view == View::Bit
                         && self.input_bits >= 13
@@ -182,7 +184,7 @@ impl Program {
                 "callable Keccak component shape",
             )?;
         }
-        ensure(
+        require_or_reject_statement(
             self.components.iter().filter(|c| c.keccak).count() <= 1,
             "multiple Keccak components",
         )?;
@@ -191,21 +193,21 @@ impl Program {
             let c = self
                 .components
                 .get(e.component as usize)
-                .ok_or(Error::Statement("tensor component"))?;
-            ensure(
+                .map_or(Break("tensor component"), Continue)?;
+            require_or_reject_statement(
                 u64::from(e.row) < 1u64 << self.output_bits
                     && e.column
                         .is_none_or(|x| u64::from(x) < 1u64 << self.input_bits),
                 "tensor index",
             )?;
-            ensure(!c.keccak, "Keccak component has fixed gates and call port")?;
+            require_or_reject_statement(!c.keccak, "Keccak component has fixed gates and call port")?;
             match e.channel {
-                Channel::A | Channel::B | Channel::C => ensure(
+                Channel::A | Channel::B | Channel::C => require_or_reject_statement(
                     c.view == View::Word || c.boolean_words.is_some(),
                     "native channel component",
                 )?,
                 Channel::BitA | Channel::BitB | Channel::BitC => {
-                    ensure(
+                    require_or_reject_statement(
                         c.view == View::Bit
                             && e.column
                                 .is_none_or(|x| c.view_at(u64::from(x)) == View::Bit)
@@ -215,7 +217,7 @@ impl Program {
                 }
                 Channel::Left | Channel::Right => {
                     let side = usize::from(matches!(e.channel, Channel::Right));
-                    ensure(
+                    require_or_reject_statement(
                         u64::from(e.row) / stride < u64::from(c.slots[side])
                             && u64::from(e.row) % stride < u64::from(self.tuple_words),
                         "unused tuple channel entry",
@@ -223,12 +225,13 @@ impl Program {
                 }
             }
         }
-        Ok(())
+        Continue(())
     }
-    pub(super) fn identity(&self) -> Result<Digest> {
+    pub(super) fn identity(&self) -> Digest {
         let mut bytes = b"Morglir/tiled-RCS/0.2/keccak-12-12/bit-tiling/pruned-whir/key\0".to_vec();
-        serde_json::to_writer(&mut bytes, self)?;
-        Ok(Digest(keccak256::hash(&bytes)))
+        serde_json::to_writer(&mut bytes, self)
+            .unwrap_or_else(|error| unmodeled(crate::ErrorPath::Encoding, error));
+        Digest(keccak256::hash(&bytes))
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,9 +240,9 @@ pub struct Interval {
     pub free_bits: u8,
 }
 impl Interval {
-    pub(super) fn validate(self, width: usize) -> Result<()> {
+    pub(super) fn validate(self, width: usize) -> ControlFlow<&'static str, ()> {
         let h = usize::from(self.free_bits);
-        ensure(
+        require_or_reject_statement(
             h <= width && self.offset < 1u64 << width && self.offset.is_multiple_of(1u64 << h),
             "misaligned or out-of-range tiled interval",
         )
@@ -308,22 +311,24 @@ impl<'a> Shape<'a> {
         feature = "profile-verifier",
         tracing::instrument(name = "Verify tiled header", skip_all)
     )]
-    pub fn new(key: &'a super::Verifier, st: &'a Statement, h: &'a Header) -> Result<Self> {
+    pub fn new(key: &'a super::Verifier, st: &'a Statement, h: &'a Header) -> ControlFlow<&'static str, Self> {
         let program = key.program();
         let y = usize::from(h.instance_bits);
         let stack = usize::from(h.word_bits).max(leanvm_verifier::MIN_STACKED_LOG);
-        leanvm_verifier::derive_config(stack, st.log_inv_rate as usize)?;
-        ensure(
+        if transcript_control(leanvm_verifier::derive_config(stack, st.log_inv_rate as usize)).is_break() {
+            return Break("invalid WHIR shape");
+        }
+        require_or_reject_statement(
             h.instance_bits <= program.profile.y_max
                 && (program.profile.boolean != BooleanBackend::Rmfe16 || y >= 4),
             "tiled instance width",
         )?;
-        ensure(
+        require_or_reject_statement(
             st.counts.len() == program.components.len()
                 && st.counts.iter().all(|&n| u64::from(n) <= 1u64 << y),
             "tiled component counts",
         )?;
-        ensure(
+        require_or_reject_statement(
             st.initial_ram.len() == h.final_times.len()
                 && (st.final_ram.is_empty()
                     || st.initial_ram.len() == st.final_ram.len()
@@ -336,7 +341,7 @@ impl<'a> Shape<'a> {
                 && st.read_once.len() <= u32::MAX as usize,
             "tiled memory boundary",
         )?;
-        ensure(
+        require_or_reject_statement(
             std::iter::once(&st.public_input)
                 .chain(&st.initial_ram)
                 .chain(&st.read_once)
@@ -348,23 +353,23 @@ impl<'a> Shape<'a> {
             let component = program
                 .components
                 .get(c)
-                .ok_or(Error::Statement("tiled source component"))?;
+                .map_or(Break("tiled source component"), Continue)?;
             tile.local.validate(usize::from(program.input_bits))?;
             let last = tile.local.offset + ((1u64 << tile.local.free_bits) - 1);
-            ensure(
+            require_or_reject_statement(
                 component.view_at(tile.local.offset) == tile.view
                     && component.view_at(last) == tile.view,
                 "tiled source view",
             )?;
             let b = usize::from(tile.instance_bits);
-            ensure(
+            require_or_reject_statement(
                 b <= y && u64::from(st.counts[c]) >> b & 1 != 0,
                 "noncanonical tiled instance block",
             )?;
             if program.components[c].keccak {
                 let end = tile.local.offset + (1u64 << tile.local.free_bits);
                 // The gaps zero-extend each 1600-bit state to its 11-bit wire axis.
-                ensure(
+                require_or_reject_statement(
                     super::keccak::STATES.iter().any(|&start| {
                         tile.local.offset >= start as u64
                             && end <= (start + super::keccak::BITS) as u64
@@ -377,7 +382,7 @@ impl<'a> Shape<'a> {
                 .local
                 .free_bits
                 .checked_add(tile.instance_bits)
-                .ok_or(Error::Statement("tiled source width"))?;
+                .map_or(Break("tiled source width"), Continue)?;
             Interval {
                 offset: tile.source_offset,
                 free_bits,
@@ -391,7 +396,7 @@ impl<'a> Shape<'a> {
             .enumerate()
             .find(|(_, (c, n))| c.keccak && **n > 0)
             .map(|(z, (_, n))| (z, *n as usize));
-        Ok(Self {
+        Continue(Self {
             key,
             program,
             header: h,

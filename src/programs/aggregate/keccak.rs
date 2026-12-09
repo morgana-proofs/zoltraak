@@ -380,10 +380,10 @@ impl Layers {
     ) -> crate::Result<()> {
         use crate::{Error, transcript::ZERO};
         let Some(end) = &t.endpoint else {
-            return Err(Error::Statement("child lacks Keccak endpoint"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "child lacks Keccak endpoint"));
         };
         if t.rounds.len() != 12 || claims.len() != 12 {
-            return Err(Error::Statement("child Keccak layer count"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "child Keccak layer count"));
         }
         let m = 1 + self.max_y - 4;
         let state = |v: E, mu: &[E], p: &[E], w: &[E], beta: E| {

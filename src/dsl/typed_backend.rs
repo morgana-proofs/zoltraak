@@ -33,7 +33,7 @@ impl Compiler {
     /// Registers a host-supplied component after the typed definitions.
     pub fn external(&mut self, external: dsl::External) -> crate::Result<u32> {
         let id = u32::try_from(self.definitions.len() + self.externals.len())
-            .map_err(|_| Error::Description("too many components".into()))?;
+            .map_err(|_| Error::description_must_not_happen("too many components".into()))?;
         self.externals.push(external);
         Ok(id)
     }
@@ -46,16 +46,16 @@ impl RcsBuilder<64> for Compiler {
 
     fn component(&mut self, name: &str, component: &impl Component<64, Config>) -> crate::Result<u32> {
         if !self.externals.is_empty() {
-            return Err(Error::Description("register definitions before external components".into()));
+            return Err(Error::description_must_not_happen("register definitions before external components".into()));
         }
         if name.is_empty()
             || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
             || self.names.iter().any(|existing| existing == name)
         {
-            return Err(Error::Description("invalid or duplicate component name".into()));
+            return Err(Error::description_must_not_happen("invalid or duplicate component name".into()));
         }
         let id = u32::try_from(self.definitions.len())
-            .map_err(|_| Error::Description("too many components".into()))?;
+            .map_err(|_| Error::description_must_not_happen("too many components".into()))?;
         self.definitions.push(lower_component(component)?);
         self.names.push(name.into());
         Ok(id)
@@ -81,7 +81,7 @@ impl Program {
 
     pub fn verifier(&self, profile: crate::verifier::Profile) -> crate::Result<crate::Verifier> {
         let program = crate::verifier::Program::from_rcs(&self.linked.source, profile)?;
-        crate::Verifier::new(program)
+        Ok(crate::Verifier::new(program))
     }
 
     /// Drive the staged interpreter with a host that supplies named advice.
@@ -121,7 +121,7 @@ impl Program {
         let names = self
             .names
             .get(range.start as usize..range.end as usize)
-            .ok_or_else(|| Error::Description("unknown witness component range".into()))?;
+            .ok_or_else(|| Error::description_must_not_happen("unknown witness component range".into()))?;
         let names: Vec<_> = names.iter().map(String::as_str).collect();
         self.linked.rust_witness(range.start, &names)
     }
@@ -259,10 +259,10 @@ impl Scope<'_> {
 
     fn finish(self) -> crate::Result<dsl::Definition> {
         if let Some(error) = self.error {
-            return Err(Error::Description(error.into()));
+            return Err(Error::description_must_not_happen(error.into()));
         }
         if self.next_input != self.input_count {
-            return Err(Error::Description("component input count mismatch".into()));
+            return Err(Error::description_must_not_happen("component input count mismatch".into()));
         }
         Ok(if self.callable {
             self.builder.finish(&self.outputs)

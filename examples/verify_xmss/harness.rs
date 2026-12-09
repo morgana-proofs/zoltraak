@@ -44,10 +44,10 @@ pub fn run(
     let hash = keccak256::hash(&bytes);
 
     // Warm both modes, including tracing callsite registration, outside samples.
-    verifier.verify(&statement, &header, &proof)?;
+    verifier.verify(&statement, &header, &proof).then_some(()).ok_or("execution proof rejected")?;
     {
         let _guard = tracing::subscriber::set_default(profile::Profile::default());
-        verifier.verify(&statement, &header, &proof)?;
+        verifier.verify(&statement, &header, &proof).then_some(()).ok_or("execution proof rejected")?;
     }
     let (mut unprofiled, mut profiled) = (Vec::new(), Vec::new());
     for run in 0..repeats {
@@ -59,7 +59,7 @@ pub fn run(
             let spans = profile::Profile::default();
             let guard = traced.then(|| tracing::subscriber::set_default(spans.clone()));
             let started = Instant::now();
-            verifier.verify(&statement, &header, &proof)?;
+            verifier.verify(&statement, &header, &proof).then_some(()).ok_or("execution proof rejected")?;
             let wall_ms = started.elapsed().as_secs_f64() * 1000.;
             drop(guard);
             if traced {

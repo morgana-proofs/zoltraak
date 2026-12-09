@@ -28,7 +28,7 @@ fn timed_proof(
     let proof = black_box(verifier.prove_owned(&st, &header, words).unwrap());
     let ns = start.elapsed().as_nanos() as u64;
     if warmup {
-        verifier.verify(&st, &header, &proof).unwrap();
+        assert!(verifier.verify(&st, &header, &proof));
     }
     ns
 }

@@ -451,7 +451,7 @@ impl Opening {
             if i + 1 < levels.len() {
                 args = self.plans[c - ROOT]
                     .sent(LEVEL, &f)
-                    .ok_or(crate::Error::Reduction("missing next WHIR level"))?;
+                    .ok_or(crate::Error::must_not_happen(crate::ErrorPath::Aggregation, "missing next WHIR level"))?;
             }
             f.emit(c, out);
         }

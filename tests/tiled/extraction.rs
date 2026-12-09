@@ -12,7 +12,7 @@ use std::{fs, path::Path};
 fn extraction_checks_public_shape_and_binds_both_digests() {
     let (v, mut st, mut header, _) = two_component(BooleanBackend::Ordinary);
     let extract =
-        |s: &Statement, h: &Header| serde_json::to_value(v.extract(s, h).unwrap()).unwrap();
+        |s: &Statement, h: &Header| serde_json::to_value(v.extract(s, h)).unwrap();
     let first = extract(&st, &header);
     assert_eq!(
         first["programId"],
@@ -22,7 +22,7 @@ fn extraction_checks_public_shape_and_binds_both_digests() {
     st.public_input[0] ^= 1;
     assert_ne!(first["publicDigest"], extract(&st, &header)["publicDigest"]);
     header.instance_bits = 0;
-    assert!(v.extract(&st, &header).is_err());
+    assert!(std::panic::catch_unwind(|| v.extract(&st, &header)).is_err());
 }
 
 // This fixture producer runs only when the cross-language test requests it.
@@ -43,7 +43,7 @@ fn write_case(
     fs::write(dir.join("statement.json"), serde_json::to_vec(st).unwrap()).unwrap();
     fs::write(dir.join("header.json"), serde_json::to_vec(h).unwrap()).unwrap();
     for (label, expected, proof) in proofs {
-        assert_eq!(key.verify(st, h, proof).is_ok(), *expected, "{label}");
+        assert_eq!(key.verify(st, h, proof), *expected, "{label}");
         let decision = if *expected { "accept" } else { "reject" };
         fs::write(dir.join(format!("{decision}-{label}.bin")), proof).unwrap();
     }

@@ -53,5 +53,5 @@ fn check_corrupted_opening(app: AggregateProgram) {
     );
     prepared.execution_frames[merkle::LEFT][0][8] ^= 1;
     let bad = app.prove_prepared(&pairs, prepared).unwrap();
-    assert!(app.verify(&pairs, &bad).is_err());
+    assert!(!app.verify(&pairs, &bad));
 }

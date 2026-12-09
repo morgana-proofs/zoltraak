@@ -1,3 +1,4 @@
+use crate::Result;
 use super::*;
 use shape::{blocks, log, offset};
 /// Pack ordinary per-instance frames into aligned dyadic tiles. Source offsets
@@ -81,11 +82,11 @@ fn pack(
     tile_price: usize,
     keccak_input: Option<KeccakInputBlocks>,
 ) -> Result<(Header, Vec<u64>)> {
-    shape::ensure(
+    require_or_fail_packing(
         frames.len() == program.components.len(),
         "tiled frame component count",
     )?;
-    shape::ensure(program.input_bits <= 32, "tiled frame width")?;
+    require_or_fail_packing(program.input_bits <= 32, "tiled frame width")?;
     let width = 1usize << program.input_bits;
     let mut spare = 0;
     if tile_price != 0 {
@@ -105,10 +106,10 @@ fn pack(
                 }
                 total.checked_add(used)
             })
-            .ok_or(crate::Error::Statement("tiled commitment size"))?;
+            .ok_or(crate::Error::must_not_happen(crate::ErrorPath::Proving, "tiled commitment size"))?;
         spare = live
             .checked_next_power_of_two()
-            .ok_or(crate::Error::Statement("tiled commitment size"))?
+            .ok_or(crate::Error::must_not_happen(crate::ErrorPath::Proving, "tiled commitment size"))?
             - live;
     }
     let mut tiles = Vec::new();
@@ -118,7 +119,7 @@ fn pack(
         let Some(first) = rows.first() else { continue };
         let n = rows.len();
         let words = first.len();
-        shape::ensure(
+        require_or_fail_packing(
             n <= u32::MAX as usize
                 && rows.iter().all(|r| r.len() == words)
                 && (!c.keccak || words == 50),
@@ -128,7 +129,7 @@ fn pack(
         let ranges = if c.keccak {
             // The caller supplies the normal output/input frame. The private
             // checkpoint comes from the donor's no-cache twelve-round pass.
-            shape::ensure(checkpoints.is_empty(), "multiple Keccak components")?;
+            require_or_fail_packing(checkpoints.is_empty(), "multiple Keccak components")?;
             const BLOCK: usize = donor::witness::BLOCK;
             checkpoints = parallel::map_collect(n.div_ceil(BLOCK), |g| {
                 let inputs = rows[g * BLOCK..]
@@ -144,19 +145,19 @@ fn pack(
                 .to_vec()
         } else if let Some(prefix) = c.boolean_words {
             let p = prefix as usize;
-            shape::ensure(words >= p, "mixed frame word count")?;
+            require_or_fail_packing(words >= p, "mixed frame word count")?;
             vec![(0, p * 64, View::Bit), (p * 64, words - p, View::Word)]
         } else {
             vec![(
                 0,
                 words
                     .checked_mul(if c.view == View::Bit { 64 } else { 1 })
-                    .ok_or(crate::Error::Statement("tiled frame width"))?,
+                    .ok_or(crate::Error::must_not_happen(crate::ErrorPath::Proving, "tiled frame width"))?,
                 c.view,
             )]
         };
         for (start, len, view) in ranges {
-            shape::ensure(start + len <= width, "tiled frame width")?;
+            require_or_fail_packing(start + len <= width, "tiled frame width")?;
             if len == 0 {
                 continue;
             }
@@ -407,4 +408,8 @@ mod tests {
             }
         }
     }
+}
+
+fn require_or_fail_packing(ok: bool, detail: &'static str) -> crate::Result<()> {
+    if ok { Ok(()) } else { Err(crate::Error::must_not_happen(crate::ErrorPath::Proving, detail)) }
 }

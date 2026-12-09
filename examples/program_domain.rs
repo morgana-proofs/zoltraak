@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "xmss" | "xmss_1_layer" => programs::xmss_single::verifier()?,
         path => {
             let program = rcs::Program::from_json(&std::fs::read_to_string(path)?)?;
-            Verifier::new(Program::from_rcs(&program, Profile::default())?)?
+            Verifier::new(Program::from_rcs(&program, Profile::default())?)
         }
     };
     println!("components {}", verifier.program().components.len());

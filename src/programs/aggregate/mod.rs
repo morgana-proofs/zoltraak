@@ -78,11 +78,11 @@ pub struct AggregateProgram {
 #[cfg(feature = "prover")]
 fn permutation_frame(out: &mut [Vec<Vec<u64>>], id: usize, args: &[u64]) -> Result<Vec<u64>> {
     if id != partition::PERM {
-        return Err(Error::Statement("unexpected recursive permutation call"));
+        return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "unexpected recursive permutation call"));
     }
     let input: [u64; 25] = args
         .try_into()
-        .map_err(|_| Error::Statement("permutation input"))?;
+        .map_err(|_| Error::must_not_happen(crate::ErrorPath::Aggregation, "permutation input"))?;
     let mut value = input;
     keccak256::keccak_f(&mut value);
     out[id].push([value, input].concat());
@@ -105,8 +105,7 @@ fn public_input(id: Digest, n: u32, pair: &MatrixPair) -> Vec<u64> {
         .collect()
 }
 
-fn read_output(key: &Verifier, st: &Statement) -> Result<MatrixPair> {
-    let bad = || Error::Statement("aggregate public statement");
+fn read_output(key: &Verifier, st: &Statement) -> crate::verifier::Verification<MatrixPair> {
     let dimension = key.program().tensor_dimension();
     let words = &st.public_input;
     if words.len() != 5 + 2 * (dimension + 2 * WIRES + 2)
@@ -118,13 +117,13 @@ fn read_output(key: &Verifier, st: &Statement) -> Result<MatrixPair> {
         || !st.final_ram.is_empty()
         || st.read_once.iter().any(|row| row.len() != 8)
     {
-        return Err(bad());
+        return std::ops::ControlFlow::Break(());
     }
     let fields = words[5..]
         .chunks_exact(2)
         .map(|p| E::new(p[0], p[1]))
         .collect::<Vec<_>>();
-    Ok(MatrixPair {
+    std::ops::ControlFlow::Continue(MatrixPair {
         tensor: Accumulator {
             program_id: key.program_id(),
             point: fields[..dimension].to_vec(),
@@ -132,7 +131,7 @@ fn read_output(key: &Verifier, st: &Statement) -> Result<MatrixPair> {
         },
         keccak_point: fields[dimension + 1..fields.len() - 1]
             .try_into()
-            .map_err(|_| bad())?,
+            .unwrap_or_else(|_| crate::error::must_not_happen(crate::ErrorPath::Aggregation, "aggregate Keccak point width")),
         keccak_value: fields[fields.len() - 1],
     })
 }
@@ -175,7 +174,7 @@ impl AggregateProgram {
         entry: u32,
     ) -> Result<(Self, Program)> {
         if entry != ENTRY {
-            return Err(Error::Statement("expected the recursive partition entry"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "expected the recursive partition entry"));
         }
         let profile = Profile {
             boolean: BooleanBackend::Rmfe16,
@@ -221,7 +220,7 @@ impl AggregateProgram {
                         signature_witness: None,
                         #[cfg(feature = "prover")]
                         recursive_witness: None,
-                        verifier: Verifier::new(program)?,
+                        verifier: Verifier::new(program),
                         partition,
                         recursive_kernels,
                         #[cfg(feature = "prover")]
@@ -260,19 +259,23 @@ impl AggregateProgram {
     }
 
     /// Final receiver decision, including the two carried matrix openings.
-    pub fn verify(&self, pairs: &[Claim], node: &NodeProof) -> Result<MatrixPair> {
+    #[must_use]
+    pub fn verify(&self, pairs: &[Claim], node: &NodeProof) -> crate::Predicate {
+        self.verified_output(pairs, node).is_continue()
+    }
+
+    /// Return the carried matrix claims only after the receiver checks them.
+    pub fn verified_output(
+        &self,
+        pairs: &[Claim],
+        node: &NodeProof,
+    ) -> crate::verifier::Verification<MatrixPair> {
         let carried = read_output(&self.verifier, &node.statement)?;
-        if !pairs
-            .iter()
-            .map(Claim::words)
-            .eq(node.statement.read_once.iter().cloned())
-        {
-            return Err(Error::Statement("aggregate signature rows"));
-        }
-        self.verifier
-            .verify(&node.statement, &node.header, &node.proof)?;
-        self.verifier.decide_pair(&carried)?;
-        Ok(carried)
+        crate::error::require_predicate(pairs.iter().map(Claim::words)
+            .eq(node.statement.read_once.iter().cloned()))?;
+        crate::error::require_predicate(self.verifier.verify(&node.statement, &node.header, &node.proof))?;
+        crate::error::require_predicate(self.verifier.decide_pair(&carried))?;
+        std::ops::ControlFlow::Continue(carried)
     }
 }
 

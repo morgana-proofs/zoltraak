@@ -2,11 +2,11 @@
 use super::{
     Verifier,
     protocol::Scalar,
-    shape::{CHANNELS, Program, ensure},
+    shape::{CHANNELS, Program},
 };
+use super::{Predicate, Verification};
 use crate::{
-    Digest, E, Result,
-    error::require,
+    Digest, E ,
     transcript::{ONE, ZERO, eq_eval, eq_index},
 };
 
@@ -111,17 +111,17 @@ impl Verifier {
         feature = "profile-verifier",
         tracing::instrument(name = "Decide program tensor", skip_all)
     )]
-    pub fn decide_fresh(&self, q: &TemplateClaim) -> Result<()> {
-        self.check_fresh(q, |actual, claimed, label| {
-            require(actual == claimed, label)
-        })
+    pub fn decide_fresh(&self, q: &TemplateClaim) -> Predicate {
+        self.check_fresh(q, |actual, claimed, _| {
+            crate::error::require_predicate(actual == claimed)
+        }).is_continue()
     }
     pub(super) fn check_fresh<F: Scalar>(
         &self,
         q: &TemplateClaim<F>,
-        check_equal: impl FnOnce(F, F, &'static str) -> Result<()>,
-    ) -> Result<()> {
-        ensure(q.identity == self.id, "tiled coefficient program identity")?;
+        check_equal: impl FnOnce(F, F, &'static str) -> Verification<()>,
+    ) -> Verification<()> {
+        crate::error::require_predicate(q.identity == self.id)?;
         let chunk = usize::from(self.program.profile.chunk_bits);
         let [native, boolean, slot, source] = [
             &q.operands.native,
@@ -157,11 +157,8 @@ impl Verifier {
             .sum::<F>();
         check_equal(value, q.value, "tiled coefficient functional")
     }
-    pub fn decide_accumulator(&self, q: &Accumulator) -> Result<()> {
-        ensure(
-            q.program_id == self.id && q.point.len() == self.program.tensor_dimension(),
-            "tiled accumulator key or dimension",
-        )?;
+    pub fn decide_accumulator(&self, q: &Accumulator) -> Predicate {
+        if !(q.program_id == self.id && q.point.len() == self.program.tensor_dimension()) { return false; }
         let (op, t) = q.point.split_at(3);
         let (a, t) = t.split_at(self.program.output_bits as usize);
         let (u, z) = t.split_at(1 + self.program.input_bits as usize);
@@ -178,6 +175,6 @@ impl Verifier {
             .enumerate()
             .map(|(c, v)| eq_index(z, c) * crate::transcript::dot(&op, v))
             .sum::<E>();
-        require(value == q.value, "tiled accumulator decision")
+        value == q.value
     }
 }

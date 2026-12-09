@@ -92,10 +92,10 @@ impl Partition {
         advice: &[u64],
         out: &mut [Vec<Vec<u64>>],
     ) -> Result<()> {
-        let run = run.ok_or(Error::Statement("recursive witness kernels are not attached"))?;
+        let run = run.ok_or(Error::must_not_happen(crate::ErrorPath::Aggregation, "recursive witness kernels are not attached"))?;
         let (frame, _) = field::run_compiled(run, k, args, advice, |request| match request {
             field::Request::Call(target, _) if target == literal_id!(REGISTRY; components::verify) => Ok(vec![]),
-            _ => Err(Error::Statement("recursive partition request")),
+            _ => Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "recursive partition request")),
         })?;
         out[k.component_id() as usize].push(frame);
         Ok(())

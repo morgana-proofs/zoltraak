@@ -123,7 +123,7 @@ fn compute_statement(
         Instruction::StaticAdvice(name, source, inputs, dest) => {
             let symbol = name.strip_prefix("r#").unwrap_or(name);
             if advice_functions.insert(symbol, source).is_some_and(|old| old != *source) {
-                return Err(Error::Description(format!(
+                return Err(Error::description_must_not_happen(format!(
                     "conflicting static advice function {name}"
                 )));
             }
@@ -147,7 +147,7 @@ impl Program {
             .enumerate()
             .filter_map(|(offset, &symbol)| {
                 let Some(id) = u32::try_from(offset).ok().and_then(|offset| first.checked_add(offset)) else {
-                    return Some(Err(Error::Statement("DSL component ID")));
+                    return Some(Err(Error::must_not_happen(crate::ErrorPath::Witness, "DSL component ID")));
                 };
                 if self.natives.iter().any(|(target, _)| *target == id) {
                     return None;
@@ -201,7 +201,7 @@ fn emit_witness(
                 .all(|c| c.is_ascii_alphanumeric() || c == b'_')
             || !symbols.insert(symbol)
         {
-            return Err(Error::Description("invalid native witness symbol".into()));
+            return Err(Error::description_must_not_happen("invalid native witness symbol".into()));
         }
         let origin = k.origin;
         let source_file = std::path::Path::new(origin.file())
@@ -246,7 +246,7 @@ fn emit_witness(
                     let call = match target.0 {
                         Source::Constant(v) => {
                             let target = u32::try_from(v)
-                                .map_err(|_| Error::Statement("DSL component ID"))?;
+                                .map_err(|_| Error::must_not_happen(crate::ErrorPath::Witness, "DSL component ID"))?;
                             if let Some(symbol) = name(target) {
                                 format!("witness_{symbol}(h, [{args_text}])?")
                             } else if natives.iter().any(|(native_id, _)| *native_id == target) {

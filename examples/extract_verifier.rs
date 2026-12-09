@@ -17,8 +17,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let [program, statement, header] = args.as_slice() else {
         return Err("usage: extract_verifier PROGRAM.json STATEMENT.json HEADER.json".into());
     };
-    let key = Verifier::new(read(Path::new(program))?)?;
-    let extracted = key.extract(&read(Path::new(statement))?, &read(Path::new(header))?)?;
+    let key = Verifier::new(read(Path::new(program))?);
+    let extracted = key.extract(&read(Path::new(statement))?, &read(Path::new(header))?);
     let mut out = BufWriter::new(io::stdout().lock());
     serde_json::to_writer(&mut out, &extracted)?;
     out.flush()?;

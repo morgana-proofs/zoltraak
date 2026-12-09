@@ -1,23 +1,30 @@
 //! Review API for verifier components. Define each straight-line body once in
 //! [`ComponentProgram::body`]. [`run`] evaluates it with LeanVM's transcript. [`extract`]
 //! visits each reachable body once, with symbolic inputs and no proof or header.
+//! Use `?` on operations that return `Verification` to follow their rejection
+//! branch. Extraction records those operations as guards on the success path.
 
-use crate::{Digest, E, Error, Result, error::require, transcript::ProofTranscript};
-use leanvm_verifier::Read;
+use crate::{
+    Digest, E, ErrorPath,
+    error::{must_not_happen, transcript_control, unmodeled},
+    transcript::ProofTranscript,
+};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     hash::Hash,
     marker::PhantomData,
+    ops::ControlFlow::{Break, Continue},
 };
 
 /// Positional inputs or results, grouped by type. Calls move both kinds of handle.
 #[derive(Debug, Serialize)]
-pub struct Frame<F, N, H, T> {
+pub struct Frame<F, N, H, T, P> {
     pub fields: Vec<F>,
     pub indices: Vec<N>,
     pub buffers: Vec<H>,
     pub transcripts: Vec<T>,
+    pub proofs: Vec<P>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -26,24 +33,29 @@ pub struct Layout {
     pub indices: usize,
     pub buffers: usize,
     pub transcripts: usize,
+    pub proofs: usize,
 }
 
-impl<F, N, H, T> Frame<F, N, H, T> {
+impl<F, N, H, T, P> Frame<F, N, H, T, P> {
     fn layout(&self) -> Layout {
         Layout {
             fields: self.fields.len(),
             indices: self.indices.len(),
             buffers: self.buffers.len(),
             transcripts: self.transcripts.len(),
+            proofs: self.proofs.len(),
         }
     }
 }
+
+pub use super::Verification;
 
 pub type Args<B> = Frame<
     <B as Backend>::Field,
     <B as Backend>::Index,
     <B as Backend>::Buffer,
     <B as Backend>::Transcript,
+    <B as Backend>::Proof,
 >;
 
 /// The program may hold a prepared verifier key. Its labels identify component definitions.
@@ -60,7 +72,7 @@ pub trait ComponentProgram {
         label: Self::Label,
         b: &mut B,
         args: Args<B>,
-    ) -> Result<Args<B>>;
+    ) -> Verification<Args<B>>;
 }
 
 /// Buffer and transcript operations take an exclusive borrow of the selected handle.
@@ -71,16 +83,18 @@ pub trait Backend: Sized {
     type Name: Copy + From<Self::Label>;
     type Field: Copy;
     type Index: Copy;
-    type Predicate;
+    type Predicate: Copy;
     type Buffer;
+    type Proof: Copy;
+    type Digest: Copy;
     type Transcript;
 
     fn literal(&mut self, value: E) -> Self::Field;
     fn add(&mut self, a: Self::Field, b: Self::Field) -> Self::Field;
     fn mul(&mut self, a: Self::Field, b: Self::Field) -> Self::Field;
     fn index(&mut self, n: usize) -> Self::Index;
-    fn index_add(&mut self, a: Self::Index, b: Self::Index) -> Result<Self::Index>;
-    fn index_sub(&mut self, a: Self::Index, b: Self::Index) -> Result<Self::Index>;
+    fn index_add(&mut self, a: Self::Index, b: Self::Index) -> Self::Index;
+    fn index_sub(&mut self, a: Self::Index, b: Self::Index) -> Self::Index;
     fn less(&mut self, a: Self::Index, b: Self::Index) -> Self::Predicate;
     /// Choose a callable name. Every possible target at one call site shares a signature.
     fn select_name(
@@ -89,99 +103,104 @@ pub trait Backend: Sized {
         yes: Self::Name,
         no: Self::Name,
     ) -> Self::Name;
-    fn check_equal(&mut self, a: Self::Field, b: Self::Field) -> Result<()>;
-    /// Open a fresh cursor over the indexed proof bytes. The Fiat–Shamir seed
-    /// binds the fixed program ID and the low and high 128-bit halves of the digest.
+    fn equal(&mut self, a: Self::Field, b: Self::Field) -> Self::Predicate;
+    /// Continue only if the predicate holds. Propagate rejection with `?`.
+    fn require(&mut self, condition: Self::Predicate) -> Verification<()>;
+    fn digest_from_halves(&mut self, lo: Self::Field, hi: Self::Field) -> Self::Digest;
+    /// Open a fresh cursor using the supplied Fiat–Shamir IV and public input digest.
     fn spawn_transcript(
         &mut self,
-        proof: Self::Index,
-        digest: [Self::Field; 2],
-    ) -> Result<Self::Transcript>;
-    fn read_scalar(&mut self, t: &mut Self::Transcript) -> Result<Self::Field>;
+        proof: Self::Proof,
+        fiat_shamir_iv: Digest,
+        public_input: Self::Digest,
+    ) -> Self::Transcript;
+    fn read_scalar(&mut self, t: &mut Self::Transcript) -> Verification<Self::Field>;
     fn sample(&mut self, t: &mut Self::Transcript) -> Self::Field;
-    fn grind(&mut self, t: &mut Self::Transcript, bits: Self::Index) -> Result<()>;
+    fn grind(&mut self, t: &mut Self::Transcript, bits: Self::Index) -> Verification<()>;
     /// Pinned LeanVM sumcheckRoundPoly. The coefficient count is fixed in the body.
     fn round_poly<const N: usize>(
         &mut self,
         t: &mut Self::Transcript,
         claim: Self::Field,
         equality: Option<Self::Field>,
-    ) -> Result<[Self::Field; N]>;
-    /// Consume the handle and require its front and back proof cursors to meet.
-    fn finish_transcript(&mut self, t: Self::Transcript) -> Result<()>;
-    fn alloc(&mut self, length: Self::Index) -> Result<Self::Buffer>;
-    fn store(&mut self, h: &mut Self::Buffer, i: Self::Index, value: Self::Field) -> Result<()>;
-    fn load(&mut self, h: &mut Self::Buffer, i: Self::Index) -> Result<Self::Field>;
-    fn call(&mut self, callee: Self::Name, args: Args<Self>) -> Result<Args<Self>>;
+    ) -> Verification<[Self::Field; N]>;
+    /// Finish an open transcript. Unconsumed proof bytes reject the proof.
+    fn finish_transcript(&mut self, t: &mut Self::Transcript) -> Verification<()>;
+    fn alloc(&mut self, length: Self::Index) -> Self::Buffer;
+    fn store(&mut self, h: &mut Self::Buffer, i: Self::Index, value: Self::Field);
+    fn load(&mut self, h: &mut Self::Buffer, i: Self::Index) -> Self::Field;
+    fn call(&mut self, callee: Self::Name, args: Args<Self>) -> Verification<Args<Self>>;
 }
 
 #[derive(Debug)]
 pub struct Buffer(Vec<Option<E>>);
 
 impl Buffer {
-    pub fn alloc(length: usize) -> Result<Self> {
-        let mut cells = Vec::new();
-        cells
-            .try_reserve_exact(length)
-            .map_err(|_| Error::Reduction("component buffer capacity"))?;
-        cells.resize(length, None);
-        Ok(Self(cells))
-    }
-    pub fn store(&mut self, i: usize, value: E) -> Result<()> {
-        *self
-            .0
-            .get_mut(i)
-            .ok_or(Error::Reduction("component store index"))? = Some(value);
-        Ok(())
-    }
-    pub fn load(&mut self, i: usize) -> Result<E> {
-        self.0.get(i).copied().flatten().ok_or(Error::Reduction(
-            "component load index or uninitialized cell",
-        ))
-    }
-}
-
-/// Move-only ownership of a single session in the native runner.
-#[derive(Debug)]
-pub struct TranscriptHandle(usize);
-
-enum Session<'a> {
-    Open(Box<ProofTranscript<'a>>),
-    Finished(Read),
-}
-
-pub struct Native<'a, P> {
-    program: &'a P,
-    program_id: Digest,
-    proofs: Vec<(&'a [u8], bool)>,
-    sessions: Vec<Session<'a>>,
-    rejected: bool,
-}
-
-impl<'a, P> Native<'a, P> {
-    fn transcript(&mut self, handle: &mut TranscriptHandle) -> &mut ProofTranscript<'a> {
-        match &mut self.sessions[handle.0] {
-            Session::Open(t) => t,
-            Session::Finished(_) => unreachable!("finish consumes the only handle"),
+    pub fn alloc(length: usize) -> Self {
+        let max_capacity = isize::MAX as usize / std::mem::size_of::<Option<E>>();
+        if length > max_capacity {
+            must_not_happen(ErrorPath::ComponentBuffer, "buffer capacity overflow");
         }
+        let mut cells = Vec::new();
+        cells.try_reserve_exact(length).unwrap_or_else(|error| {
+            unmodeled(ErrorPath::ComponentBuffer, format_args!("buffer allocation: {error}"))
+        });
+        cells.resize(length, None);
+        Self(cells)
     }
-    /// A failed instruction rejects the run even if a body drops its Result.
-    fn checked<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        require(!self.rejected, "component already rejected")?;
-        let v = f(self).inspect_err(|_| self.rejected = true)?;
-        require(!self.rejected, "component already rejected")?;
-        Ok(v)
+
+    pub fn store(&mut self, i: usize, value: E) {
+        let cell = self.0.get_mut(i).unwrap_or_else(|| {
+            must_not_happen(ErrorPath::ComponentBuffer, "store index out of bounds")
+        });
+        *cell = Some(value);
+    }
+
+    pub fn load(&mut self, i: usize) -> E {
+        self.0.get(i).unwrap_or_else(|| {
+            must_not_happen(ErrorPath::ComponentBuffer, "load index out of bounds")
+        }).unwrap_or_else(|| must_not_happen(ErrorPath::ComponentBuffer, "uninitialized cell"))
     }
 }
 
-impl<P: ComponentProgram> Backend for Native<'_, P> {
+/// A move-only transcript cursor.
+pub struct TranscriptHandle<'a> {
+    cursor: Option<Box<ProofTranscript<'a>>>,
+}
+
+impl std::fmt::Debug for TranscriptHandle<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TranscriptHandle")
+            .field("open", &self.cursor.is_some())
+            .finish()
+    }
+}
+
+impl<'a> TranscriptHandle<'a> {
+    fn open_cursor(&mut self) -> &mut ProofTranscript<'a> {
+        self.cursor.as_deref_mut().unwrap_or_else(|| transcript_already_finished())
+    }
+}
+
+fn transcript_already_finished() -> ! {
+    must_not_happen(ErrorPath::ComponentTranscript, "transcript already finished")
+}
+
+pub struct Native<'run, 'a, P> {
+    program: &'run P,
+    proof_lifetime: PhantomData<&'a [u8]>,
+}
+
+impl<'a, P: ComponentProgram> Backend for Native<'_, 'a, P> {
     type Label = P::Label;
     type Name = P::Label;
     type Field = E;
     type Index = usize;
     type Predicate = bool;
     type Buffer = Buffer;
-    type Transcript = TranscriptHandle;
+    type Proof = &'a [u8];
+    type Digest = Digest;
+    type Transcript = TranscriptHandle<'a>;
 
     fn literal(&mut self, value: E) -> E {
         value
@@ -195,16 +214,14 @@ impl<P: ComponentProgram> Backend for Native<'_, P> {
     fn index(&mut self, n: usize) -> usize {
         n
     }
-    fn index_add(&mut self, a: usize, b: usize) -> Result<usize> {
-        self.checked(|_| {
-            a.checked_add(b)
-                .ok_or(Error::Reduction("component index overflow"))
+    fn index_add(&mut self, a: usize, b: usize) -> usize {
+        a.checked_add(b).unwrap_or_else(|| {
+            must_not_happen(ErrorPath::ComponentIndex, "index overflow")
         })
     }
-    fn index_sub(&mut self, a: usize, b: usize) -> Result<usize> {
-        self.checked(|_| {
-            a.checked_sub(b)
-                .ok_or(Error::Reduction("component index underflow"))
+    fn index_sub(&mut self, a: usize, b: usize) -> usize {
+        a.checked_sub(b).unwrap_or_else(|| {
+            must_not_happen(ErrorPath::ComponentIndex, "index underflow")
         })
     }
     fn less(&mut self, a: usize, b: usize) -> bool {
@@ -213,121 +230,107 @@ impl<P: ComponentProgram> Backend for Native<'_, P> {
     fn select_name(&mut self, condition: bool, yes: Self::Name, no: Self::Name) -> Self::Name {
         if condition { yes } else { no }
     }
-    fn check_equal(&mut self, a: E, b: E) -> Result<()> {
-        self.checked(|_| require(a == b, "component equality"))
+    fn equal(&mut self, a: E, b: E) -> bool {
+        a == b
     }
-    fn spawn_transcript(&mut self, proof: usize, [lo, hi]: [E; 2]) -> Result<TranscriptHandle> {
-        self.checked(|b| {
-            let (bytes, used) = b
-                .proofs
-                .get_mut(proof)
-                .ok_or(Error::Reduction("component proof index"))?;
-            *used = true;
-            let t = ProofTranscript::new(bytes, b.program_id, Digest::from_halves(lo, hi), true);
-            let handle = TranscriptHandle(b.sessions.len());
-            b.sessions.push(Session::Open(Box::new(t)));
-            Ok(handle)
-        })
+    fn require(&mut self, condition: bool) -> Verification<()> {
+        if condition { Continue(()) } else { Break(()) }
     }
-    fn read_scalar(&mut self, t: &mut TranscriptHandle) -> Result<E> {
-        self.checked(|b| Ok(b.transcript(t).next_scalar()?))
+    fn digest_from_halves(&mut self, lo: E, hi: E) -> Digest {
+        Digest::from_halves(lo, hi)
     }
-    fn sample(&mut self, t: &mut TranscriptHandle) -> E {
-        self.transcript(t).sample()
+    fn spawn_transcript(
+        &mut self,
+        proof: Self::Proof,
+        fiat_shamir_iv: Digest,
+        public_input: Digest,
+    ) -> TranscriptHandle<'a> {
+        let t = ProofTranscript::new(proof, fiat_shamir_iv, public_input, true);
+        TranscriptHandle { cursor: Some(Box::new(t)) }
     }
-    fn grind(&mut self, t: &mut TranscriptHandle, bits: usize) -> Result<()> {
-        self.checked(|b| {
-            let bits =
-                u32::try_from(bits).map_err(|_| Error::Reduction("component grind width"))?;
-            Ok(b.transcript(t).grind_check(bits)?)
-        })
+    fn read_scalar(&mut self, t: &mut TranscriptHandle<'a>) -> Verification<E> {
+        transcript_control(t.open_cursor().next_scalar())
+    }
+    fn sample(&mut self, t: &mut TranscriptHandle<'a>) -> E {
+        t.open_cursor().sample()
+    }
+    fn grind(&mut self, t: &mut TranscriptHandle<'a>, bits: usize) -> Verification<()> {
+        let bits = u32::try_from(bits).unwrap_or_else(|_| {
+            must_not_happen(ErrorPath::ComponentTranscript, "component grind width")
+        });
+        transcript_control(t.open_cursor().grind_check(bits))
     }
     fn round_poly<const N: usize>(
         &mut self,
-        t: &mut TranscriptHandle,
+        t: &mut TranscriptHandle<'a>,
         claim: E,
         equality: Option<E>,
-    ) -> Result<[E; N]> {
-        self.checked(|b| {
-            require(N >= 2, "component round coefficient count")?;
-            b.transcript(t)
-                .sumcheck_round_poly(N, claim, equality)?
-                .try_into()
-                .map_err(|_| Error::Reduction("component round coefficient count"))
-        })
+    ) -> Verification<[E; N]> {
+        require_or_must_not_happen(N >= 2, ErrorPath::ComponentTranscript, "component round coefficient count");
+        let coefficients = transcript_control(t.open_cursor()
+            .sumcheck_round_poly(N, claim, equality))?;
+        Continue(coefficients.try_into().unwrap_or_else(|_| {
+            must_not_happen(ErrorPath::ComponentTranscript, "component round coefficient count")
+        }))
     }
-    fn finish_transcript(&mut self, handle: TranscriptHandle) -> Result<()> {
-        self.checked(|b| {
-            let slot = &mut b.sessions[handle.0];
-            let Session::Open(t) = std::mem::replace(slot, Session::Finished(Read::default()))
-            else {
-                unreachable!("finish consumes the only handle")
-            };
-            *slot = Session::Finished(t.finish()?);
-            Ok(())
-        })
+    fn finish_transcript(&mut self, handle: &mut TranscriptHandle<'a>) -> Verification<()> {
+        let cursor = handle.cursor.take().unwrap_or_else(|| transcript_already_finished());
+        transcript_control(cursor.finish()).map_continue(|_| ())
     }
-    fn alloc(&mut self, length: usize) -> Result<Buffer> {
-        self.checked(|_| Buffer::alloc(length))
+    fn alloc(&mut self, length: usize) -> Buffer {
+        Buffer::alloc(length)
     }
-    fn store(&mut self, h: &mut Buffer, i: usize, value: E) -> Result<()> {
-        self.checked(|_| h.store(i, value))
+    fn store(&mut self, h: &mut Buffer, i: usize, value: E) {
+        h.store(i, value);
     }
-    fn load(&mut self, h: &mut Buffer, i: usize) -> Result<E> {
-        self.checked(|_| h.load(i))
+    fn load(&mut self, h: &mut Buffer, i: usize) -> E {
+        h.load(i)
     }
-    fn call(&mut self, callee: P::Label, args: Args<Self>) -> Result<Args<Self>> {
-        let program = self.program;
-        self.checked(|b| {
-            let (inputs, outputs) = program.signature(callee);
-            require(args.layout() == inputs, "component call signature")?;
-            let result = program.body(callee, b, args)?;
-            require(result.layout() == outputs, "component return signature")?;
-            Ok(result)
-        })
+    fn call(&mut self, callee: P::Label, args: Args<Self>) -> Verification<Args<Self>> {
+        let (inputs, outputs) = self.program.signature(callee);
+        require_or_must_not_happen(args.layout() == inputs, ErrorPath::ComponentCall, "component call signature");
+        let result = self.program.body(callee, self, args)?;
+        require_or_must_not_happen(result.layout() == outputs, ErrorPath::ComponentCall, "component return signature");
+        Continue(result)
     }
 }
 
-pub type NativeFrame = Frame<E, usize, Buffer, TranscriptHandle>;
+pub type NativeFrame<'a> = Frame<E, usize, Buffer, TranscriptHandle<'a>, &'a [u8]>;
 
-fn checked_entry<P: ComponentProgram>(program: &P) -> Result<P::Label> {
+fn require_or_must_not_happen(ok: bool, path: ErrorPath, detail: &'static str) {
+    if !ok { must_not_happen(path, detail); }
+}
+
+fn entry_label<P: ComponentProgram>(program: &P) -> P::Label {
     let entry = program.entry();
     let (inputs, outputs) = program.signature(entry);
-    require(
+    require_or_must_not_happen(
         inputs.transcripts == 0 && outputs.transcripts == 0,
+        ErrorPath::ComponentCall,
         "component entry transcript layout",
-    )?;
-    Ok(entry)
+    );
+    entry
 }
 
-/// Proof inputs are immutable byte slices. Each must be opened, and each spawned
-/// handle must be finished. Return the read logs in spawn order.
-pub fn run<P: ComponentProgram>(
+/// Decide whether the entry component accepts the proofs.
+#[must_use]
+pub fn verify<'a, P: ComponentProgram>(
     program: &P,
-    inputs: NativeFrame,
-    proofs: &[&[u8]],
-) -> Result<(NativeFrame, Vec<Read>)> {
+    inputs: NativeFrame<'a>,
+) -> crate::Predicate {
+    run(program, inputs).is_continue()
+}
+
+/// Run the entry component and return its outputs on acceptance.
+pub fn run<'a, P: ComponentProgram>(
+    program: &P,
+    inputs: NativeFrame<'a>,
+) -> Verification<NativeFrame<'a>> {
     let mut b = Native {
         program,
-        program_id: program.program_id(),
-        proofs: proofs.iter().map(|&bytes| (bytes, false)).collect(),
-        sessions: Vec::new(),
-        rejected: false,
+        proof_lifetime: PhantomData,
     };
-    let result = b.call(checked_entry(program)?, inputs)?;
-    require(
-        b.proofs.iter().all(|(_, used)| *used),
-        "component unused proof input",
-    )?;
-    let reads = b
-        .sessions
-        .into_iter()
-        .map(|session| match session {
-            Session::Finished(read) => Ok(read),
-            Session::Open(_) => Err(Error::Reduction("component unfinished transcript")),
-        })
-        .collect::<Result<_>>()?;
-    Ok((result, reads))
+    b.call(entry_label(program), inputs)
 }
 
 /// Local register numbers start at zero in each body. Inputs occupy the first
@@ -339,9 +342,12 @@ pub struct Register<T>(usize, #[serde(skip)] PhantomData<T>);
 
 type FieldReg = Register<E>;
 type IndexReg = Register<usize>;
+
+type ProofRef = Register<&'static [u8]>;
+type DigestReg = Register<Digest>;
 type BufferReg = Register<Buffer>;
-type TranscriptReg = Register<TranscriptHandle>;
-type Operands = Frame<FieldReg, IndexReg, BufferReg, TranscriptReg>;
+type TranscriptReg = Register<TranscriptHandle<'static>>;
+type Operands = Frame<FieldReg, IndexReg, BufferReg, TranscriptReg, ProofRef>;
 
 /// A selected name refers to the result register of a preceding SelectName.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -366,13 +372,15 @@ pub enum Instruction<C> {
     IndexSub(IndexReg, IndexReg),
     Less(IndexReg, IndexReg),
     SelectName(Register<bool>, SymbolicName<C>, SymbolicName<C>),
-    CheckEqual(FieldReg, FieldReg),
-    SpawnTranscript(IndexReg, [FieldReg; 2]),
+    Equal(FieldReg, FieldReg),
+    Require(Register<bool>),
+    DigestFromHalves(FieldReg, FieldReg),
+    SpawnTranscript(ProofRef, [u64; 4], DigestReg),
     ReadScalar(TranscriptReg),      // successor handle, field value
     Sample(TranscriptReg),          // successor handle, field value
     Grind(TranscriptReg, IndexReg), // successor handle
     RoundPoly(TranscriptReg, usize, FieldReg, Option<FieldReg>), // successor handle, coefficients
-    FinishTranscript(TranscriptReg),
+    FinishTranscript(TranscriptReg), // successor handle in the finished state
     Alloc(IndexReg),
     Store(BufferReg, IndexReg, FieldReg), // successor handle
     Load(BufferReg, IndexReg),            // successor handle, field value
@@ -392,7 +400,7 @@ pub struct Definition<C> {
 #[derive(Debug, Serialize)]
 pub struct Extracted<C> {
     pub entry: C,
-    /// The four little-endian domain words used by LeanVM's transcript.
+    /// Program ID in little-endian words. Each transcript carries its own IV.
     pub program_id: [u64; 4],
     /// Width used by the native implementation's checked index arithmetic.
     pub index_bits: u32,
@@ -404,10 +412,7 @@ pub struct Extraction<'a, P: ComponentProgram> {
     instructions: Vec<Instruction<P::Label>>,
     name_sources: HashMap<usize, [SymbolicName<P::Label>; 2]>,
     callees: Vec<P::Label>,
-    error: Option<&'static str>,
     next: usize,
-    // Rust permits dropping a move-only handle. Every live transcript must be returned or finished.
-    live_transcripts: usize,
 }
 
 impl<P: ComponentProgram> Extraction<'_, P> {
@@ -429,6 +434,7 @@ impl<P: ComponentProgram> Extraction<'_, P> {
             indices: (0..l.indices).map(|_| self.register()).collect(),
             buffers: (0..l.buffers).map(|_| self.register()).collect(),
             transcripts: (0..l.transcripts).map(|_| self.register()).collect(),
+            proofs: (0..l.proofs).map(|_| self.register()).collect(),
         }
     }
     /// Schedule the possible definitions of a called name and return those labels.
@@ -449,9 +455,6 @@ impl<P: ComponentProgram> Extraction<'_, P> {
         }
         &self.callees[start..]
     }
-    fn check_static(&mut self, ok: bool, reason: &'static str) -> Result<()> {
-        require(ok, reason).inspect_err(|_| self.error = Some(reason))
-    }
 }
 
 impl<P: ComponentProgram> Backend for Extraction<'_, P> {
@@ -461,6 +464,8 @@ impl<P: ComponentProgram> Backend for Extraction<'_, P> {
     type Index = IndexReg;
     type Predicate = Register<bool>;
     type Buffer = BufferReg;
+    type Proof = ProofRef;
+    type Digest = DigestReg;
     type Transcript = TranscriptReg;
 
     fn literal(&mut self, v: E) -> FieldReg {
@@ -475,11 +480,11 @@ impl<P: ComponentProgram> Backend for Extraction<'_, P> {
     fn index(&mut self, n: usize) -> IndexReg {
         self.value(Instruction::Index(n))
     }
-    fn index_add(&mut self, a: IndexReg, b: IndexReg) -> Result<IndexReg> {
-        Ok(self.value(Instruction::IndexAdd(a, b)))
+    fn index_add(&mut self, a: IndexReg, b: IndexReg) -> IndexReg {
+        self.value(Instruction::IndexAdd(a, b))
     }
-    fn index_sub(&mut self, a: IndexReg, b: IndexReg) -> Result<IndexReg> {
-        Ok(self.value(Instruction::IndexSub(a, b)))
+    fn index_sub(&mut self, a: IndexReg, b: IndexReg) -> IndexReg {
+        self.value(Instruction::IndexSub(a, b))
     }
     fn less(&mut self, a: IndexReg, b: IndexReg) -> Register<bool> {
         self.value(Instruction::Less(a, b))
@@ -494,62 +499,67 @@ impl<P: ComponentProgram> Backend for Extraction<'_, P> {
         self.name_sources.insert(r.0, [yes, no]);
         SymbolicName::Selected(r)
     }
-    fn check_equal(&mut self, a: FieldReg, b: FieldReg) -> Result<()> {
-        self.instructions.push(Instruction::CheckEqual(a, b));
-        Ok(())
+    fn equal(&mut self, a: FieldReg, b: FieldReg) -> Register<bool> {
+        self.value(Instruction::Equal(a, b))
+    }
+    fn require(&mut self, condition: Register<bool>) -> Verification<()> {
+        self.instructions.push(Instruction::Require(condition));
+        Continue(())
+    }
+    fn digest_from_halves(&mut self, lo: FieldReg, hi: FieldReg) -> DigestReg {
+        self.value(Instruction::DigestFromHalves(lo, hi))
     }
     fn spawn_transcript(
         &mut self,
-        proof: IndexReg,
-        digest: [FieldReg; 2],
-    ) -> Result<TranscriptReg> {
-        self.live_transcripts += 1;
-        Ok(self.value(Instruction::SpawnTranscript(proof, digest)))
+        proof: ProofRef,
+        fiat_shamir_iv: Digest,
+        public_input: DigestReg,
+    ) -> TranscriptReg {
+        self.value(Instruction::SpawnTranscript(proof, fiat_shamir_iv.words(), public_input))
     }
-    fn read_scalar(&mut self, t: &mut TranscriptReg) -> Result<FieldReg> {
+    fn read_scalar(&mut self, t: &mut TranscriptReg) -> Verification<FieldReg> {
         let previous = self.advance(t);
-        Ok(self.value(Instruction::ReadScalar(previous)))
+        Continue(self.value(Instruction::ReadScalar(previous)))
     }
     fn sample(&mut self, t: &mut TranscriptReg) -> FieldReg {
         let previous = self.advance(t);
         self.value(Instruction::Sample(previous))
     }
-    fn grind(&mut self, t: &mut TranscriptReg, bits: IndexReg) -> Result<()> {
+    fn grind(&mut self, t: &mut TranscriptReg, bits: IndexReg) -> Verification<()> {
         let previous = self.advance(t);
         self.instructions.push(Instruction::Grind(previous, bits));
-        Ok(())
+        Continue(())
     }
     fn round_poly<const N: usize>(
         &mut self,
         t: &mut TranscriptReg,
         claim: FieldReg,
         equality: Option<FieldReg>,
-    ) -> Result<[FieldReg; N]> {
-        self.check_static(N >= 2, "component round coefficient count")?;
+    ) -> Verification<[FieldReg; N]> {
+        require_or_must_not_happen(N >= 2, ErrorPath::ComponentExtraction, "component round coefficient count");
         let previous = self.advance(t);
         self.instructions
             .push(Instruction::RoundPoly(previous, N, claim, equality));
-        Ok(std::array::from_fn(|_| self.register()))
+        Continue(std::array::from_fn(|_| self.register()))
     }
-    fn finish_transcript(&mut self, t: TranscriptReg) -> Result<()> {
-        self.live_transcripts -= 1;
-        self.instructions.push(Instruction::FinishTranscript(t));
-        Ok(())
+    fn finish_transcript(&mut self, t: &mut TranscriptReg) -> Verification<()> {
+        let previous = self.advance(t);
+        self.instructions.push(Instruction::FinishTranscript(previous));
+        Continue(())
     }
-    fn alloc(&mut self, n: IndexReg) -> Result<BufferReg> {
-        Ok(self.value(Instruction::Alloc(n)))
+    fn alloc(&mut self, n: IndexReg) -> BufferReg {
+        self.value(Instruction::Alloc(n))
     }
-    fn store(&mut self, h: &mut BufferReg, i: IndexReg, v: FieldReg) -> Result<()> {
+    fn store(&mut self, h: &mut BufferReg, i: IndexReg, v: FieldReg) {
         let previous = self.advance(h);
         self.instructions.push(Instruction::Store(previous, i, v));
-        Ok(())
     }
-    fn load(&mut self, h: &mut BufferReg, i: IndexReg) -> Result<FieldReg> {
+    fn load(&mut self, h: &mut BufferReg, i: IndexReg) -> FieldReg {
         let previous = self.advance(h);
         self.instructions.push(Instruction::Load(previous, i));
-        Ok(self.register())
+        self.register()
     }
-    fn call(&mut self, callee: Self::Name, args: Args<Self>) -> Result<Args<Self>> {
+    fn call(&mut self, callee: Self::Name, args: Args<Self>) -> Verification<Args<Self>> {
         let program = self.program;
         let labels = self.record_callees(callee);
         // A name is constructed from one fixed label or a selection between two names.
@@ -558,17 +568,15 @@ impl<P: ComponentProgram> Backend for Extraction<'_, P> {
             && labels
                 .iter()
                 .all(|&label| program.signature(label) == signature);
-        self.check_static(valid, "component call signature")?;
-        self.live_transcripts =
-            self.live_transcripts - signature.0.transcripts + signature.1.transcripts;
+        require_or_must_not_happen(valid, ErrorPath::ComponentExtraction, "component call signature");
         self.instructions.push(Instruction::Call(callee, args));
-        Ok(self.frame(signature.1))
+        Continue(self.frame(signature.1))
     }
 }
 
 /// Record each reachable component once. Each call has one input and result layout.
-pub fn extract<P: ComponentProgram>(program: &P) -> Result<Extracted<P::Label>> {
-    let entry = checked_entry(program)?;
+pub fn extract<P: ComponentProgram>(program: &P) -> Extracted<P::Label> {
+    let entry = entry_label(program);
     let mut components = Vec::new();
     let mut seen = HashSet::new();
     let mut pending = vec![entry];
@@ -582,20 +590,13 @@ pub fn extract<P: ComponentProgram>(program: &P) -> Result<Extracted<P::Label>> 
             instructions: Vec::new(),
             name_sources: HashMap::new(),
             callees: Vec::new(),
-            error: None,
             next: 0,
-            live_transcripts: inputs.transcripts,
         };
         let args = b.frame(inputs);
-        let results = program.body(name, &mut b, args)?;
-        if let Some(error) = b.error {
-            return Err(Error::Reduction(error));
-        }
-        require(results.layout() == outputs, "component return signature")?;
-        require(
-            b.live_transcripts == outputs.transcripts,
-            "component unfinished transcript",
-        )?;
+        let Continue(results) = program.body(name, &mut b, args) else {
+            must_not_happen(ErrorPath::ComponentExtraction, "symbolic body returned before its outputs");
+        };
+        require_or_must_not_happen(results.layout() == outputs, ErrorPath::ComponentExtraction, "component return signature");
         pending.extend(b.callees);
         components.push(Definition {
             name,
@@ -605,10 +606,10 @@ pub fn extract<P: ComponentProgram>(program: &P) -> Result<Extracted<P::Label>> 
             results,
         });
     }
-    Ok(Extracted {
+    Extracted {
         entry,
         program_id: program.program_id().words(),
         index_bits: usize::BITS,
         components,
-    })
+    }
 }

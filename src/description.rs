@@ -174,7 +174,7 @@ impl Program {
         Ok(p)
     }
     pub fn validate(&self) -> Result<()> {
-        let bad = |s: &str| Error::Description(s.into());
+        let bad = |s: &str| Error::description_must_not_happen(s.into());
         if self.version != crate::PROTOCOL_VERSION
             || self.components.is_empty()
             || self.entry as usize >= self.components.len()

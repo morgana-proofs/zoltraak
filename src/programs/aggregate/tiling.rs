@@ -302,7 +302,7 @@ impl Tiles {
             sums = next;
         }
         if sums[..8] != words(&wanted) || sums[8..] != [1, 1] {
-            return Err(Error::Reduction("recursive tiling result"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "recursive tiling result"));
         }
         let solve_match = |q: usize,
                            a: usize,
@@ -322,7 +322,7 @@ impl Tiles {
         let rootargs = [id, d as u64, y as u64, h.tiles.len() as u64];
         let (f, _) = self.kernels[0].run(&rootargs, &sums[..8], |which, w| {
             if which != QUERY {
-                return Err(Error::Statement("tiling query component"));
+                return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "tiling query component"));
             }
             let q = w[1] as usize;
             let points = &axes[q];
@@ -344,7 +344,7 @@ impl Tiles {
                     return Ok(vec![]);
                 }
                 if target != CHUNK {
-                    return Err(Error::Statement("tiling dispatcher component"));
+                    return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "tiling dispatcher component"));
                 }
                 cells.chunk_frames(args, &self.kernels, out)?;
                 Ok(vec![])

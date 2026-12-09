@@ -168,7 +168,7 @@ impl Kernel {
     ) -> Result<(Frame, Vec<u64>)> {
         self.run_io(args, advice, |r| match r {
             Request::Call(id, args) => call(id, args),
-            _ => Err(Error::Statement("recursive transcript not attached")),
+            _ => Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "recursive transcript not attached")),
         })
     }
     pub fn run_io(
@@ -178,7 +178,7 @@ impl Kernel {
         solve: impl FnMut(Request) -> Result<Vec<u64>>,
     ) -> Result<(Frame, Vec<u64>)> {
         let plan = self.0.get().expect("linked recursive kernel");
-        let run = plan.runner.get().ok_or(Error::Statement("recursive witness kernels are not attached"))?;
+        let run = plan.runner.get().ok_or(Error::must_not_happen(crate::ErrorPath::Aggregation, "recursive witness kernels are not attached"))?;
         let (frame, values) = run_compiled(*run, &plan.kernel, args, advice, solve)?;
         Ok((Frame(frame), values))
     }
@@ -200,9 +200,9 @@ pub(in crate::programs::aggregate) fn run_compiled(
     };
     let outputs = run(id, &mut host, args)?;
     if !host.advice.is_empty() {
-        return Err(Error::Statement("unconsumed recursive component advice"));
+        return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "unconsumed recursive component advice"));
     }
-    let frame = host.frame.ok_or(Error::Statement("missing recursive witness frame"))?;
+    let frame = host.frame.ok_or(Error::must_not_happen(crate::ErrorPath::Aggregation, "missing recursive witness frame"))?;
     Ok((frame, outputs))
 }
 
@@ -258,7 +258,7 @@ impl zoltraak_witness_runtime::NativeHost for RecursiveHost<'_> {
         match (site, context) {
             ("words", _) => {
                 let (values, remaining) = self.advice.split_at_checked(out.len())
-                    .ok_or(Error::Statement("recursive component advice exhausted"))?;
+                    .ok_or(Error::must_not_happen(crate::ErrorPath::Aggregation, "recursive component advice exhausted"))?;
                 self.advice = remaining;
                 out.copy_from_slice(values);
                 Ok(())
@@ -272,7 +272,7 @@ impl zoltraak_witness_runtime::NativeHost for RecursiveHost<'_> {
                 })?;
                 copy_reply(out, &values)
             }
-            _ => Err(Error::Statement("unexpected recursive witness request")),
+            _ => Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "unexpected recursive witness request")),
         }
     }
 
@@ -289,7 +289,7 @@ impl zoltraak_witness_runtime::NativeHost for RecursiveHost<'_> {
 #[cfg(feature = "prover")]
 fn copy_reply(out: &mut [u64], values: &[u64]) -> Result<()> {
     if out.len() != values.len() {
-        return Err(Error::Statement("DSL witness response length"));
+        return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "DSL witness response length"));
     }
     out.copy_from_slice(values);
     Ok(())

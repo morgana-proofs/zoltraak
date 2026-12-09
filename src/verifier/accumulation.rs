@@ -1,7 +1,9 @@
 //! One quadratic sumcheck for both fixed matrices and every child of a node.
 use super::{Accumulator, ChildObligations, Verifier, round_matrix, sumcheck};
 use crate::transcript::{ONE, ProofTranscript, ZERO, eq_eval, eq_index};
-use crate::{Digest, E, Proof, Result, error::require};
+use crate::{Digest, E, Proof, error::{must_not_happen, require_predicate, transcript_control}, ErrorPath};
+use super::{Predicate, Verification};
+use std::ops::ControlFlow::Continue;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MatrixPair {
@@ -108,64 +110,51 @@ impl MatrixPair {
 impl Verifier {
     /// Canonical direct-leaf claims. Odd source column 3 lies outside the
     /// affine column and all genuine T columns, and Keccak row 1600 is zero.
-    pub fn empty_matrix_pair(&self) -> Result<MatrixPair> {
-        require(
-            self.program.input_bits >= 1,
-            "empty tensor point requires a source axis",
-        )?;
-        Ok(MatrixPair::neutral(
+    pub fn empty_matrix_pair(&self) -> MatrixPair {
+        if self.program.input_bits < 1 {
+            must_not_happen(ErrorPath::Verification, "empty tensor point requires a source axis");
+        }
+        MatrixPair::neutral(
             self.id,
             self.program.tensor_dimension(),
             self.program.output_bits.into(),
-        ))
-    }
-
-    pub fn decide_pair(&self, q: &MatrixPair) -> Result<()> {
-        self.decide_accumulator(&q.tensor)?;
-        require(
-            round_matrix::evaluate(&q.keccak_point) == q.keccak_value,
-            "Keccak matrix opening",
         )
     }
 
-    pub(crate) fn node_fold_digest(&self, children: &[FoldChild]) -> Result<Digest> {
-        require(!children.is_empty(), "empty child fold")?;
+    pub fn decide_pair(&self, q: &MatrixPair) -> Predicate {
+        self.decide_accumulator(&q.tensor)
+            && round_matrix::evaluate(&q.keccak_point) == q.keccak_value
+    }
+
+    pub(crate) fn node_fold_digest(&self, children: &[FoldChild]) -> Verification<Digest> {
+        require_predicate(!children.is_empty())?;
         let p = &self.program;
         let mut digest =
             hash_words(&[&[FOLD_SEED][..], &self.id.words(), &[children.len() as u64]].concat());
         for child in children {
             let old = &child.inherited.tensor;
             let fresh = &child.fresh.tensor;
-            require(
-                old.program_id == self.id
+            require_predicate(old.program_id == self.id
                     && fresh.program_id() == self.id
-                    && old.point.len() == p.tensor_dimension(),
-                "child fold domain",
-            )?;
+                    && old.point.len() == p.tensor_dimension())?;
             let o = &fresh.operands;
-            require(
-                o.native.len() == usize::from(p.output_bits)
+            require_predicate(o.native.len() == usize::from(p.output_bits)
                     && o.boolean.len() == o.native.len()
                     && o.slot.len() == p.slots().max(1)
                     && o.gamma.len() == p.tuple_words as usize
                     && fresh.u.len() == 1 + usize::from(p.input_bits)
                     && fresh.z0.len() == p.z()
-                    && fresh.z.len() == p.z(),
-                "child fold tensor dimensions",
-            )?;
-            require(
-                matches!(child.fresh.keccak.len(), 0 | 12),
-                "child Keccak round count",
-            )?;
+                    && fresh.z.len() == p.z())?;
+            require_predicate(matches!(child.fresh.keccak.len(), 0 | 12))?;
             for (kind, data) in child.records() {
                 let record = record_digest(kind, &data);
                 digest = hash_words(&[&[FOLD_LINK][..], &digest.words(), &record.words()].concat());
             }
         }
-        Ok(digest)
+        Continue(digest)
     }
 
-    pub fn fold_children(&self, children: &[FoldChild], proof: &Proof) -> Result<MatrixPair> {
+    pub fn fold_children(&self, children: &[FoldChild], proof: &Proof) -> Verification<MatrixPair> {
         let mut t = ProofTranscript::new(proof, self.id, self.node_fold_digest(children)?, true);
         let weights = t.samples(children.iter().map(FoldChild::arity).sum());
         let target = children
@@ -177,8 +166,8 @@ impl Verifier {
         let dt = self.program.tensor_dimension();
         let dk = round_matrix::MATRIX_BITS;
         let check = sumcheck::verify(&mut t, target, dt.max(dk), 2)?;
-        let [vt, vk] = [t.next_scalar()?, t.next_scalar()?];
-        t.finish()?;
+        let [vt, vk] = [transcript_control(t.next_scalar())?, transcript_control(t.next_scalar())?];
+        transcript_control(t.finish())?;
         let pt = &check.point[..dt];
         let pk = &check.point[..dk];
         let mut weights = weights.as_slice();
@@ -197,13 +186,10 @@ impl Verifier {
                 .map(|(q, v)| *v * q.weight(pk))
                 .sum::<E>();
         }
-        require(
-            check.value
+        require_predicate(check.value
                 == ht * vt * eq_index(&check.point[dt..], 0)
-                    + hk * vk * eq_index(&check.point[dk..], 0),
-            "joint matrix fold",
-        )?;
-        Ok(MatrixPair {
+                    + hk * vk * eq_index(&check.point[dk..], 0))?;
+        Continue(MatrixPair {
             tensor: Accumulator {
                 program_id: self.id,
                 point: pt.to_vec(),

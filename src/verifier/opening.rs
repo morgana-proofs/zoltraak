@@ -1,6 +1,8 @@
 //! Authenticate the compact witness. A single quadratic sumcheck combines the
 //! universal contraction and both Keccak endpoints. Its six low coordinates
 //! select the 64 bit slices of a word; ring switching and WHIR discharge them.
+use super::Verification;
+use std::ops::ControlFlow::Continue;
 use super::{
     keccak,
     protocol::{Scalar, Transcript, WordSlices},
@@ -9,7 +11,6 @@ use super::{
     tiling::{self, LocalPoint},
     trace::{ChildTrace, TileEvaluation},
 };
-use crate::Result;
 
 #[cfg_attr(
     feature = "profile-verifier",
@@ -22,7 +23,7 @@ pub(super) fn reduce<T: Transcript>(
     p: T::F,
     endpoints: Option<[keccak::Opening<T::F>; 2]>,
     mut trace: Option<&mut ChildTrace<T::F>>,
-) -> Result<WordSlices<T::F>> {
+) -> Verification<WordSlices<T::F>> {
     let width = usize::from(s.header.word_bits);
     let extra = endpoints
         .into_iter()
@@ -64,7 +65,7 @@ pub(super) fn reduce<T: Transcript>(
         v,
         "tiled bit slices",
     )?;
-    Ok(WordSlices {
+    Continue(WordSlices {
         point: words.to_vec(),
         values: slices,
     })

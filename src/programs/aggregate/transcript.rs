@@ -244,7 +244,7 @@ mod witness {
             let v = *self
                 .stream
                 .get(self.used)
-                .ok_or(Error::Statement("child transcript exhausted"))?;
+                .ok_or(Error::must_not_happen(crate::ErrorPath::Aggregation, "child transcript exhausted"))?;
             self.used += 1;
             Ok(v)
         }
@@ -274,7 +274,7 @@ mod witness {
         }
         pub fn event(&mut self, at: u64, read: bool, bits: u32) -> Result<Vec<u64>> {
             if at != self.at {
-                return Err(Error::Reduction("child transcript cursor"));
+                return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "child transcript cursor"));
             }
             let x = if read {
                 if self.pending.len() == 4 {
@@ -301,7 +301,7 @@ mod witness {
     impl Schedule {
         pub fn frames(&self, frames: &mut [Vec<Vec<u64>>], n: usize, t: &Tape) -> Result<()> {
             if !t.pending.is_empty() || t.used != t.stream.len() {
-                return Err(Error::Statement("trailing child proof data"));
+                return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "trailing child proof data"));
             }
             let start = [&[t.child, n as u64][..], &t.initial].concat();
             let advice = [&[t.at][..], &t.cap].concat();

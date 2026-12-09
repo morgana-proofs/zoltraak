@@ -575,7 +575,7 @@ pub(super) fn build_target(
     const N: usize = REGISTRY.len();
     if program.source.entry != literal_id!(REGISTRY; entry) as u32
         || registry.len() != N || registry.symbols::<N>() != REGISTRY.symbols::<N>() {
-        return Err(crate::Error::Statement("registry does not match the XMSS witness layout"));
+        return Err(crate::Error::must_not_happen(crate::ErrorPath::Description, "registry does not match the XMSS witness layout"));
     }
     Ok(program)
 }

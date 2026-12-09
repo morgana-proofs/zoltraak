@@ -432,7 +432,7 @@ impl Phases {
             val = E::new(v[0], v[1]);
         }
         if val != E::new(root[3], root[4]) {
-            return Err(Error::Reduction("child public permutation boundary"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "child public permutation boundary"));
         }
         let max = MAX_Y + self.l.z + self.l.slots - 1;
         let mut state = [vec![root[0]], all(&vec![ZERO; max]), root[1..].to_vec()].concat();
@@ -450,7 +450,7 @@ impl Phases {
                     } => t.event(current, observe, bits),
                     Request::Call(id, w) => {
                         if !matches!(id, PRODUCT_ROUND | IDLE_ROUND) {
-                            return Err(Error::Reduction("unexpected product-round call"));
+                            return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "unexpected product-round call"));
                         }
                         let (f, v) = self.plans[id - INIT].run_io(w, &[], |r| match r {
                             Request::Event {

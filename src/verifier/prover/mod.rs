@@ -1,4 +1,5 @@
 //! Prove an execution from its compact word table under a prepared tiled key.
+use crate::Result;
 mod chi;
 mod cubic;
 mod fold;
@@ -44,10 +45,17 @@ impl Verifier {
         header: &Header,
         words: std::borrow::Cow<'_, [u64]>,
     ) -> Result<Proof> {
-        let s = Shape::new(self, st, header)?;
+        let s = match Shape::new(self, st, header) {
+            std::ops::ControlFlow::Continue(shape) => shape,
+            std::ops::ControlFlow::Break(detail) => {
+                return Err(crate::Error::must_not_happen(crate::ErrorPath::Proving, detail));
+            }
+        };
         let n = 1 << header.word_bits;
         let live = words.len();
-        shape::ensure(live <= n, "tiled witness exceeds word table")?;
+        if live > n {
+            return Err(crate::Error::must_not_happen(crate::ErrorPath::Proving, "tiled witness exceeds word table"));
+        };
         let parts = tracing::info_span!("Tiled scatter and linear maps")
             .in_scope(|| tables::scatter(&s, &words));
         let rate = st.log_inv_rate as usize;

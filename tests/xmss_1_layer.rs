@@ -44,7 +44,7 @@ fn compiled_frames_match_upstream_v3() {
         let (st, h, w) = app.solve(&[claim], &[sig]).unwrap();
         let proof = app.verifier.prove_owned(&st, &h, w).unwrap();
         assert_eq!(
-            app.verifier.verify(&st, &h, &proof).is_ok(),
+            app.verifier.verify(&st, &h, &proof),
             expected,
             "RCS {name}"
         );

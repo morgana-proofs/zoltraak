@@ -5,7 +5,7 @@ use rcs::verifier::{Profile, pack_frames};
 use rcs::{Program, Statement};
 
 fn verifier(p: &Program) -> rcs::Verifier {
-    rcs::Verifier::new(rcs::verifier::Program::from_rcs(p, Profile::default()).unwrap()).unwrap()
+    rcs::Verifier::new(rcs::verifier::Program::from_rcs(p, Profile::default()).unwrap())
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn native_word_only_proof_checks_extension_coefficients_with_matching_memory() {
                 .all(|t| t.view == rcs::verifier::View::Word)
         );
         let proof = key.prove(&statement, &header, &words).unwrap();
-        assert_eq!(key.verify(&statement, &header, &proof).is_ok(), !bad);
+        assert_eq!(key.verify(&statement, &header, &proof), !bad);
     }
 }
 
@@ -99,21 +99,21 @@ fn read_once_inputs_non_power_of_two_counts_and_unknown_call_ids() {
     let key = verifier(&program.source);
     let (h, w) = pack_frames(key.program(), &run([0, 1, 2]), vec![]).unwrap();
     let proof = key.prove(&s, &h, &w).unwrap();
-    key.verify(&s, &h, &proof).unwrap();
+    assert!(key.verify(&s, &h, &proof));
 
     let mut missing = program.source.clone();
     missing.components[0].left[0][1] = rcs::description::WordSource::Constant(u64::MAX);
     let wrong_key = verifier(&missing);
     let invalid = wrong_key.prove(&s, &h, &w).unwrap();
-    assert!(wrong_key.verify(&s, &h, &invalid).is_err());
+    assert!(!wrong_key.verify(&s, &h, &invalid));
 
     let (duplicate_header, duplicate_words) =
         pack_frames(key.program(), &run([0, 0, 2]), vec![]).unwrap();
     let duplicate = key.prove(&s, &duplicate_header, &duplicate_words).unwrap();
-    assert!(key.verify(&s, &duplicate_header, &duplicate).is_err());
+    assert!(!key.verify(&s, &duplicate_header, &duplicate));
     let mut changed = s.clone();
     changed.read_once[0][0] ^= 1;
-    assert!(key.verify(&changed, &h, &proof).is_err());
+    assert!(!key.verify(&changed, &h, &proof));
 }
 
 // A RAM state tuple is [1, address | (timestamp << 32), value].
@@ -172,10 +172,10 @@ fn spice_coupled_access_read_and_temporal_handoff() {
     let key = verifier(&program.source);
     let (h, w) = pack_frames(key.program(), &frames, vec![2]).unwrap();
     let proof = key.prove(&s, &h, &w).unwrap();
-    key.verify(&s, &h, &proof).unwrap();
+    assert!(key.verify(&s, &h, &proof));
     let mut wrong = s.clone();
     wrong.final_ram[0][0] = 8;
-    assert!(key.verify(&wrong, &h, &proof).is_err());
+    assert!(!key.verify(&wrong, &h, &proof));
 }
 
 #[test]
@@ -208,6 +208,6 @@ fn isolated_ram_cycle_balances_the_multiset_but_fails_strict_time() {
         let key = verifier(&program.source);
         let (h, w) = pack_frames(key.program(), &frames, vec![0]).unwrap();
         let proof = key.prove(&s, &h, &w).unwrap();
-        assert_eq!(key.verify(&s, &h, &proof).is_ok(), !strict);
+        assert_eq!(key.verify(&s, &h, &proof), !strict);
     }
 }

@@ -74,7 +74,7 @@ impl<'a> Continuation<'a> {
 
     pub fn resume(mut self, response: &[u64]) -> Result<Stage<'a>> {
         if response.len() != self.destination.len() {
-            return Err(Error::Statement("DSL witness response length"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Witness, "DSL witness response length"));
         }
         self.frame.registers[self.destination].copy_from_slice(response);
         self.frame.run()
@@ -161,7 +161,7 @@ impl Kernel {
 
     pub fn start(&self, arguments: &[u64]) -> Result<Stage<'_>> {
         if arguments.len() != self.inputs {
-            return Err(Error::Statement("DSL component argument length"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Witness, "DSL component argument length"));
         }
         let mut registers = vec![0; self.registers];
         registers[..arguments.len()].copy_from_slice(arguments);
@@ -209,7 +209,7 @@ impl<'a> Frame<'a> {
                         }
                         super::affine::Op::Inverse => {
                             if a == F128::new(0, 0) {
-                                return Err(Error::Reduction("DSL nonzero"));
+                                return Err(Error::must_not_happen(crate::ErrorPath::Witness, "DSL nonzero"));
                             }
                             a.inv()
                         }
@@ -256,7 +256,7 @@ impl<'a> Frame<'a> {
                 }
                 Instruction::Call(target, args, dest) => {
                     let target = u32::try_from(read(*target))
-                        .map_err(|_| Error::Statement("DSL component ID exceeds u32"))?;
+                        .map_err(|_| Error::must_not_happen(crate::ErrorPath::Witness, "DSL component ID exceeds u32"))?;
                     let request = Request::Call {
                         target,
                         arguments: words(args),
@@ -283,7 +283,7 @@ impl<'a> Frame<'a> {
                     ));
                 }
                 Instruction::StaticAdvice(..) => {
-                    return Err(Error::Statement("static advice requires compiled witness code"));
+                    return Err(Error::must_not_happen(crate::ErrorPath::Witness, "static advice requires compiled witness code"));
                 }
             }
         }

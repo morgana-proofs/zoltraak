@@ -1,6 +1,8 @@
 //! Low-coordinate-first sumcheck. The caller checks the terminal identity.
+use super::Verification;
+use std::ops::ControlFlow::Continue;
 use super::protocol::{Scalar, Transcript};
-use crate::{E, Result};
+use crate::{E};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EvaluationClaim<F = E> {
@@ -13,7 +15,7 @@ pub(super) fn verify<T: Transcript>(
     value: T::F,
     variables: usize,
     degree: usize,
-) -> Result<EvaluationClaim<T::F>> {
+) -> Verification<EvaluationClaim<T::F>> {
     rounds(
         transcript,
         value,
@@ -27,7 +29,7 @@ pub(super) fn rounds<T: Transcript>(
     mut value: T::F,
     count: usize,
     equalities: impl ExactSizeIterator<Item = Option<T::F>>,
-) -> Result<EvaluationClaim<T::F>> {
+) -> Verification<EvaluationClaim<T::F>> {
     let mut point = Vec::with_capacity(equalities.len());
     for equality in equalities {
         let coefficients = transcript.sumcheck_round_poly(count, value, equality)?;
@@ -35,5 +37,5 @@ pub(super) fn rounds<T: Transcript>(
         point.push(challenge);
         value = T::F::poly_eval(&coefficients, challenge);
     }
-    Ok(EvaluationClaim { point, value })
+    Continue(EvaluationClaim { point, value })
 }

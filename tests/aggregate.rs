@@ -23,11 +23,11 @@ fn exercise(program: AggregateProgram) {
     let last = program.prove_direct(&pairs[3..], &signatures[3..]).unwrap();
     let empty = program.prove_direct(&[], &[]).unwrap();
     assert_eq!(
-        program.verify(&[], &empty).unwrap(),
-        program.verifier.empty_matrix_pair().unwrap()
+        program.verified_output(&[], &empty).continue_value().unwrap(),
+        program.verifier.empty_matrix_pair()
     );
-    let carried = program.verify(&pairs[..2], &first).unwrap();
-    assert_eq!(carried, program.verifier.empty_matrix_pair().unwrap());
+    let carried = program.verified_output(&pairs[..2], &first).continue_value().unwrap();
+    assert_eq!(carried, program.verifier.empty_matrix_pair());
     let segments = [
         Segment::Child(&first),
         Segment::Singleton(&signatures[2]),
@@ -40,10 +40,10 @@ fn exercise(program: AggregateProgram) {
         program
             .verifier
             .fold_children(&combined.children, combined.fold.as_ref().unwrap())
-            .unwrap(),
+            .continue_value().unwrap(),
         combined.output
     );
-    program.verifier.decide_pair(&combined.output).unwrap();
+    assert!(program.verifier.decide_pair(&combined.output));
     assert!(program.prepare_children(&pairs, &segments[..2]).is_err());
     let mut wrong = pairs.clone();
     wrong.swap(0, 1);
@@ -55,13 +55,13 @@ fn exercise(program: AggregateProgram) {
             &[Segment::Child(&first), Segment::Singleton(&signatures[2])],
         )
         .unwrap();
-    let carried = program.verify(&pairs[..3], &mixed).unwrap();
-    assert_ne!(carried, program.verifier.empty_matrix_pair().unwrap());
-    assert!(program.verify(&pairs[1..4], &mixed).is_err());
+    let carried = program.verified_output(&pairs[..3], &mixed).continue_value().unwrap();
+    assert_ne!(carried, program.verifier.empty_matrix_pair());
+    assert!(!program.verify(&pairs[1..4], &mixed));
     let root = program
         .prove(&pairs, &[Segment::Child(&mixed), Segment::Child(&last)])
         .unwrap();
-    program.verify(&pairs, &root).unwrap();
+    assert!(program.verify(&pairs, &root));
     assert!(
         program
             .prepare_children(&pairs[..2], &[Segment::Child(&first)])
@@ -80,7 +80,7 @@ fn exercise(program: AggregateProgram) {
     );
     let mut damaged = first;
     damaged.statement.public_input[5] ^= 1;
-    assert!(program.verify(&pairs[..2], &damaged).is_err());
+    assert!(!program.verify(&pairs[..2], &damaged));
     assert!(
         program
             .prepare_children(

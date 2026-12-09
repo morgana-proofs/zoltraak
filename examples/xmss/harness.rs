@@ -105,7 +105,7 @@ pub fn run(build: impl FnOnce() -> rcs::Result<rcs::programs::xmss_1_layer::Xmss
             );
         } else {
             let start = Instant::now();
-            model.verifier.verify(&statement, &header, &proof)?;
+            model.verifier.verify(&statement, &header, &proof).then_some(()).ok_or("execution proof rejected")?;
             layout["verification_once_ms"] = json!(start.elapsed().as_secs_f64() * 1000.);
             layout["proof_bytes"] = json!(bytes.len());
             layout["proof_hash"] = json!(keccak256::hash(&bytes));

@@ -82,7 +82,7 @@ fn verifies(program: &Program, public_input: &[u64], frames: &[Vec<Vec<u64>>]) -
         },
     )
     .unwrap();
-    let key = rcs::Verifier::new(tensor).unwrap();
+    let key = rcs::Verifier::new(tensor);
     let st = rcs::Statement {
         counts: frames.iter().map(|f| f.len() as u32).collect(),
         public_input: public_input.to_vec(),
@@ -93,7 +93,7 @@ fn verifies(program: &Program, public_input: &[u64], frames: &[Vec<Vec<u64>>]) -
     };
     let (h, words) = pack_frames(key.program(), frames, vec![]).unwrap();
     let proof = key.prove(&st, &h, &words).unwrap();
-    key.verify(&st, &h, &proof).is_ok()
+    key.verify(&st, &h, &proof)
 }
 
 #[test]
@@ -294,8 +294,7 @@ fn mixed_tiles_cover_each_word_once_and_cannot_cross_the_view_boundary() {
                 },
             )
             .unwrap(),
-        )
-        .unwrap();
+        );
         let st = rcs::Statement {
             counts: vec![1, 17],
             public_input: vec![],
@@ -311,7 +310,7 @@ fn mixed_tiles_cover_each_word_once_and_cannot_cross_the_view_boundary() {
         );
         assert_eq!(key.program().components[1].boolean_words, Some(1));
         let proof = key.prove(&st, &h, &data).unwrap();
-        key.verify(&st, &h, &proof).unwrap();
+        assert!(key.verify(&st, &h, &proof));
         let mut bad = h.clone();
         let tile = bad
             .tiles
@@ -324,7 +323,9 @@ fn mixed_tiles_cover_each_word_once_and_cannot_cross_the_view_boundary() {
         };
         assert!(matches!(
             key.prove(&st, &bad, &data),
-            Err(rcs::Error::Statement("tiled source view"))
+            Err(error) if error.path() == rcs::ErrorPath::Proving
+                && error.error_type() == rcs::ErrorType::MustNotHappen
+                && error.detail() == "tiled source view"
         ));
     }
 }

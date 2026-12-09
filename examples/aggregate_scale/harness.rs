@@ -157,7 +157,7 @@ pub fn run(build: impl FnOnce() -> rcs::Result<AggregateProgram>) -> Result<(), 
             for i in 0..fanout {
                 let (rows, signatures) = batch(records, offset + i * leaf_size, leaf_size)?;
                 let proof = app.prove_direct(&rows, &signatures)?;
-                app.verify(&rows, &proof)?;
+                app.verify(&rows, &proof).then_some(()).ok_or("aggregate proof rejected")?;
                 save_node(dir, i, &proof)?;
                 claims.extend(rows);
                 eprintln!("offset {offset}: prepared child {}/{fanout}", i + 1);
@@ -182,7 +182,7 @@ pub fn run(build: impl FnOnce() -> rcs::Result<AggregateProgram>) -> Result<(), 
 
             std::thread::sleep(cooldown);
             let (leaf, lt) = measure_node(&app, &leaf_claims, &singletons, 2)?;
-            app.verify(&leaf_claims, &leaf)?;
+            app.verify(&leaf_claims, &leaf).then_some(()).ok_or("aggregate proof rejected")?;
             let leaf_id = proof_id(&leaf);
             assert_eq!(
                 leaf_id,
@@ -192,7 +192,7 @@ pub fn run(build: impl FnOnce() -> rcs::Result<AggregateProgram>) -> Result<(), 
 
             std::thread::sleep(cooldown);
             let (root, rt) = measure_node(&app, &claims, &segments, 1)?;
-            app.verify(&claims, &root)?;
+            app.verify(&claims, &root).then_some(()).ok_or("aggregate proof rejected")?;
             println!(
                 "{}",
                 serde_json::json!({

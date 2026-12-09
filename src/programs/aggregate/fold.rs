@@ -330,7 +330,7 @@ impl Fold {
         use crate::verifier::accumulation::hash_words;
         use crate::{Error, Result};
         if children.is_empty() || children.iter().any(|c| c.fresh.keccak.len() != 12) {
-            return Err(Error::Statement("expected active recursive XMSS children"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "expected active recursive XMSS children"));
         }
         let records = children
             .iter()
@@ -362,14 +362,14 @@ impl Fold {
                         self.round += 1;
                         self.scalars
                             .get(at..at + 2)
-                            .ok_or(Error::Statement("fold round missing"))?
+                            .ok_or(Error::must_not_happen(crate::ErrorPath::Aggregation, "fold round missing"))?
                             .iter()
                             .flat_map(|e| [e.c0, e.c1])
                             .collect()
                     }
                     ROOT => self.state.clone(),
                     CHILD | STEP => vec![],
-                    _ => return Err(Error::Statement("unknown fold component")),
+                    _ => return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "unknown fold component")),
                 };
                 let (f, out) =
                     self.fold.kernels[id - ROOT].run(args, &advice, |i, w| self.call(i, w))?;
@@ -382,7 +382,7 @@ impl Fold {
         }
         let key = verifier.program_id().words();
         let count = children.len() as u64;
-        let digest = verifier.node_fold_digest(children)?.words();
+        let digest = crate::error::rejection_result(verifier.node_fold_digest(children), "invalid fold children")?.words();
         let seed = hash_words(&[&[FOLD_SEED][..], &key, &[count]].concat()).words();
         let mut iv = [0; 25];
         iv[..4].copy_from_slice(&key);
@@ -391,7 +391,7 @@ impl Fold {
         // The fold is a scalar-only sumcheck with exactly two messages per round and two terminal values.
         let (records_bytes, rest) = proof.as_chunks::<16>();
         if !rest.is_empty() || records_bytes.len() != 2 * self.layout.tensor().max(DK) + 2 {
-            return Err(Error::Reduction("recursive fold stream length"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "recursive fold stream length"));
         }
         let scalars: Vec<_> = records_bytes
             .iter()
@@ -420,7 +420,7 @@ impl Fold {
             v.call(CHILD, &[&[i as u64][..], &p, &v.state].concat())?;
         }
         if v.state[9..13] != digest {
-            return Err(Error::Reduction("recursive fold binding digest"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "recursive fold binding digest"));
         }
         let mut args = super::public_input(verifier.program_id(), 0, pair);
         args[0] = count;
@@ -428,7 +428,7 @@ impl Fold {
         if scalars.len() != 2 * v.round + 2
             || scalars[2 * v.round..] != [pair.tensor.value, pair.keccak_value]
         {
-            return Err(Error::Reduction("recursive fold terminal stream"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "recursive fold terminal stream"));
         }
         Ok(v.frames)
     }

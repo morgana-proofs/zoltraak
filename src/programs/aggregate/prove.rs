@@ -45,12 +45,12 @@ impl AggregateProgram {
         run: RecursiveKernel,
     ) -> Result<Self> {
         if self.verifier.program_id().0 != program_id {
-            return Err(Error::Description(
+            return Err(Error::description_must_not_happen(
                 "compiled recursive witness program is stale".into(),
             ));
         }
         if self.recursive_witness.is_some() {
-            return Err(Error::Statement("recursive witness kernels already attached"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "recursive witness kernels already attached"));
         }
         for kernel in &self.recursive_kernels {
             let plan = kernel.get().expect("linked recursive kernel");
@@ -67,7 +67,7 @@ impl AggregateProgram {
     ) -> Result<PreparedChildren> {
         let _span = tracing::info_span!("Recursive witness preparation").entered();
         if self.recursive_witness.is_none() {
-            return Err(Error::Statement("recursive witness kernels are not attached"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "recursive witness kernels are not attached"));
         }
         scheduled::prepare(self, pairs, segments)
     }
@@ -79,7 +79,7 @@ impl AggregateProgram {
         signatures: &[LeanXmssSignature],
     ) -> Result<NodeProof> {
         if signatures.len() != pairs.len() {
-            return Err(Error::Statement("XMSS batch shape"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "XMSS batch shape"));
         }
         let segments = signatures
             .iter()
@@ -118,12 +118,12 @@ impl AggregateProgram {
     ) -> Result<(Statement, Header, Vec<u64>)> {
         let _span = tracing::info_span!("Recursive witness packing").entered();
         let n = u32::try_from(pairs.len())
-            .map_err(|_| Error::Statement("too many aggregate signature rows"))?;
+            .map_err(|_| Error::must_not_happen(crate::ErrorPath::Aggregation, "too many aggregate signature rows"))?;
         let mut frames = prepared.execution_frames;
         if frames.len() != prepared.fold_frames.len()
             || frames.len() != self.verifier.program().components.len()
         {
-            return Err(Error::Statement("aggregate prepared frame count"));
+            return Err(Error::must_not_happen(crate::ErrorPath::Aggregation, "aggregate prepared frame count"));
         }
         for (v, f) in frames.iter_mut().zip(prepared.fold_frames) {
             v.extend(f);
@@ -138,7 +138,7 @@ impl AggregateProgram {
                 .iter()
                 .map(|rows| {
                     u32::try_from(rows.len())
-                        .map_err(|_| Error::Statement("aggregate component count"))
+                        .map_err(|_| Error::must_not_happen(crate::ErrorPath::Aggregation, "aggregate component count"))
                 })
                 .collect::<Result<_>>()?,
         };

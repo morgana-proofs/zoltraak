@@ -1,6 +1,6 @@
 #![cfg(feature = "prover")]
 
-use rcs::compiler::{ComponentBuilder, Word};
+use rcs::dsl::{self, Builder, Word};
 use rcs::verifier::{Profile, pack_frames};
 use rcs::{Program, Statement};
 
@@ -71,21 +71,14 @@ fn native_word_only_proof_checks_extension_coefficients_with_matching_memory() {
 
 #[test]
 fn read_once_inputs_non_power_of_two_counts_and_unknown_call_ids() {
-    let mut entry = ComponentBuilder::new(0, 0);
+    let mut entry = Builder::new(0);
     for _ in 0..3 {
-        entry.call(1, &[]);
+        entry.call(Word::constant(1), &[], 0);
     }
-    let entry = entry.finish();
-    let mut reader = ComponentBuilder::new(1, 0);
-    let address = reader.allocate_word();
-    let value = reader.allocate_word();
-    reader.read_once(address, &[value]);
-    let reader = reader.finish();
-    let p = Program {
-        version: rcs::PROTOCOL_VERSION,
-        entry: 0,
-        components: vec![entry.component, reader.component],
-    };
+    let mut reader = Builder::new(0);
+    let row = reader.advice("public row", &[], 2);
+    reader.receive(2, &row);
+    let program = dsl::Program::compile(0, vec![entry.finish(&[]), reader.finish(&[])]).unwrap();
     let s = Statement {
         counts: vec![1, 3],
         public_input: vec![],
@@ -94,54 +87,76 @@ fn read_once_inputs_non_power_of_two_counts_and_unknown_call_ids() {
         read_once: vec![vec![7], vec![11], vec![13]],
         log_inv_rate: 1,
     };
-    let key = verifier(&p);
-    let mut frames = vec![vec![], vec![]];
-    let mut args = entry.witness.allocate(&[]);
-    entry.witness.complete(&mut args);
-    frames[0].push(args);
-    for (i, v) in [7, 11, 13].into_iter().enumerate() {
-        let mut words = reader.witness.allocate(&[]);
-        words[address.0 as usize] = i as u64;
-        words[value.0 as usize] = v;
-        reader.witness.complete(&mut words);
-        frames[1].push(words);
-    }
-    let (h, w) = pack_frames(key.program(), &frames, vec![]).unwrap();
+    let run = |addresses: [usize; 3]| {
+        let mut addresses = addresses.into_iter();
+        program.run(0, &[], |_, site, _, _| {
+            assert_eq!(site, "public row");
+            let address = addresses.next().unwrap();
+            Ok(vec![address as u64, s.read_once[address][0]])
+        }).unwrap().frames
+    };
+
+    let key = verifier(&program.source);
+    let (h, w) = pack_frames(key.program(), &run([0, 1, 2]), vec![]).unwrap();
     let proof = key.prove(&s, &h, &w).unwrap();
     key.verify(&s, &h, &proof).unwrap();
-    let mut missing = p.clone();
+
+    let mut missing = program.source.clone();
     missing.components[0].left[0][1] = rcs::description::WordSource::Constant(u64::MAX);
     let wrong_key = verifier(&missing);
     let invalid = wrong_key.prove(&s, &h, &w).unwrap();
     assert!(wrong_key.verify(&s, &h, &invalid).is_err());
-    frames[1][1][address.0 as usize] = 0;
-    frames[1][1][value.0 as usize] = 7;
-    let (h, w) = pack_frames(key.program(), &frames, vec![]).unwrap();
-    let duplicate = key.prove(&s, &h, &w).unwrap();
-    assert!(key.verify(&s, &h, &duplicate).is_err());
+
+    let (duplicate_header, duplicate_words) =
+        pack_frames(key.program(), &run([0, 0, 2]), vec![]).unwrap();
+    let duplicate = key.prove(&s, &duplicate_header, &duplicate_words).unwrap();
+    assert!(key.verify(&s, &duplicate_header, &duplicate).is_err());
     let mut changed = s.clone();
     changed.read_once[0][0] ^= 1;
     assert!(key.verify(&changed, &h, &proof).is_err());
 }
 
+// A RAM state tuple is [1, address | (timestamp << 32), value].
+fn ram_state(b: &mut Builder, address: Word, time: Word) -> Word {
+    b.assert_unsigned(address, 32);
+    b.assert_unsigned(time, 32);
+    let high = b.rotate_left(time, 32);
+    b.xor(address, high)
+}
+
+fn ram_transition(
+    b: &mut Builder,
+    address: Word,
+    previous: Word,
+    time: Word,
+    read: Word,
+    write: Word,
+) {
+    let before = ram_state(b, address, previous);
+    let after = ram_state(b, address, time);
+    b.receive(1, &[before, read]);
+    b.send(1, &[after, write]);
+}
+
+fn assert_strict_time(b: &mut Builder, previous: Word, time: Word, slack: Word) {
+    let next = b.add32(previous, Word::constant(1));
+    b.assert_add32(next, slack, time);
+}
+
 #[test]
 fn spice_coupled_access_read_and_temporal_handoff() {
-    let mut builder = ComponentBuilder::new(0, 2);
-    let address = builder.allocate_bits(32);
-    let previous = builder.allocate_bits(32);
-    let read = builder.allocate_word();
-    let write = builder.allocate_word();
-    let t1 = builder.ram_access(Word(0).low32(), previous, address, &[read], &[write]);
-    let t2 = builder.ram_read(t1, t1, address, &[write]);
-    for i in 0..32 {
-        builder.assert_zero(t2.bit(i).xor(Word(1).low32().bit(i)));
-    }
-    let compiled = builder.finish();
-    let p = Program {
-        version: rcs::PROTOCOL_VERSION,
-        entry: 0,
-        components: vec![compiled.component],
-    };
+    let mut b = Builder::new(2);
+    let [token, end] = [b.input(0), b.input(1)];
+    let advice = b.advice("RAM access", &[], 5);
+    let [address, previous, read, write, slack] = advice.try_into().unwrap();
+    let t1 = b.add32(token, Word::constant(1));
+    assert_strict_time(&mut b, previous, t1, slack);
+    ram_transition(&mut b, address, previous, t1, read, write);
+    let t2 = b.add32(t1, Word::constant(1));
+    ram_transition(&mut b, address, t1, t2, write, write);
+    let difference = b.xor(t2, end);
+    b.assert_unsigned(difference, 0);
+    let program = dsl::Program::compile(0, vec![b.finish(&[])]).unwrap();
     let s = Statement {
         counts: vec![1],
         public_input: vec![0, 2],
@@ -150,14 +165,12 @@ fn spice_coupled_access_read_and_temporal_handoff() {
         read_once: vec![],
         log_inv_rate: 1,
     };
-    let mut words = compiled.witness.allocate(&s.public_input);
-    address.write(&mut words, 0);
-    previous.write(&mut words, 0);
-    words[read.0 as usize] = 7;
-    words[write.0 as usize] = 9;
-    compiled.witness.complete(&mut words);
-    let key = verifier(&p);
-    let (h, w) = pack_frames(key.program(), &[vec![words]], vec![2]).unwrap();
+    let frames = program.run(0, &s.public_input, |_, site, _, _| {
+        assert_eq!(site, "RAM access");
+        Ok(vec![0, 0, 7, 9, 0])
+    }).unwrap().frames;
+    let key = verifier(&program.source);
+    let (h, w) = pack_frames(key.program(), &frames, vec![2]).unwrap();
     let proof = key.prove(&s, &h, &w).unwrap();
     key.verify(&s, &h, &proof).unwrap();
     let mut wrong = s.clone();
@@ -167,20 +180,6 @@ fn spice_coupled_access_read_and_temporal_handoff() {
 
 #[test]
 fn isolated_ram_cycle_balances_the_multiset_but_fails_strict_time() {
-    let mut builder = ComponentBuilder::new(0, 2);
-    let address = builder.allocate_bits(32);
-    let previous = builder.allocate_bits(32);
-    let value = builder.allocate_word();
-    let end = builder.ram_read(Word(0).low32(), previous, address, &[value]);
-    for i in 0..32 {
-        builder.assert_zero(end.bit(i).xor(Word(1).low32().bit(i)));
-    }
-    let compiled = builder.finish();
-    let p = Program {
-        version: rcs::PROTOCOL_VERSION,
-        entry: 0,
-        components: vec![compiled.component],
-    };
     let s = Statement {
         counts: vec![1],
         public_input: vec![0, 1],
@@ -189,13 +188,26 @@ fn isolated_ram_cycle_balances_the_multiset_but_fails_strict_time() {
         read_once: vec![],
         log_inv_rate: 1,
     };
-    let key = verifier(&p);
-    let mut words = compiled.witness.allocate(&s.public_input);
-    address.write(&mut words, 0);
-    previous.write(&mut words, 1);
-    words[value.0 as usize] = 7;
-    compiled.witness.complete(&mut words);
-    let (h, w) = pack_frames(key.program(), &[vec![words]], vec![0]).unwrap();
-    let proof = key.prove(&s, &h, &w).unwrap();
-    assert!(key.verify(&s, &h, &proof).is_err());
+    for strict in [false, true] {
+        let mut b = Builder::new(2);
+        let [token, end] = [b.input(0), b.input(1)];
+        let advice = b.advice("RAM read", &[], 4);
+        let [address, previous, value, slack] = advice.try_into().unwrap();
+        let time = b.add32(token, Word::constant(1));
+        if strict {
+            assert_strict_time(&mut b, previous, time, slack);
+        }
+        let difference = b.xor(time, end);
+        b.assert_unsigned(difference, 0);
+        ram_transition(&mut b, address, previous, time, value, value);
+        let program = dsl::Program::compile(0, vec![b.finish(&[])]).unwrap();
+        let frames = program.run(0, &s.public_input, |_, site, _, _| {
+            assert_eq!(site, "RAM read");
+            Ok(vec![0, 1, 7, 0])
+        }).unwrap().frames;
+        let key = verifier(&program.source);
+        let (h, w) = pack_frames(key.program(), &frames, vec![0]).unwrap();
+        let proof = key.prove(&s, &h, &w).unwrap();
+        assert_eq!(key.verify(&s, &h, &proof).is_ok(), !strict);
+    }
 }

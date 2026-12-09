@@ -2,15 +2,15 @@
 //! selects the trace. The midpoint is the first trace's output and the
 //! second trace's input, at the same address in the committed bit view.
 use super::{
+    protocol::{Scalar, Transcript},
     round_matrix::{Projections, WireWeight},
     shape::{Channel, Entry, Shape, log},
     tiling::LocalPoint,
 };
 use crate::{
     E, Result,
-    error::require,
     programs::keccak::HALF_ROUNDS,
-    transcript::{ONE, ProofTranscript, ZERO, eq_kernel, grinding_bits, multilinear_eval},
+    transcript::grinding_bits,
     verifier::{
         rmfe::{self, active_weight},
         sumcheck,
@@ -56,7 +56,7 @@ pub(super) fn fixed_entries(id: usize) -> Vec<Entry> {
     entries
 }
 
-pub(super) type Opening = (LocalPoint, E);
+pub(super) type Opening<F = E> = (LocalPoint<F>, F);
 #[derive(Clone)]
 pub(super) struct RoundClaim<F, Weights = Vec<F>> {
     pub value: F,
@@ -64,70 +64,83 @@ pub(super) struct RoundClaim<F, Weights = Vec<F>> {
     pub point: Vec<F>,
     pub weights: Weights,
 }
-pub(super) struct Prefix {
-    pub output: Opening,
-    pub claim: RoundClaim<E, WireWeight>,
+pub(super) struct Prefix<F = E> {
+    pub output: Opening<F>,
+    pub claim: RoundClaim<F, WireWeight<F>>,
 }
-pub(super) fn challenge(
-    t: &mut ProofTranscript,
+pub(super) fn challenge<T: Transcript>(
+    t: &mut T,
     _: LayerAxis,
-    value: E,
-    equality: Option<E>,
-) -> Result<(E, E)> {
+    value: T::F,
+    equality: Option<T::F>,
+) -> Result<(T::F, T::F)> {
     let poly = t.sumcheck_round_poly(if equality.is_some() { 3 } else { 4 }, value, equality)?;
     let r = t.sample();
-    Ok((r, crate::transcript::poly_eval(&poly, r)))
+    Ok((r, T::F::poly_eval(&poly, r)))
 }
-pub(super) fn state_point(s: &Shape, y: &[E], wire: &[E], segment: E, end: bool) -> LocalPoint {
+pub(super) fn state_point<F: Scalar>(
+    s: &Shape,
+    y: &[F],
+    wire: &[F],
+    segment: F,
+    end: bool,
+) -> LocalPoint<F> {
     let (component, _) = s.keccak.unwrap();
     let mut a = wire.to_vec();
     // The end selects midpoint/output. The start selects input/midpoint.
     a.extend(if end {
-        [ZERO, segment]
+        [F::ZERO, segment]
     } else {
-        [ONE + segment, ZERO]
+        [F::ONE + segment, F::ZERO]
     });
-    a.resize(s.x(), ZERO);
+    a.resize(s.x(), F::ZERO);
     let mut y = y.to_vec();
-    y.resize(s.y(), ZERO);
+    y.resize(s.y(), F::ZERO);
     let z = (0..s.z())
-        .map(|i| if component >> i & 1 == 1 { ONE } else { ZERO })
+        .map(|i| {
+            if component >> i & 1 == 1 {
+                F::ONE
+            } else {
+                F::ZERO
+            }
+        })
         .collect();
     LocalPoint { a, y, z }
 }
 
 /// The fixed five-lane chi check from LeanVM. Iota is public and applies
 /// only to the live calls, using the constant of the selected half.
-fn round(
-    t: &mut ProofTranscript,
+fn round<T: Transcript>(
+    t: &mut T,
     count: usize,
     depth: usize,
-    claim: RoundClaim<E, WireWeight>,
-    projections: &mut Projections,
-    mut draw: impl FnMut(&mut ProofTranscript, LayerAxis, E, Option<E>) -> Result<(E, E)>,
-) -> Result<RoundClaim<E, WireWeight>> {
+    claim: RoundClaim<T::F, WireWeight<T::F>>,
+    projections: &mut Projections<T>,
+    mut draw: impl FnMut(&mut T, LayerAxis, T::F, Option<T::F>) -> Result<(T::F, T::F)>,
+) -> Result<RoundClaim<T::F, WireWeight<T::F>>> {
     let coeff = t.next_scalars(leanvm_verifier::keccak::PRODUCT_BITS)?;
     let h = claim.point[0];
     let active = active_weight(&claim.mu, &claim.point[1..], count);
-    require(
-        crate::transcript::dot(&rmfe::projection_weights(&claim.mu), &coeff)
-            + claim.weights.iota(depth, h) * active
-            == claim.value,
+    t.check_equal(
+        T::F::dot(&rmfe::projection_weights(&claim.mu), &coeff)
+            + claim.weights.iota(depth, h) * active,
+        claim.value,
         "Keccak chi projection",
     )?;
-    let nonce_at = t.scalars_read();
+    let nonce_at = projections.trace.as_ref().map(|rec| rec.position(t));
     t.grind_check(grinding_bits(rmfe::PROJECTION_DEGREE))?;
     let s = t.sample();
     let mu = rmfe::embedding_weights(s);
-    let kappa = (mu).into_iter().sum::<E>();
-    let mut value = crate::transcript::poly_eval(&coeff, s);
+    let kappa = mu.into_iter().sum::<T::F>();
+    let mut value = T::F::poly_eval(&coeff, s);
     let mut point = Vec::with_capacity(claim.point.len());
     let mut pack_messages = Vec::new();
     let mut wire_messages = Vec::new();
     for (i, &eq) in claim.point.iter().enumerate() {
         let (r, next) = draw(t, LayerAxis::Pack(i), value, Some(eq))?;
-        if let Some((stream, _)) = &projections.trace {
-            let end = t.scalars_read();
+        if let Some(rec) = &projections.trace {
+            let stream = rec.scalars;
+            let end = rec.position(t);
             pack_messages.push([stream[end - 2], stream[end - 1], r]);
         }
         point.push(r);
@@ -136,8 +149,9 @@ fn round(
     let mut local = Vec::with_capacity(11);
     for _ in 0..11 {
         let (r, next) = draw(t, LayerAxis::Local, value, None)?;
-        if let Some((stream, _)) = &projections.trace {
-            let end = t.scalars_read();
+        if let Some(rec) = &projections.trace {
+            let stream = rec.scalars;
+            let end = rec.position(t);
             wire_messages.push([stream[end - 3], stream[end - 2], stream[end - 1], r]);
         }
         local.push(r);
@@ -145,14 +159,15 @@ fn round(
     }
     let [u, v, w] = [t.next_scalar()?, t.next_scalar()?, t.next_scalar()?];
     let weight = projections.project(&claim.weights, &local)?;
-    require(
-        value == weight * (kappa * u + (kappa + v) * w),
+    t.check_equal(
+        value,
+        weight * (kappa * u + (kappa + v) * w),
         "Keccak chi terminal",
     )?;
     t.grind_check(grinding_bits(2))?;
     let beta = t.sample();
-    if let Some((stream, trace)) = &mut projections.trace {
-        trace.rounds.push(super::round_matrix::ChiTrace {
+    if let (Some(rec), Some(nonce_at)) = (&mut projections.trace, nonce_at) {
+        rec.output.rounds.push(super::trace::ChiTrace {
             count,
             value: claim.value,
             mu: claim.mu,
@@ -161,7 +176,7 @@ fn round(
             old_beta: claim.weights.beta,
             coeff,
             xi: s,
-            nonce: stream[nonce_at],
+            nonce: rec.scalars[nonce_at],
             pack_messages,
             wire_messages,
             operands: [u, v, w],
@@ -183,11 +198,11 @@ fn round(
     feature = "profile-verifier",
     tracing::instrument(name = "Verify Keccak prefix", skip_all)
 )]
-pub(super) fn read(
-    t: &mut ProofTranscript,
+pub(super) fn read<T: Transcript>(
+    t: &mut T,
     s: &Shape,
-    projections: &mut Projections,
-) -> Result<Option<Prefix>> {
+    projections: &mut Projections<T>,
+) -> Result<Option<Prefix<T::F>>> {
     let Some((_, n)) = s.keccak else {
         return Ok(None);
     };
@@ -200,8 +215,8 @@ pub(super) fn read(
         t.next_scalar()?,
     );
     let (lo, hi) = instance.split_at(y.min(4));
-    let mut mu = [ZERO; 16];
-    mu[..1 << lo.len()].copy_from_slice(&eq_kernel(lo));
+    let mut mu = [T::F::ZERO; 16];
+    mu[..1 << lo.len()].copy_from_slice(&T::F::eq_kernel(lo));
     let mut claim = RoundClaim {
         value: output.1,
         mu,
@@ -219,25 +234,26 @@ pub(super) fn read(
 
 /// The base round contributes its packed polynomial messages to the common
 /// challenge schedule. Its transpose leaves a claim directly on input/midpoint.
-pub(super) fn base(
-    t: &mut ProofTranscript,
+pub(super) fn base<T: Transcript>(
+    t: &mut T,
     s: &Shape,
-    prefix: Prefix,
-    projections: &mut Projections,
-    challenge: impl FnMut(&mut ProofTranscript, LayerAxis, E, Option<E>) -> Result<(E, E)>,
-) -> Result<[Opening; 2]> {
+    prefix: Prefix<T::F>,
+    projections: &mut Projections<T>,
+    challenge: impl FnMut(&mut T, LayerAxis, T::F, Option<T::F>) -> Result<(T::F, T::F)>,
+) -> Result<[Opening<T::F>; 2]> {
     let (_, n) = s.keccak.unwrap();
     let claim = round(t, n, 0, prefix.claim, projections, challenge)?;
     let low = log(n as u64).min(4);
-    let stream_begin = t.scalars_read();
+    let stream_begin = projections.trace.as_ref().map(|rec| rec.position(t));
     let check = sumcheck::verify(t, claim.value, low + 11, 2)?;
     let (lo, wire) = check.point.split_at(low);
     let value = t.next_scalar()?;
-    let weight =
-        multilinear_eval(&claim.mu[..1 << low], lo)? * projections.project(&claim.weights, wire)?;
-    require(check.value == weight * value, "Keccak input and midpoint")?;
-    if let Some((stream, trace)) = &mut projections.trace {
-        trace.endpoint = Some(super::round_matrix::EndpointTrace {
+    let weight = T::F::multilinear_eval(&claim.mu[..1 << low], lo)?
+        * projections.project(&claim.weights, wire)?;
+    t.check_equal(check.value, weight * value, "Keccak input and midpoint")?;
+    if let (Some(rec), Some(stream_begin)) = (&mut projections.trace, stream_begin) {
+        let stream = rec.scalars;
+        rec.output.endpoint = Some(super::trace::EndpointTrace {
             value: claim.value,
             mu: claim.mu,
             pack: claim.point.clone(),

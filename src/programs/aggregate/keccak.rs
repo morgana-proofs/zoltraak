@@ -355,7 +355,7 @@ impl Layers {
 }
 
 #[cfg(feature = "prover")]
-pub(super) fn native_tape(round: &crate::verifier::round_matrix::ChiTrace, m: usize) -> Vec<E> {
+pub(super) fn native_tape(round: &crate::verifier::trace::ChiTrace, m: usize) -> Vec<E> {
     use crate::transcript::ZERO;
     let mut co = round.pack_messages.clone();
     co.resize(m, [ZERO; 3]);
@@ -375,7 +375,7 @@ impl Layers {
         &self,
         out: &mut [Vec<Vec<u64>>],
         ordinal: usize,
-        t: &crate::verifier::round_matrix::ChildTrace,
+        t: &crate::verifier::trace::ChildTrace,
         claims: &[crate::verifier::RoundMatrixClaim],
     ) -> crate::Result<()> {
         use crate::{Error, transcript::ZERO};

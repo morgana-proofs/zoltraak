@@ -1,10 +1,13 @@
 //! Admissible interval selectors and the compact-word to component copy matrix.
+use super::{
+    protocol::Scalar,
+    shape::{Shape, Tile, offset},
+};
 #[cfg(feature = "prover")]
 use super::shape::View;
-use super::shape::{Shape, Tile, offset};
 use crate::{
     E,
-    transcript::{ONE, eq_index, prefix_weight},
+    transcript::{eq_index, prefix_weight},
 };
 
 /// Multilinear extension of the polynomial-basis coefficient at bit index k.
@@ -12,26 +15,26 @@ use crate::{
 pub(crate) const fn basis_power(i: usize) -> u64 {
     1u64 << (1 << i)
 }
-pub(crate) fn word_basis(low: &[E]) -> E {
+pub(crate) fn word_basis<F: Scalar>(low: &[F]) -> F {
     debug_assert_eq!(low.len(), 6);
-    low.iter().enumerate().fold(ONE, |w, (i, &r)| {
-        w * (ONE + r * E::new(basis_power(i) ^ 1, 0))
+    low.iter().enumerate().fold(F::ONE, |w, (i, &r)| {
+        w * (F::ONE + r * F::constant(E::new(basis_power(i) ^ 1, 0)))
     })
 }
 /// One equality tree per chunk. Its level for a suffix of length k starts at 2^k−1.
-pub(super) struct Suffix {
+pub(super) struct Suffix<F = E> {
     width: usize,
     chunk: usize,
-    trees: Vec<Vec<E>>,
+    trees: Vec<Vec<F>>,
 }
-impl Suffix {
-    pub(super) fn new(point: &[E], chunk: usize) -> Self {
+impl<F: Scalar> Suffix<F> {
+    pub(super) fn new(point: &[F], chunk: usize) -> Self {
         let chunk = chunk.min(12);
         let trees = point
             .chunks(chunk)
             .map(|coordinates| {
                 let mut tree = Vec::with_capacity((2 << coordinates.len()) - 1);
-                tree.push(ONE);
+                tree.push(F::ONE);
                 for (i, &r) in coordinates.iter().rev().enumerate() {
                     let level = 1 << i;
                     for v in 0..level {
@@ -49,11 +52,11 @@ impl Suffix {
             trees,
         }
     }
-    pub(super) fn fixed(&self, offset: u64, free: usize) -> E {
+    pub(super) fn fixed(&self, offset: u64, free: usize) -> F {
         if free == self.width {
-            return ONE;
+            return F::ONE;
         }
-        let mut out = ONE;
+        let mut out = F::ONE;
         for j in free / self.chunk..self.trees.len() {
             let start = free.max(j * self.chunk);
             let end = self.width.min((j + 1) * self.chunk);
@@ -69,21 +72,21 @@ impl Suffix {
         out
     }
 }
-fn matched(a: &[E], b: &[E]) -> Vec<E> {
+fn matched<F: Scalar>(a: &[F], b: &[F]) -> Vec<F> {
     let mut out = Vec::with_capacity(a.len().min(b.len()) + 1);
-    out.push(ONE);
+    out.push(F::ONE);
     for (&x, &y) in a.iter().zip(b) {
-        out.push(*out.last().unwrap() * (ONE + x + y));
+        out.push(*out.last().unwrap() * (F::ONE + x + y));
     }
     out
 }
-pub(super) struct LocalPoint {
-    pub a: Vec<E>,
-    pub y: Vec<E>,
-    pub z: Vec<E>,
+pub(super) struct LocalPoint<F = E> {
+    pub a: Vec<F>,
+    pub y: Vec<F>,
+    pub z: Vec<F>,
 }
-impl LocalPoint {
-    pub fn from_rounds(mut p: Vec<E>, a: usize, y: usize) -> Self {
+impl<F> LocalPoint<F> {
+    pub fn from_rounds(mut p: Vec<F>, a: usize, y: usize) -> Self {
         let z = p.split_off(a + y);
         let y = p.split_off(a);
         Self { a: p, y, z }
@@ -99,7 +102,7 @@ impl Shape<'_> {
         tile.local.offset < self.program.components[tile.component as usize].bit_end(self.x())
     }
 
-    pub(super) fn support(&self, y: &[E], z: &[E]) -> E {
+    pub(super) fn support<F: Scalar>(&self, y: &[F], z: &[F]) -> F {
         let zz = Suffix::new(z, self.chunk());
         self.statement
             .counts
@@ -107,13 +110,13 @@ impl Shape<'_> {
             .enumerate()
             .filter(|(_, n)| **n != 0)
             .map(|(i, &n)| zz.fixed(i as u64, 0) * prefix_weight(y, n as usize))
-            .sum::<E>()
+            .sum::<F>()
     }
     #[cfg_attr(
         feature = "profile-verifier",
         tracing::instrument(name = "Evaluate tiling matrix", skip_all)
     )]
-    pub(super) fn initial(&self, r: &LocalPoint, s: &[E], bits_only: bool) -> E {
+    pub(super) fn initial<F: Scalar>(&self, r: &LocalPoint<F>, s: &[F], bits_only: bool) -> F {
         let (x, y, z, src) = (
             Suffix::new(&r.a, self.chunk()),
             Suffix::new(&r.y, self.chunk()),
@@ -144,9 +147,9 @@ impl Shape<'_> {
                     * src.fixed(t.source_offset, shift + a + b)
                     * prefix)
             })
-            .sum::<E>()
+            .sum::<F>()
     }
-    pub(super) fn active_slots(&self, slot: &[E], y: &[E], z: &[E], side: usize) -> E {
+    pub(super) fn active_slots<F: Scalar>(&self, slot: &[F], y: &[F], z: &[F], side: usize) -> F {
         self.program
             .components
             .iter()
@@ -158,7 +161,7 @@ impl Shape<'_> {
                     * prefix_weight(y, n as usize)
                     * prefix_weight(slot, c.slots[side] as usize)
             })
-            .sum::<E>()
+            .sum::<F>()
     }
 }
 

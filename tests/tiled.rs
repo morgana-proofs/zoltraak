@@ -13,7 +13,10 @@ fn st(n: Vec<u32>, public_input: Vec<u64>) -> Statement {
         log_inv_rate: 1,
     }
 }
-fn permutation(backend: BooleanBackend, damaged: bool) {
+fn keccak_instance(
+    backend: BooleanBackend,
+    damaged: bool,
+) -> (verifier::Verifier, Statement, verifier::Header, Vec<u64>) {
     let k = rcs::programs::keccak::callable_permutation(0);
     let program = rcs::Program {
         version: rcs::PROTOCOL_VERSION,
@@ -37,7 +40,16 @@ fn permutation(backend: BooleanBackend, damaged: bool) {
     let statement = st(vec![1], [input, output].concat());
     let (header, words) = pack_frames(&p, &[vec![[output, input].concat()]], vec![]).unwrap();
     assert_eq!(words.len(), 75);
-    let verifier = verifier::Verifier::new(p).unwrap();
+    (
+        verifier::Verifier::new(p).unwrap(),
+        statement,
+        header,
+        words,
+    )
+}
+
+fn permutation(backend: BooleanBackend, damaged: bool) {
+    let (verifier, statement, header, words) = keccak_instance(backend, damaged);
     let proof = verifier.prove(&statement, &header, &words).unwrap();
     let decision = verifier.verify(&statement, &header, &proof);
     if damaged {
@@ -322,8 +334,7 @@ fn overlapping_tiles_add_in_each_view_of_the_shared_opening() {
     key.verify(&st, &header, &restored).unwrap();
 }
 
-#[test]
-fn initial_support_includes_affine_only_components() {
+fn affine_only() -> (verifier::Verifier, Statement, verifier::Header) {
     use verifier::{Channel, Component, Entry, Program, View};
     let p = Program {
         profile: Profile::default(),
@@ -352,7 +363,12 @@ fn initial_support_includes_affine_only_components() {
         tiles: vec![],
         final_times: vec![],
     };
-    let v = verifier::Verifier::new(p).unwrap();
+    (verifier::Verifier::new(p).unwrap(), s, h)
+}
+
+#[test]
+fn initial_support_includes_affine_only_components() {
+    let (v, s, h) = affine_only();
     let proof = v.prove(&s, &h, &[]).unwrap();
     v.verify(&s, &h, &proof).unwrap();
     let mut extra = proof.clone();
@@ -504,3 +520,6 @@ fn subword_tile_binds_a_single_bit_inside_a_committed_word() {
     let wrong = v.prove(&s, &h, &[1 << 36]).unwrap();
     assert!(v.verify(&s, &h, &wrong).is_err());
 }
+
+#[path = "tiled/extraction.rs"]
+mod extraction;

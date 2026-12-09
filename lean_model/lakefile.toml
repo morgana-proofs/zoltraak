@@ -1,0 +1,42 @@
+name = "rcs_model"
+defaultTargets = ["RCSModel"]
+
+[[require]]
+name = "statement"
+git = "https://github.com/morgana-proofs/leanVM"
+rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314"
+subDir = "formal/Statement"
+
+# Match the shared dependencies of leanVM's formal/lean_vm project.
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+git = "https://github.com/leanprover-community/mathlib4"
+rev = "v4.36.0"
+
+[[require]]
+name = "CompPoly"
+git = "https://github.com/Verified-zkEVM/CompPoly"
+rev = "afb9b1363984a70f10e24bd597f6ff40ebc8afbb"
+
+[[require]]
+name = "Arklib"
+git = "https://github.com/Verified-zkEVM/ArkLib.git"
+rev = "608f550b89b881cc1c9c6c32825fcc61b53c96ab"
+
+[[require]]
+name = "VCVio"
+git = "https://github.com/Verified-zkEVM/VCVio"
+rev = "de1c84d6a948a3f7f6b379d94dd4358904188b34"
+
+[[require]]
+name = "PolyFun"
+git = "https://github.com/Verified-zkEVM/PolyFun"
+rev = "7f64d8b21a0e52d5f84b1a9477e9e65e44edf429"
+
+[[lean_lib]]
+name = "RCSModel"
+
+[[lean_exe]]
+name = "verify-extracted"
+root = "Verify"

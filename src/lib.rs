@@ -1,10 +1,8 @@
 //! Tiled recursive constraint systems with one packed-word WHIR commitment.
 extern crate self as rcs;
 
-pub mod compiler;
 pub mod description;
 pub mod dsl;
-pub use dsl::typed as dsl2;
 pub mod error;
 #[cfg(feature = "prover")]
 mod kernels;

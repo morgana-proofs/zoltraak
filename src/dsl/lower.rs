@@ -3,7 +3,7 @@
 use super::{Checks, Definition, Kernel, Source, Word};
 use crate::{
     Component, E, Result,
-    compiler::field::Expr,
+    dsl::field::Expr,
     description::{
         AffineBit, FieldAffine, FieldRow, Layer, Relation, Tuple, WordSource,
         projection::Projection,

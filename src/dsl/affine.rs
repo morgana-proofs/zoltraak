@@ -1,7 +1,7 @@
 //! Native field rows with affine operands. Each limb is a sparse linear form
 //! over packed base words. Base-field products require a single output column.
 use super::{Builder, Instruction, Word};
-use crate::{E, compiler::field::Expr, description::FieldAffine};
+use crate::{E, dsl::field::Expr, description::FieldAffine};
 use std::ops::Range;
 
 pub(super) enum Op {

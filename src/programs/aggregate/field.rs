@@ -1,7 +1,7 @@
 //! Field and word operations shared by the recursive protocol definitions.
 mod assembly;
 use crate::dsl::typed::PackedWords;
-pub(super) use crate::compiler::field::Expr;
+pub(super) use crate::dsl::field::Expr;
 use crate::{
     E,
     description::{Tuple, WordSource},

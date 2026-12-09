@@ -23,6 +23,7 @@
 //! definition supplies its own ports. Its returned words are available to the coordinator.
 pub(crate) mod affine;
 mod execute;
+pub(crate) mod field;
 mod lower;
 mod program;
 mod native;
@@ -32,7 +33,7 @@ pub mod typed;
 pub(crate) use rust::rust_recursive_witness;
 mod witness_graph;
 
-use crate::compiler::field::Expr;
+use field::Expr;
 use crate::description::{AffineBit, FieldRow, Layer, WordSource};
 use crate::{E, K};
 pub use execute::{Continuation, Finished, Request, Stage};

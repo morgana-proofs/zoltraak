@@ -2,7 +2,7 @@
 
 use std::{array, io, marker::PhantomData};
 
-use crate::{E, Error, compiler::field::Expr, description::Relation, dsl};
+use crate::{E, Error, dsl::field::Expr, description::Relation, dsl};
 
 use super::{
     Advice, BuiltComponent, CircuitConfig, Component, ComponentBuilder, RcsBuilder, WitnessGenerator,

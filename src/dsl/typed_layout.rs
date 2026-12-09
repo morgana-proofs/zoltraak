@@ -5,7 +5,7 @@
 use super::{Cell, ComponentBuilder, FieldExpr, Scope, Word, raw_words};
 use crate::{
     E,
-    compiler::field::Expr,
+    dsl::field::Expr,
     description::{Tuple, WordSource},
     dsl,
 };

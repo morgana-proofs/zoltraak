@@ -12,6 +12,34 @@ pub struct AffineBit {
     pub terms: Vec<u32>,
 }
 
+impl AffineBit {
+    pub fn wire(i: u32) -> Self {
+        Self {
+            constant: false,
+            terms: vec![i],
+        }
+    }
+    pub fn constant(value: bool) -> Self {
+        Self {
+            constant: value,
+            terms: Vec::new(),
+        }
+    }
+    pub fn xor(mut self, other: Self) -> Self {
+        self.constant ^= other.constant;
+        for term in other.terms {
+            match self.terms.iter().position(|&i| i == term) {
+                Some(i) => {
+                    self.terms.swap_remove(i);
+                }
+                None => self.terms.push(term),
+            }
+        }
+        self.terms.sort_unstable();
+        self
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Layer {

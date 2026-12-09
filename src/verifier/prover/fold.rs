@@ -11,7 +11,7 @@ use self::{
 };
 use super::*;
 use crate::verifier::{
-    Accumulator, FoldChild, TemplateClaim,
+    FoldChild,
     round_matrix::{MATRIX_BITS, WIRE_BITS},
 };
 pub(in crate::verifier) use matrix::FoldMatrices;
@@ -104,33 +104,11 @@ impl Verifier {
     fn prepared_fold(&self) -> &FoldMatrices {
         self.fold_matrices.get_or_init(|| FoldMatrices::new(self))
     }
-    pub fn prove_fold(&self, inherited: &[Accumulator], fresh: &[TemplateClaim]) -> Result<Proof> {
-        let mut ps = ProverState::new(self.id.words(), self.fold_digest(inherited, fresh)?.words());
-        let weights = ps.sample_vec(inherited.len() + fresh.len());
-        let p = self.program();
-        let matrix = self.prepared_fold().tensor(p, !fresh.is_empty());
-        let terms = inherited
-            .iter()
-            .zip(&weights)
-            .map(|(q, &w)| Functional::inherited(matrix, p, q, w))
-            .chain(
-                fresh
-                    .iter()
-                    .zip(&weights[inherited.len()..])
-                    .map(|(q, &w)| Functional::fresh(matrix, p, q, w)),
-            )
-            .collect();
-        Ok(sumcheck(
-            ps,
-            vec![MatrixProduct::new(matrix, terms)],
-            p.tensor_dimension(),
-        ))
-    }
     pub fn prove_child_fold(&self, children: &[FoldChild]) -> Result<Proof> {
         let mut ps = ProverState::new(self.id.words(), self.node_fold_digest(children)?.words());
         let p = self.program();
         let prepared = self.prepared_fold();
-        let t = prepared.tensor(p, true);
+        let t = prepared.tensor(p);
         let k = Matrix::Keccak(&prepared.wires);
         let mut tensor = Vec::new();
         let mut keccak = Vec::new();

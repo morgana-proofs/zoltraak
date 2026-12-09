@@ -263,26 +263,13 @@ fn mixed_views_batched_rounds_and_accumulation() {
         let children = [verifier::FoldChild {
             inherited: v.empty_matrix_pair().unwrap(),
             fresh: verifier::ChildObligations {
-                tensor: q.clone(),
+                tensor: q,
                 keccak: vec![],
             },
         }];
         let joint = v.prove_child_fold(&children).unwrap();
         v.decide_pair(&v.fold_children(&children, &joint).unwrap())
             .unwrap();
-        let f = v.prove_fold(&[], std::slice::from_ref(&q)).unwrap();
-        let acc = v.fold(&[], std::slice::from_ref(&q), &f).unwrap();
-        v.decide_accumulator(&acc).unwrap();
-        let f = v
-            .prove_fold(std::slice::from_ref(&acc), std::slice::from_ref(&q))
-            .unwrap();
-        let a = v
-            .fold(std::slice::from_ref(&acc), std::slice::from_ref(&q), &f)
-            .unwrap();
-        v.decide_accumulator(&a).unwrap();
-        let mut wrong = acc;
-        wrong.value += rcs::transcript::ONE;
-        assert!(v.fold(&[wrong], &[q], &f).is_err());
         let mut wrong = st.clone();
         wrong.public_input[0] ^= 1;
         let bad = v.prove(&wrong, &h, &w).unwrap();

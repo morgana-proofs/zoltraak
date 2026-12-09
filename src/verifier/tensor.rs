@@ -4,10 +4,9 @@ use super::{
     shape::{CHANNELS, Program, ensure},
 };
 use crate::{
-    Digest, E, Proof, Result,
+    Digest, E, Result,
     error::require,
-    transcript::{ONE, ProofTranscript, ZERO, eq_eval, eq_index},
-    verifier::sumcheck,
+    transcript::{ONE, ZERO, eq_eval, eq_index},
 };
 
 /// Local operand weights. Tuple coordinates occupy the low word bits of a,
@@ -168,86 +167,5 @@ impl Verifier {
             .map(|(c, v)| eq_index(z, c) * crate::transcript::dot(&op, v))
             .sum::<E>();
         require(value == q.value, "tiled accumulator decision")
-    }
-    /// One degree-two sumcheck for all inherited points and fresh functionals.
-    pub fn fold(
-        &self,
-        inherited: &[Accumulator],
-        fresh: &[TemplateClaim],
-        proof: &Proof,
-    ) -> Result<Accumulator> {
-        let dim = self.program.tensor_dimension();
-        let digest = self.fold_digest(inherited, fresh)?;
-        let mut t = ProofTranscript::new(proof, self.id, digest, true);
-        let weights = t.samples(inherited.len() + fresh.len());
-        let target = inherited
-            .iter()
-            .map(|q| q.value)
-            .chain(fresh.iter().map(|q| q.value))
-            .zip(&weights)
-            .map(|(q, &w)| q * w)
-            .sum::<E>();
-        let terminal = sumcheck::verify(&mut t, target, dim, 2)?;
-        let value = t.next_scalar()?;
-        let point = terminal.point;
-        let h = inherited
-            .iter()
-            .map(|q| eq_eval(&q.point, &point))
-            .chain(fresh.iter().map(|q| q.weight(&self.program, &point)))
-            .zip(weights)
-            .map(|(x, w)| x * w)
-            .sum::<E>();
-        require(terminal.value == h * value, "tiled accumulator sumcheck")?;
-        t.finish()?;
-        Ok(Accumulator {
-            program_id: self.id,
-            point,
-            value,
-        })
-    }
-    pub(super) fn fold_digest(
-        &self,
-        old: &[Accumulator],
-        fresh: &[TemplateClaim],
-    ) -> Result<Digest> {
-        ensure(
-            !old.is_empty() || !fresh.is_empty(),
-            "empty tiled accumulation",
-        )?;
-        let mut bytes = b"Morglir/tiled-RCS/0.2/fold\0".to_vec();
-        bytes.extend((old.len() as u64).to_le_bytes());
-        bytes.extend((fresh.len() as u64).to_le_bytes());
-        let mut fields = |v: &[E]| {
-            bytes.extend((v.len() as u64).to_le_bytes());
-            for x in v {
-                bytes.extend(x.c0.to_le_bytes());
-                bytes.extend(x.c1.to_le_bytes());
-            }
-        };
-        for q in old {
-            ensure(
-                q.program_id == self.id && q.point.len() == self.program.tensor_dimension(),
-                "tiled inherited accumulator",
-            )?;
-            fields(&q.point);
-            fields(&[q.value]);
-        }
-        for q in fresh {
-            ensure(q.identity == self.id, "tiled fresh accumulator")?;
-            for v in [
-                &q.operands.native,
-                &q.operands.boolean,
-                &q.operands.slot,
-                &q.operands.gamma,
-                &q.u,
-                &q.z0,
-                &q.z,
-            ] {
-                fields(v);
-            }
-            fields(&q.operands.scales);
-            fields(&[q.value]);
-        }
-        Ok(Digest(keccak256::hash(&bytes)))
     }
 }

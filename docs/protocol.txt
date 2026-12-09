@@ -48,6 +48,6 @@ Verification order
      Matrix-fold proofs contain only transcript scalars.
 
 Verifier::verify checks the proof and evaluates the tensor claim.
-Verifier::verify_core returns that obligation. The generic prove_fold, fold
-and decide_accumulator operations support batching tensor obligations for
-the same fixed program.
+Verifier::verify_core returns that tensor obligation. Recursive aggregation
+uses prove_child_fold and fold_children to reduce tensor and Keccak claims
+together, and decide_pair to check the resulting openings.

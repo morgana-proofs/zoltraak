@@ -1,6 +1,6 @@
 //! Prepared matrix-vector products on the live row and column coordinates.
 use super::super::{F64, F128, Program, Verifier, native};
-use super::axis::{self, Axis, BLOCK_BITS};
+use super::axis::{self, Axis};
 use crate::verifier::{keccak::BITS, round_matrix::WIRE_BITS};
 use std::{collections::HashMap, sync::OnceLock};
 
@@ -52,7 +52,6 @@ pub(in crate::verifier) struct FoldMatrices {
     transpose: SparseRows,
     row_indices: Vec<u128>,
     rows: OnceLock<Axis>,
-    wide_word_rows: OnceLock<Axis>,
     columns: Axis,
     pub(super) wires: Axis,
 }
@@ -89,27 +88,16 @@ impl FoldMatrices {
             transpose,
             row_indices,
             rows: OnceLock::new(),
-            wide_word_rows: OnceLock::new(),
             columns: Axis::new(col_indices, &axis::widths(source_bits + p.z())),
             wires: Axis::new((0..BITS as u128).collect(), &[6, WIRE_BITS - 6]),
         }
     }
-    pub(super) fn tensor(&self, p: &Program, fresh: bool) -> Matrix<'_> {
+    pub(super) fn tensor(&self, p: &Program) -> Matrix<'_> {
         let a = usize::from(p.output_bits);
         // Independent gamma coefficients form one arbitrary dense table. Keep
-        // its word bits together. Point-only folds can always use small blocks.
-        let wide = fresh && p.words() > BLOCK_BITS;
-        let cache = if wide {
-            &self.wide_word_rows
-        } else {
-            &self.rows
-        };
-        let rows = cache.get_or_init(|| {
-            let first = axis::widths(a)[0].max(if wide {
-                p.words()
-            } else {
-                p.words().min(BLOCK_BITS)
-            });
+        // its word bits together.
+        let rows = self.rows.get_or_init(|| {
+            let first = axis::widths(a)[0].max(p.words());
             let mut widths = vec![3, first];
             widths.extend(axis::widths(a - first));
             Axis::new(self.row_indices.clone(), &widths)

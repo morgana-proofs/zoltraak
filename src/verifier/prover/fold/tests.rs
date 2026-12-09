@@ -1,6 +1,9 @@
 use super::*;
 use crate::transcript::{ONE, ZERO, eq_eval};
-use crate::verifier::{Channel, Component, Entry, Profile, View, tensor::Operands};
+use crate::verifier::{
+    Accumulator, Channel, ChildObligations, Component, Entry, Profile, TemplateClaim, View,
+    tensor::Operands,
+};
 
 // The whole tensor would need 2^69 cells. Its sparse support has holes on
 // both axes, an affine column, repeated entries and extension coefficients.
@@ -87,10 +90,19 @@ fn sparse_wide_axes_and_independent_tuple_words() {
         value: ZERO,
     };
     q.value = sum(&|x| q.weight(key.program(), x));
-    for fresh in [&[][..], std::slice::from_ref(&q)] {
-        let old = std::slice::from_ref(&old);
-        let proof = key.prove_fold(old, fresh).unwrap();
-        let opening = key.fold(old, fresh, &proof).unwrap();
-        assert_eq!(opening.value, sum(&|x| eq_eval(&opening.point, x)));
-    }
+    let mut inherited = key.empty_matrix_pair().unwrap();
+    inherited.tensor = old;
+    let mut children = [FoldChild {
+        inherited,
+        fresh: ChildObligations {
+            tensor: q,
+            keccak: vec![],
+        },
+    }];
+    let proof = key.prove_child_fold(&children).unwrap();
+    let opening = key.fold_children(&children, &proof).unwrap();
+    assert_eq!(opening.tensor.value, sum(&|x| eq_eval(&opening.tensor.point, x)));
+    key.decide_pair(&opening).unwrap();
+    children[0].inherited.tensor.value += ONE;
+    assert!(key.fold_children(&children, &proof).is_err());
 }

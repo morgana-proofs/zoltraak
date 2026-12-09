@@ -1,17 +1,14 @@
 //! Batched final product layer and native/Boolean sumchecks. In each shared
 //! coordinate every active polynomial is fixed before a challenge is drawn.
 use super::{
+    protocol::{Scalar, Transcript},
     shape::{BooleanBackend, Shape},
     tensor::Operands,
     tiling::LocalPoint,
 };
 use crate::{
     E, Result,
-    error::require,
-    transcript::{
-        ONE, ProofTranscript, ZERO, dot, eq_eval, eq_kernel, grinding_bits, multilinear_eval,
-        poly_eval,
-    },
+    transcript::grinding_bits,
     verifier::{product, rmfe},
 };
 use leanvm_verifier::keccak::PRODUCT_BITS;
@@ -35,14 +32,14 @@ pub(super) fn fingerprint_degree(s: &Shape) -> u128 {
         .unwrap()
 }
 /// The two children of the final product gate vary along a private slot bit.
-struct Frontier {
-    point: Vec<E>,
-    beta: E,
-    gamma: Vec<E>,
-    mix: E,
-    value: E,
+struct Frontier<F> {
+    point: Vec<F>,
+    beta: F,
+    gamma: Vec<F>,
+    mix: F,
+    value: F,
 }
-fn frontier(t: &mut ProofTranscript, s: &Shape) -> Result<Frontier> {
+fn frontier<T: Transcript>(t: &mut T, s: &Shape) -> Result<Frontier<T::F>> {
     t.grind_check(grinding_bits(fingerprint_degree(s)))?;
     let gamma = t.samples(s.program.tuple_words as usize);
     let beta = t.sample();
@@ -54,8 +51,9 @@ fn frontier(t: &mut ProofTranscript, s: &Shape) -> Result<Frontier> {
         &gamma,
         beta,
     );
-    require(
-        roots[0] * external[0] == roots[1] * external[1],
+    t.check_equal(
+        roots[0] * external[0],
+        roots[1] * external[1],
         "tiled permutation boundary",
     )?;
     let parents = product::verify_tree(t, s.y() + s.z() + s.slot_bits.saturating_sub(1), roots)?;
@@ -105,17 +103,17 @@ impl<F> Schedule<F> {
         }
     }
 }
-fn polynomial(t: &mut ProofTranscript, claim: E, degree: usize) -> Result<Vec<E>> {
+fn polynomial<T: Transcript>(t: &mut T, claim: T::F, degree: usize) -> Result<Vec<T::F>> {
     let c = t.next_scalar()?;
     let tail = t.next_scalars(degree - 1)?;
-    Ok([vec![c, claim + tail.iter().copied().sum::<E>()], tail].concat())
+    Ok([vec![c, claim + tail.iter().copied().sum::<T::F>()], tail].concat())
 }
-fn shared(
-    t: &mut ProofTranscript,
+fn shared<T: Transcript>(
+    t: &mut T,
     n: usize,
-    values: &mut [E; 3],
+    values: &mut [T::F; 3],
     degrees: [usize; 3],
-) -> Result<Vec<E>> {
+) -> Result<Vec<T::F>> {
     let mut point = Vec::with_capacity(n);
     for _ in 0..n {
         let polys = [
@@ -127,21 +125,21 @@ fn shared(
         let r = t.sample();
         point.push(r);
         for (p, v) in polys.iter().zip(&mut *values) {
-            *v = poly_eval(p, r);
+            *v = T::F::poly_eval(p, r);
         }
     }
     Ok(point)
 }
-struct Common {
-    schedule: Schedule<E>,
-    claims: [E; 3],
+struct Common<F> {
+    schedule: Schedule<F>,
+    claims: [F; 3],
 }
-impl Common {
-    fn round(
+impl<F: Scalar> Common<F> {
+    fn round<T: Transcript<F = F>>(
         &mut self,
-        t: &mut ProofTranscript,
-        k: Option<(crate::verifier::keccak::LayerAxis, E, Option<E>)>,
-    ) -> Result<(E, E)> {
+        t: &mut T,
+        k: Option<(crate::verifier::keccak::LayerAxis, F, Option<F>)>,
+    ) -> Result<(F, F)> {
         let active = self.schedule.active();
         let mut polys = [vec![], vec![], vec![]];
         for i in 0..3 {
@@ -153,23 +151,23 @@ impl Common {
             super::keccak::challenge(t, axis, claim, eq)?
         } else {
             t.grind_check(grinding_bits(3))?;
-            (t.sample(), ZERO)
+            (t.sample(), T::F::ZERO)
         };
         for i in 0..3 {
             if active[i] {
-                self.claims[i] = poly_eval(&polys[i], r);
+                self.claims[i] = T::F::poly_eval(&polys[i], r);
             }
         }
         self.schedule.push(r);
         Ok((r, value))
     }
-    fn with_keccak(
+    fn with_keccak<T: Transcript<F = F>>(
         &mut self,
-        t: &mut ProofTranscript,
+        t: &mut T,
         axis: crate::verifier::keccak::LayerAxis,
-        claim: E,
-        eq: Option<E>,
-    ) -> Result<(E, E)> {
+        claim: F,
+        eq: Option<F>,
+    ) -> Result<(F, F)> {
         use crate::verifier::keccak::LayerAxis;
         if matches!(axis, LayerAxis::Pack(0)) {
             return super::keccak::challenge(t, axis, claim, eq);
@@ -182,53 +180,55 @@ impl Common {
         self.round(t, Some((axis, claim, eq)))
     }
 }
-fn abc(t: &mut ProofTranscript, c: E, eq: E, k: E) -> Result<[E; 3]> {
+fn abc<T: Transcript>(t: &mut T, c: T::F, eq: T::F, k: T::F) -> Result<[T::F; 3]> {
     let v = [t.next_scalar()?, t.next_scalar()?, t.next_scalar()?];
-    require(
-        c == eq * (v[0] * v[1] + k * v[2]),
-        "tiled quadratic terminal",
-    )?;
+    t.check_equal(c, eq * (v[0] * v[1] + k * v[2]), "tiled quadratic terminal")?;
     Ok(v)
 }
-pub(super) struct Reduction {
-    pub operands: Operands,
-    pub y: Vec<E>,
-    pub z0: Vec<E>,
-    pub value: E,
-    pub endpoints: Option<[super::keccak::Opening; 2]>,
+pub(super) struct Reduction<F = E> {
+    pub operands: Operands<F>,
+    pub y: Vec<F>,
+    pub z0: Vec<F>,
+    pub value: F,
+    pub endpoints: Option<[super::keccak::Opening<F>; 2]>,
 }
 #[cfg_attr(
     feature = "profile-verifier",
     tracing::instrument(name = "Verify common quadratic layer", skip_all)
 )]
-pub(super) fn reduce(
-    t: &mut ProofTranscript,
+pub(super) fn reduce<T: Transcript>(
+    t: &mut T,
     s: &Shape,
-    prefix: Option<super::keccak::Prefix>,
-    projections: &mut super::round_matrix::Projections,
-) -> Result<Reduction> {
+    prefix: Option<super::keccak::Prefix<T::F>>,
+    projections: &mut super::round_matrix::Projections<T>,
+) -> Result<Reduction<T::F>> {
     let tau = LocalPoint::from_rounds(super::query(t, s.a() + s.y() + s.z())?, s.a(), s.y());
     let q = LocalPoint::from_rounds(super::query(t, s.a() + s.y() + s.z())?, s.a(), s.y());
     let rmfe = s.program.profile.boolean == BooleanBackend::Rmfe16;
     let low = if rmfe { 4 } else { 0 };
     let (bit_start, mu, kappa) = if rmfe {
         let coeff = t.next_scalars(PRODUCT_BITS)?;
-        let qmu = eq_kernel(&q.y[..4]).try_into().unwrap();
-        require(
-            dot(&rmfe::projection_weights(&qmu), &coeff) == ZERO,
+        let qmu = T::F::eq_kernel(&q.y[..4]).try_into().unwrap();
+        t.check_equal(
+            T::F::dot(&rmfe::projection_weights(&qmu), &coeff),
+            T::F::ZERO,
             "tiled RMFE zero projection",
         )?;
         t.grind_check(grinding_bits(rmfe::PROJECTION_DEGREE))?;
         let xi = t.sample();
         let next = rmfe::embedding_weights(xi);
-        (poly_eval(&coeff, xi), next, (next).into_iter().sum::<E>())
+        (
+            T::F::poly_eval(&coeff, xi),
+            next,
+            next.into_iter().sum::<T::F>(),
+        )
     } else {
-        (ZERO, [ZERO; 16], ONE)
+        (T::F::ZERO, [T::F::ZERO; 16], T::F::ONE)
     };
     let f = frontier(t, s)?;
     let mut common = Common {
         schedule: Schedule::new(s, low),
-        claims: [ZERO, bit_start, f.value],
+        claims: [T::F::ZERO, bit_start, f.value],
     };
     let endpoints = if let Some(k) = prefix {
         if !rmfe {
@@ -253,16 +253,18 @@ pub(super) fn reduce(
     let an = &rows[..s.a()];
     let mut slot = rows[..s.slot_bits.saturating_sub(1)].to_vec();
     let [nvalue, bvalue, pvalue] = common.claims;
-    let b_eq = eq_eval(&q.a, an) * eq_eval(&q.y[low..], &high) * eq_eval(&q.z, &z);
+    let b_eq =
+        T::F::eq_eval(&q.a, an) * T::F::eq_eval(&q.y[low..], &high) * T::F::eq_eval(&q.z, &z);
     let bit = abc(t, bvalue, b_eq, kappa)?;
-    let mut bit_scale = [ONE; 3];
+    let mut bit_scale = [T::F::ONE; 3];
     let (y, nvalue, pvalue, bit_value) = if rmfe {
         bit_scale = std::array::from_fn(|_| t.sample());
-        let mut pending = [nvalue, dot(&bit_scale, &bit), pvalue];
+        let mut pending = [nvalue, T::F::dot(&bit_scale, &bit), pvalue];
         let lowpoint = shared(t, 4, &mut pending, [3, 2, 3])?;
         let merged = t.next_scalar()?;
-        require(
-            pending[1] == multilinear_eval(&mu, &lowpoint)? * merged,
+        t.check_equal(
+            pending[1],
+            T::F::multilinear_eval(&mu, &lowpoint)? * merged,
             "tiled RMFE ordinary-point normalization",
         )?;
         (
@@ -277,24 +279,25 @@ pub(super) fn reduce(
     let native = abc(
         t,
         nvalue,
-        eq_eval(&tau.a, an) * eq_eval(&tau.y, &y) * eq_eval(&tau.z, &z),
-        ONE,
+        T::F::eq_eval(&tau.a, an) * T::F::eq_eval(&tau.y, &y) * T::F::eq_eval(&tau.z, &z),
+        T::F::ONE,
     )?;
     let left = [t.next_scalar()?, t.next_scalar()?];
     let right = [t.next_scalar()?, t.next_scalar()?];
     let parent = [&y[..], &z, &slot].concat();
-    require(
-        pvalue == eq_eval(&parent, &f.point) * (left[0] * left[1] + f.mix * right[0] * right[1]),
+    t.check_equal(
+        pvalue,
+        T::F::eq_eval(&parent, &f.point) * (left[0] * left[1] + f.mix * right[0] * right[1]),
         "tiled permutation frontier",
     )?;
     let child = t.sample();
     slot.insert(0, child);
     let lr = [left, right].map(|c| c[0] + child * (c[0] + c[1]));
-    let mut scales = [ZERO; 8];
+    let mut scales = [T::F::ZERO; 8];
     for w in &mut scales[..3] {
         *w = t.sample();
     }
-    let mut value = dot(&scales[..3], &native);
+    let mut value = T::F::dot(&scales[..3], &native);
     if let Some(merged) = bit_value {
         let alpha = t.sample();
         value += alpha * merged;
@@ -305,11 +308,12 @@ pub(super) fn reduce(
         for w in &mut scales[3..6] {
             *w = t.sample();
         }
-        value += dot(&scales[3..6], &bit);
+        value += T::F::dot(&scales[3..6], &bit);
     }
     for i in 0..2 {
         scales[6 + i] = t.sample();
-        value += scales[6 + i] * (lr[i] + ONE + (ONE + f.beta) * s.active_slots(&slot, &y, &z, i));
+        value += scales[6 + i]
+            * (lr[i] + T::F::ONE + (T::F::ONE + f.beta) * s.active_slots(&slot, &y, &z, i));
     }
     Ok(Reduction {
         operands: Operands {

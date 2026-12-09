@@ -14,7 +14,7 @@ pub(super) struct ChildWitness<'a> {
     pub app: &'a AggregateProgram,
     pub ordinal: usize,
     pub node: &'a NodeProof,
-    pub trace: &'a crate::verifier::round_matrix::ChildTrace,
+    pub trace: &'a crate::verifier::trace::ChildTrace,
     pub claims: &'a FoldChild,
 }
 

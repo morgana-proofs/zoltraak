@@ -246,7 +246,7 @@ impl Tiles {
         out: &mut [Vec<Vec<u64>>],
         ordinal: usize,
         node: &super::NodeProof,
-        trace: &crate::verifier::round_matrix::ChildTrace,
+        trace: &crate::verifier::trace::ChildTrace,
     ) -> crate::Result<()> {
         use crate::{Error, Result, transcript::ZERO};
         fn words(xs: &[E]) -> Vec<u64> {

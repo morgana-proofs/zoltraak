@@ -1,6 +1,7 @@
 //! One program-bound functional of T and the §14 reduction to a single point.
 use super::{
     Verifier,
+    protocol::Scalar,
     shape::{CHANNELS, Program, ensure},
 };
 use crate::{
@@ -13,12 +14,12 @@ use crate::{
 /// followed by the slot. A virtual final product-tree selector may exceed
 /// the actual slot width and contributes its zero-padding factor here.
 #[derive(Clone, Debug)]
-pub(super) struct Operands {
-    pub native: Vec<E>,
-    pub boolean: Vec<E>,
-    pub slot: Vec<E>,
-    pub gamma: Vec<E>,
-    pub scales: [E; 8],
+pub(super) struct Operands<F = E> {
+    pub native: Vec<F>,
+    pub boolean: Vec<F>,
+    pub slot: Vec<F>,
+    pub gamma: Vec<F>,
+    pub scales: [F; 8],
 }
 impl Operands {
     fn at(&self, p: &Program, op: &[E], a: &[E]) -> E {
@@ -53,13 +54,13 @@ impl Operands {
 }
 /// A fresh conditional obligation from a fully read tiled proof.
 #[derive(Clone, Debug)]
-pub struct TemplateClaim {
+pub struct TemplateClaim<F = E> {
     pub(super) identity: Digest,
-    pub(super) operands: Operands,
-    pub(super) u: Vec<E>,
-    pub(super) z0: Vec<E>,
-    pub(super) z: Vec<E>,
-    pub value: E,
+    pub(super) operands: Operands<F>,
+    pub(super) u: Vec<F>,
+    pub(super) z0: Vec<F>,
+    pub(super) z: Vec<F>,
+    pub value: F,
 }
 fn triple(a: &[E], b: &[E], c: &[E]) -> E {
     a.iter().zip(b).zip(c).fold(ONE, |v, ((&x, &y), &z)| {
@@ -85,19 +86,19 @@ pub struct Accumulator {
 }
 // Small ordinary axes are reused across every nonzero coefficient. For wide
 // sparse axes use the same chunked equality tables as the tiling evaluator.
-enum Lookup {
-    Table(Vec<E>),
-    Chunks(super::tiling::Suffix),
+enum Lookup<F = E> {
+    Table(Vec<F>),
+    Chunks(super::tiling::Suffix<F>),
 }
-impl Lookup {
-    fn new(p: &[E], chunk: usize) -> Self {
+impl<F: Scalar> Lookup<F> {
+    fn new(p: &[F], chunk: usize) -> Self {
         if p.len() <= 16 {
-            Self::Table(crate::transcript::eq_kernel(p))
+            Self::Table(F::eq_kernel(p))
         } else {
             Self::Chunks(super::tiling::Suffix::new(p, chunk))
         }
     }
-    fn at(&self, i: usize) -> E {
+    fn at(&self, i: usize) -> F {
         match self {
             Self::Table(t) => t[i],
             Self::Chunks(t) => t.fixed(i as u64, 0),
@@ -111,6 +112,15 @@ impl Verifier {
         tracing::instrument(name = "Decide program tensor", skip_all)
     )]
     pub fn decide_fresh(&self, q: &TemplateClaim) -> Result<()> {
+        self.check_fresh(q, |actual, claimed, label| {
+            require(actual == claimed, label)
+        })
+    }
+    pub(super) fn check_fresh<F: Scalar>(
+        &self,
+        q: &TemplateClaim<F>,
+        check_equal: impl FnOnce(F, F, &'static str) -> Result<()>,
+    ) -> Result<()> {
         ensure(q.identity == self.id, "tiled coefficient program identity")?;
         let chunk = usize::from(self.program.profile.chunk_bits);
         let [native, boolean, slot, source] = [
@@ -122,7 +132,7 @@ impl Verifier {
         .map(|v| Lookup::new(v, chunk));
         let words = self.program.words();
         let mask = (1 << words) - 1;
-        let mut sums = vec![[ZERO; 8]; self.program.components.len()];
+        let mut sums = vec![[F::ZERO; 8]; self.program.components.len()];
         for e in self.entries() {
             let op = e.channel as usize;
             let row = e.row as usize;
@@ -132,18 +142,20 @@ impl Verifier {
                 _ => q.operands.gamma[row & mask] * slot.at(row >> words),
             };
             let v = w * source.at(e.column.map_or(1, |x| 2 * x as usize));
-            sums[e.component as usize][op] += if e.value() == ONE { v } else { v * e.value() };
+            sums[e.component as usize][op] += if e.value() == ONE {
+                v
+            } else {
+                v * F::constant(e.value())
+            };
         }
         let value = sums
             .iter()
             .enumerate()
             .map(|(c, terms)| {
-                crate::transcript::dot(terms, &q.operands.scales)
-                    * eq_index(&q.z0, c)
-                    * eq_index(&q.z, c)
+                F::dot(terms, &q.operands.scales) * eq_index(&q.z0, c) * eq_index(&q.z, c)
             })
-            .sum::<E>();
-        require(value == q.value, "tiled coefficient functional")
+            .sum::<F>();
+        check_equal(value, q.value, "tiled coefficient functional")
     }
     pub fn decide_accumulator(&self, q: &Accumulator) -> Result<()> {
         ensure(

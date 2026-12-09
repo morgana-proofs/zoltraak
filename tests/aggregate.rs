@@ -11,7 +11,7 @@ fn self_aggregation_with_mixed_and_recursive_ranges() {
     parallel::set_num_threads(1);
     let program = programs::aggregate_dsl::program().unwrap();
     assert!(
-        program.recursive_witness_source().unwrap() == include_str!("../witness/src/recursive.rs"),
+        program.recursive_witness_source().unwrap() == include_str!("../.local/witness/src/recursive.rs"),
         "regenerate the compiled recursive witness source"
     );
     exercise(program);

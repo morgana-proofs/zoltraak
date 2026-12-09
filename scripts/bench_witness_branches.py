@@ -37,6 +37,12 @@ def digest(path):
 
 
 def build(source, target, output, args, env):
+    codegen = source / "xtask" / "Cargo.toml"
+    if codegen.is_file():
+        cmd = ["cargo", "xtask", "codegen"]
+        if args.offline:
+            cmd.append("--offline")
+        subprocess.run(cmd, cwd=source, env=env, check=True)
     cmd = [
         "cargo", "build", "--release", "--locked", "--features", "bench",
         "--example", EXAMPLE, "--target-dir", str(target),
@@ -141,7 +147,7 @@ def main():
         "cpu_masks": masks,
         "rustflags": env["RUSTFLAGS"],
         "rustc": subprocess.check_output(["rustc", "-Vv"], text=True),
-        "driver_sha256": digest(ROOT / "examples" / f"{EXAMPLE}.rs"),
+        "driver_sha256": digest(ROOT / "examples" / EXAMPLE / "harness.rs"),
     }
     with tempfile.TemporaryDirectory(prefix="aggregate-compare-", dir=build_parent) as temp:
         work = Path(temp)
@@ -151,8 +157,6 @@ def main():
         archive = work / "baseline.tar"
         subprocess.run(["git", "archive", "--output", str(archive), master], cwd=ROOT, check=True)
         subprocess.run(["tar", "-xf", str(archive), "-C", str(baseline)], check=True)
-        shutil.copyfile(ROOT / "examples" / f"{EXAMPLE}.rs", baseline / "examples" / f"{EXAMPLE}.rs")
-
         for name, source in (("master", baseline), ("current", ROOT)):
             print(f"Building {name}", flush=True)
             build(source, work / f"target-{name}", binaries[name], args, env)

@@ -28,6 +28,10 @@ def build(work, repo, offline, jobs):
     if offline:
         args.append("--offline")
     rcs_target = work / "rcs-target"
+    codegen = ["cargo", "xtask", "codegen"]
+    if offline:
+        codegen.append("--offline")
+    subprocess.run(codegen, cwd=ROOT, env=env, check=True)
     subprocess.run(args + ["--features", "bench", "--example", "aggregate_scale"],
                    cwd=ROOT, env=dict(env, CARGO_TARGET_DIR=str(rcs_target)), check=True)
     bins = {"rcs": rcs_target / "release/examples/aggregate_scale"}

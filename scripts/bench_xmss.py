@@ -169,6 +169,7 @@ def report_text(summary, metadata):
         "",
         "Reproduction",
         "------------",
+        "cargo xtask codegen --offline",
         f"RUSTFLAGS='-C target-cpu=native' cargo build --release --offline --locked --features {metadata['features']} --example xmss -j 2",
         metadata["command"],
         "",

@@ -13,11 +13,11 @@ fn compiled_frames_match_upstream_v3() {
     let app = programs::xmss_single::program().unwrap();
     assert_eq!(
         app.signature_witness_source().unwrap(),
-        include_str!("../witness/src/xmss_1_layer.rs")
+        include_str!("../.local/witness/src/xmss_1_layer.rs")
     );
     assert_eq!(
         app.batch_witness_source().unwrap(),
-        include_str!("../witness/src/xmss_batch.rs")
+        include_str!("../.local/witness/src/xmss_batch.rs")
     );
     let (claims, sigs): (Vec<_>, Vec<_>) = fixture::batch_from(3, 3).into_iter().unzip();
     let grouped = app.prepare_grouped().unwrap();

@@ -56,6 +56,7 @@ It writes the comparison to `summary.md`, individual samples to
 ## Build and check
 
 ```sh
+cargo xtask codegen
 cargo check --locked --no-default-features
 RUSTFLAGS='-C target-cpu=native' cargo test --release --locked --all-features --all-targets
 cargo run --release --locked --example xmss -- --count 1 --known-answers
@@ -78,26 +79,16 @@ together and is Cargo’s entrypoint for `cargo run --example <benchmark>`.
 
 ## Regenerate the witness generators
 
-The benchmark compiles the Rust sources checked into `witness/src/`. After
-editing a DSL component, run the following from the repository root.
-The source comment above each generated kernel points to where its DSL was lowered.
-`xmss_1_layer` emits the per-signature generator, `xmss_batch` emits the batch
-dispatcher, and `aggregate` emits the recursive generator into `recursive.rs`.
+Run this command from a fresh checkout before building or testing, and again
+after changing a component. It writes the gitignored crate to `.local/witness/`.
+Cargo flags such as `--offline` can be passed to the script.
 
 ```sh
-(
-  set -e
-  out=$(mktemp -d)
-  emit() {
-    cargo run --quiet --locked --no-default-features --example program_domain -- --emit-rust "$1"
-  }
-  emit xmss_1_layer > "$out/xmss_1_layer.rs"
-  emit xmss_batch   > "$out/xmss_batch.rs"
-  emit aggregate    > "$out/recursive.rs"
-  mv "$out"/*.rs witness/src/
-  rmdir "$out"
-)
+cargo xtask codegen
 ```
+
+Generated kernels carry source-location comments. The recursive generated
+module also contains the program ID used to check that it matches the prover.
 
 Cargo compiles the generated witness crate when building a benchmark example.
 Generated kernels use `zoltraak-witness-runtime` for the host

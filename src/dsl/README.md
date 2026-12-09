@@ -183,8 +183,8 @@ require the compiled witness code.
 
 ## Generate and run
 
-For the checked-in programs, regenerate `witness/src/` with the
-[codegen commands in the root README](../../README.md#regenerate-the-witness-generators).
+For the shipped programs, regenerate `.local/witness/` with the
+[codegen command in the root README](../../README.md#regenerate-the-witness-generators).
 For a new program, add its registry and target to the codegen driver
 [`examples/program_domain.rs`](../../examples/program_domain.rs), or emit a
 contiguous kernel group with `rust_witness` as in the first example. Generated

@@ -1,5 +1,5 @@
 use super::*;
-use crate::verifier::round_matrix::ChildTrace;
+use crate::verifier::trace::ChildTrace;
 use std::ops::Range;
 
 type Frames = Vec<Vec<Vec<u64>>>;

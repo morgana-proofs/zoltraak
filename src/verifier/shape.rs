@@ -273,7 +273,6 @@ pub(crate) fn offset(n: u64, h: usize) -> u64 {
     n & ((u64::MAX << h) << 1)
 }
 pub(super) struct Shape<'a> {
-    #[cfg(feature = "prover")]
     pub key: &'a super::Verifier,
     pub program: &'a Program,
     pub header: &'a Header,
@@ -393,7 +392,6 @@ impl<'a> Shape<'a> {
             .find(|(_, (c, n))| c.keccak && **n > 0)
             .map(|(z, (_, n))| (z, *n as usize));
         Ok(Self {
-            #[cfg(feature = "prover")]
             key,
             program,
             header: h,

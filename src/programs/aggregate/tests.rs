@@ -27,7 +27,7 @@ fn check_corrupted_opening(app: AggregateProgram) {
             &[Segment::Child(&child), Segment::Singleton(&sigs[2])],
         )
         .unwrap();
-    let mut trace = crate::verifier::round_matrix::ChildTrace::default();
+    let mut trace = crate::verifier::trace::ChildTrace::default();
     app.verifier
         .trace_child(&child.statement, &child.header, &child.proof, &mut trace)
         .unwrap();

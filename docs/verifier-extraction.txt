@@ -1,0 +1,81 @@
+Auditing the execution verifier
+
+Verifier::verify(statement, header, proof) is the standalone decision for a
+prepared verifier::Program. Verifier::extract(statement, header) specializes
+that decision to the same public inputs. Its result is executable in Lean as
+LeanVM.Protocol.Compile.VerifierProgram Unit. One extraction covers every
+proof byte string for those inputs, including different encodings of zero
+lanes. The artifact takes no witness, proof, sample challenges or matrix advice.
+
+Reading order
+
+  1. src/verifier/shape.rs validates the public key, instance counts, tile
+     bounds and WHIR dimensions. Header::digest binds the canonical statement
+     and header bytes. Verifier::new prepares the program domain once.
+  2. src/verifier/execution.rs is the common protocol in transcript order.
+     It registers a commitment and an out-of-domain sample, then reads the
+     paired Keccak prefix (keccak.rs). quadratic.rs joins its base round with
+     Boolean and native R1CS and the two permutation products (product.rs).
+     The affine contraction leaves a tensor claim and a witness claim.
+  3. opening.rs combines that witness claim with any Keccak endpoint claims.
+     It checks the tiling sumcheck and the 64 slices at one word point.
+     native.rs discharges the ring switch and padded, stacked WHIR opening.
+     The transcript must finish with every proof byte consumed. tensor.rs
+     checks the remaining claim against the fixed eight-channel program tensor.
+  4. protocol.rs lists the allowed operations on proof values. The native
+     interpretation works over LeanVM's E. extract/ evaluates the same verifier
+     source with field expressions in registers. Reads and challenges allocate
+     registers, and check_equal records both operands of a required equality.
+     Public dimensions determine the loops. The extractor folds public constants.
+  5. lean_model/RCSModel/Verifier/Program.lean interprets the register program.
+     Its input contains both Fiat–Shamir digest values as four little-endian
+     words. The final proof byte selects the level-zero width. The pinned
+     LeanVM transcript supplies reads, challenges, grinding, Merkle
+     authentication and the end-of-proof check. RingSwitch and Whir supply
+     the PCS. Rust and Lean both pin LeanVM at 14dd27313b57f291d5480d2b0fdfbb2c55f55314.
+
+Trust boundary
+
+Generate the artifact locally from the intended fixed program, statement and
+header, or authenticate it as a verifier key. Supplying an artifact gives control
+over the checks as well as the two digest values. The Rust input decoding,
+public-shape validation, digest computation and specialization run during
+extraction. Lean checks the untrusted proof. Its runner can also use an abstract
+permutation via ExtractedVerifier.verifyWith.
+
+verify_core and defer_child return obligations to callers that fold them.
+The extraction above evaluates its Keccak matrices directly and discharges the
+final tensor equality. The prover-only recursive witness replay lives in trace.rs.
+The matrix-fold APIs are separate protocols. The executable correspondence is
+tested on proof bytes. A universal proof of Rust/Lean equivalence and a soundness
+theorem against R1CSKeccakPermCS.Program.Accepts remain separate formal work.
+
+Reproduction (from the repository root)
+
+  cargo run --locked --no-default-features --example extract_verifier -- \
+    program.json statement.json header.json > verifier.json
+  (cd lean_model && lake build verify-extracted)
+  lean_model/.lake/build/bin/verify-extracted verifier.json proof.bin
+
+The three inputs use the serde encodings of rcs::verifier::Program (the
+lowered tensor), rcs::Statement and rcs::verifier::Header respectively. Proofs
+are raw bytes including the lane-count suffix. The runner accepts multiple proof
+files and reports each decision. It exits successfully only if every proof verifies.
+
+To use the same artifact as a Lean term, place verifier.json beside a module
+with the following definition. The result contains the actual VerifierProgram
+at the specified level-zero lane count.
+
+  import RCSModel.Verifier.Json
+
+  def execution (lanes : Nat) : Except String (LeanVM.Protocol.Compile.VerifierProgram Unit) :=
+    (RCSModel.Verifier.ExtractedVerifier.decode (include_str "verifier.json")).map
+      (fun verifier => verifier.program lanes)
+
+Cross-language regression test
+
+  python3 scripts/check_verifier_extraction.py
+
+The cross-language test generates public inputs and proofs in a temporary
+directory, checks the expected Rust decisions, exports each verifier through
+the CLI and runs the Lean executable on the same bytes.

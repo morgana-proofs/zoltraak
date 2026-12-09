@@ -1,12 +1,15 @@
 //! Functionals on the fixed theta/rho/pi matrix. Its two 11-bit axes
 //! enumerate output and input wires respectively, with zeros beyond wire 1599.
-use super::keccak::BITS;
-use crate::transcript::{ZERO, dot, eq_eval, eq_kernel};
+use super::{
+    keccak::BITS,
+    protocol::{Scalar, Transcript},
+};
+use crate::transcript::{dot, eq_eval, eq_kernel};
 use crate::{E, Error, Result};
 
 pub const WIRE_BITS: usize = 11;
 pub const MATRIX_BITS: usize = 2 * WIRE_BITS;
-pub type WirePoint = [E; WIRE_BITS];
+pub type WirePoint<F = E> = [F; WIRE_BITS];
 
 /// The eleven output positions affected by one input bit under theta/rho/pi.
 pub(crate) const fn image(column: usize) -> [usize; 11] {
@@ -48,23 +51,23 @@ const IOTA_IMAGES: [[u64; 25]; 24] = {
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RoundMatrixClaim {
-    pub output: WirePoint,
-    pub beta: E,
-    pub input: WirePoint,
-    pub value: E,
+pub struct RoundMatrixClaim<F = E> {
+    pub output: WirePoint<F>,
+    pub beta: F,
+    pub input: WirePoint<F>,
+    pub value: F,
 }
 
 /// A chi operand combination before the next transpose. The first projection
 /// uses ordinary equality on the live wires and has no matrix obligation.
 #[derive(Clone)]
-pub(super) struct WireWeight {
-    pub(super) output: WirePoint,
-    pub(super) beta: Option<E>,
+pub(super) struct WireWeight<F = E> {
+    pub(super) output: WirePoint<F>,
+    pub(super) beta: Option<F>,
 }
 
-fn lanes(point: &WirePoint, beta: Option<E>) -> [E; 25] {
-    let eq = eq_kernel(&point[6..]);
+fn lanes<F: Scalar>(point: &WirePoint<F>, beta: Option<F>) -> [F; 25] {
+    let eq = F::eq_kernel(&point[6..]);
     std::array::from_fn(|l| match beta {
         None => eq[l],
         Some(b) => {
@@ -74,8 +77,8 @@ fn lanes(point: &WirePoint, beta: Option<E>) -> [E; 25] {
     })
 }
 
-fn mask_dot(mut mask: u64, bits: &[E]) -> E {
-    let mut sum = ZERO;
+fn mask_dot<F: Scalar>(mut mask: u64, bits: &[F]) -> F {
+    let mut sum = F::ZERO;
     while mask != 0 {
         sum += bits[mask.trailing_zeros() as usize];
         mask &= mask - 1;
@@ -83,9 +86,9 @@ fn mask_dot(mut mask: u64, bits: &[E]) -> E {
     sum
 }
 
-impl WireWeight {
-    pub(super) fn iota(&self, depth: usize, half: E) -> E {
-        let bits = eq_kernel(&self.output[..6]);
+impl<F: Scalar> WireWeight<F> {
+    pub(super) fn iota(&self, depth: usize, half: F) -> F {
+        let bits = F::eq_kernel(&self.output[..6]);
         let lanes = lanes(&self.output, self.beta);
         let eval = |i: usize| match self.beta {
             None => lanes[0] * mask_dot(keccak256::RC[i], &bits),
@@ -93,17 +96,17 @@ impl WireWeight {
                 .iter()
                 .zip(lanes)
                 .filter_map(|(&m, w)| (m != 0).then(|| w * mask_dot(m, &bits)))
-                .sum::<E>(),
+                .sum::<F>(),
         };
         let lo = eval(depth);
         lo + half * (lo + eval(depth + 12))
     }
-    pub(super) fn live_equality(&self, point: &WirePoint) -> E {
+    pub(super) fn live_equality(&self, point: &WirePoint<F>) -> F {
         let a = lanes(&self.output, self.beta);
-        eq_eval(&self.output[..6], &point[..6]) * dot(&a, &eq_kernel(&point[6..])[..25])
+        F::eq_eval(&self.output[..6], &point[..6]) * F::dot(&a, &F::eq_kernel(&point[6..])[..25])
     }
-    fn full(&self) -> Vec<E> {
-        let bits = eq_kernel(&self.output[..6]);
+    fn full(&self) -> Vec<F> {
+        let bits = F::eq_kernel(&self.output[..6]);
         lanes(&self.output, self.beta)
             .into_iter()
             .flat_map(|l| bits.iter().map(move |b| *b * l))
@@ -133,63 +136,25 @@ pub(super) fn evaluate(point: &[E]) -> E {
     dot(&transposed, &eq_kernel(input)[..BITS])
 }
 
-/// Witness for the recursive round circuit. Each coordinate stores the
-/// compressed polynomial actually observed by the child, then its challenge.
-#[derive(Default)]
-pub(crate) struct ChildTrace {
-    pub prefix_end: usize,
-    #[cfg(feature = "prover")]
-    pub read: leanvm_verifier::Read,
-    #[cfg(feature = "prover")]
-    pub whir: Vec<super::whir_trace::Level>,
-    pub tiling: Vec<TileEvaluation>,
-    pub rounds: Vec<ChiTrace>,
-    pub endpoint: Option<EndpointTrace>,
-}
-#[cfg_attr(not(feature = "prover"), allow(dead_code))]
-pub(crate) struct TileEvaluation {
-    pub kind: usize,
-    pub axes: [Vec<E>; 4],
-    pub value: E,
-}
-#[cfg_attr(not(feature = "prover"), allow(dead_code))]
-pub(crate) struct ChiTrace {
-    pub count: usize,
-    pub value: E,
-    pub mu: [E; 16],
-    pub pack: Vec<E>,
-    pub old_wire: WirePoint,
-    pub old_beta: Option<E>,
-    pub coeff: Vec<E>,
-    pub xi: E,
-    pub nonce: E,
-    pub pack_messages: Vec<[E; 3]>,
-    pub wire_messages: Vec<[E; 4]>,
-    pub operands: [E; 3],
-    pub projection: E,
-    pub beta: E,
-}
-#[cfg_attr(not(feature = "prover"), allow(dead_code))]
-pub(crate) struct EndpointTrace {
-    pub value: E,
-    pub mu: [E; 16],
-    pub pack: Vec<E>,
-    pub wire: WirePoint,
-    pub beta: E,
-    pub messages: Vec<[E; 3]>,
-    pub opening: E,
-}
 /// Advice is external to the child proof's transcript. Its value and defining
 /// points enter the parent's folding transcript before the random combination.
-#[derive(Default)]
-pub(super) struct Projections<'a> {
-    pub advice: Option<&'a [E]>,
-    pub trace: Option<(&'a [E], &'a mut ChildTrace)>,
-    pub claims: Vec<RoundMatrixClaim>,
+pub(super) struct Projections<'a, T: Transcript> {
+    pub advice: Option<&'a [T::F]>,
+    pub trace: Option<super::trace::Recording<'a, T>>,
+    pub claims: Vec<RoundMatrixClaim<T::F>>,
 }
-impl Projections<'_> {
-    pub(super) fn project(&mut self, w: &WireWeight, p: &[E]) -> Result<E> {
-        let point: &WirePoint = p
+impl<T: Transcript> Default for Projections<'_, T> {
+    fn default() -> Self {
+        Self {
+            advice: None,
+            trace: None,
+            claims: Vec::new(),
+        }
+    }
+}
+impl<T: Transcript> Projections<'_, T> {
+    pub(super) fn project(&mut self, w: &WireWeight<T::F>, p: &[T::F]) -> Result<T::F> {
+        let point: &WirePoint<T::F> = p
             .try_into()
             .map_err(|_| Error::Statement("Keccak wire width"))?;
         let Some(beta) = w.beta else {
@@ -200,8 +165,8 @@ impl Projections<'_> {
                 .get(self.claims.len())
                 .ok_or(Error::Statement("missing Keccak matrix value"))?
         } else {
-            let dense = leanvm_verifier::keccak::linear_transpose(&w.full());
-            dot(&dense, &eq_kernel(point)[..BITS])
+            let dense = T::F::keccak_transpose(&w.full());
+            T::F::dot(&dense, &T::F::eq_kernel(point)[..BITS])
         };
         self.claims.push(RoundMatrixClaim {
             output: w.output,
@@ -216,7 +181,7 @@ impl Projections<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transcript::ONE;
+    use crate::transcript::{ONE, ZERO};
     #[test]
     fn iota_is_public_for_all_rounds_and_both_halves() {
         let point = std::array::from_fn(|i| E::new(0xa329 + 97 * i as u64, 0x91d + 73 * i as u64));

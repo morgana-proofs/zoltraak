@@ -1,25 +1,15 @@
 //! Link the fixed recursive call graph before compiling its staged witness kernels.
 use crate::{literal_id, programs::xmss_dsl::circuit::{self as components, REGISTRY}};
-use super::reference;
 use crate::{Component, Program, Result, dsl};
 #[cfg(feature = "prover")]
 use crate::{Error, description::Tuple};
 use std::sync::{Arc, OnceLock};
 
-#[derive(Copy, Clone, PartialEq, Eq)]
-pub(in crate::programs::aggregate) enum Backend {
-    Reference,
-    Dsl,
-}
-
-pub(in crate::programs::aggregate) enum Definition {
-    Reference(Component, reference::Kernel),
-    Word {
-        callable: Option<usize>,
-        inputs: usize,
-        outputs: usize,
-        body: dsl::Definition,
-    },
+pub(in crate::programs::aggregate) struct Definition {
+    pub inputs: usize,
+    pub body: dsl::Definition,
+    callable: Option<usize>,
+    outputs: usize,
 }
 impl Definition {
     pub(in crate::programs::aggregate) fn word(
@@ -28,7 +18,7 @@ impl Definition {
         outputs: usize,
         body: dsl::Definition,
     ) -> Self {
-        Self::Word {
+        Self {
             callable,
             inputs,
             outputs,
@@ -45,28 +35,23 @@ pub(in crate::programs::aggregate) struct Plan {
     pub runner: OnceLock<RecursiveKernel>,
 }
 #[cfg_attr(not(feature = "prover"), allow(dead_code))]
-pub(in crate::programs::aggregate) enum Kernel {
-    Reference(reference::Kernel),
-    Word(Linked),
-}
+pub(in crate::programs::aggregate) struct Kernel(Linked);
 enum Item {
     Raw(Component),
     Word(dsl::Definition, Linked),
 }
 pub(in crate::programs::aggregate) struct Assembly {
-    pub mode: Backend,
     components: Vec<Item>,
     signatures: Vec<Option<(usize, usize)>>,
     entry: u32,
     version: u32,
 }
 impl Assembly {
-    pub fn new(p: Program, mode: Backend) -> Self {
+    pub fn new(p: Program) -> Self {
         let mut signatures = vec![None; p.components.len()];
         signatures[super::super::partition::PERM] = Some((25, 25));
         signatures[literal_id!(REGISTRY; components::verify)] = Some((1, 0));
         Self {
-            mode,
             components: p.components.into_iter().map(Item::Raw).collect(),
             signatures,
             entry: p.entry,
@@ -82,26 +67,13 @@ impl Assembly {
     }
     pub fn add(&mut self, d: Definition) -> Kernel {
         let id = self.len();
-        match d {
-            Definition::Reference(c, k) => {
-                self.raw(c, None);
-                Kernel::Reference(k)
-            }
-            Definition::Word {
-                callable,
-                inputs,
-                outputs,
-                body,
-            } => {
-                if let Some(target) = callable {
-                    assert_eq!(id, target);
-                }
-                let k = Arc::new(OnceLock::new());
-                self.signatures.push(callable.map(|_| (inputs, outputs)));
-                self.components.push(Item::Word(body, k.clone()));
-                Kernel::Word(k)
-            }
+        if let Some(target) = d.callable {
+            assert_eq!(id, target);
         }
+        let k = Arc::new(OnceLock::new());
+        self.signatures.push(d.callable.map(|_| (d.inputs, d.outputs)));
+        self.components.push(Item::Word(d.body, k.clone()));
+        Kernel(k)
     }
     pub fn finish(self) -> Result<(Program, Vec<Linked>)> {
         let mut main = Vec::with_capacity(self.components.len());
@@ -155,6 +127,12 @@ pub(in crate::programs::aggregate) fn linked_kernel(link: &Linked) -> &dsl::Kern
 }
 
 #[cfg(feature = "prover")]
+pub(in crate::programs::aggregate) enum Request<'a> {
+    Call(usize, &'a [u64]),
+    Event { current: u64, observe: bool, bits: u32 },
+}
+
+#[cfg(feature = "prover")]
 pub(in crate::programs::aggregate) struct Frame(Vec<u64>);
 #[cfg(feature = "prover")]
 impl Frame {
@@ -168,10 +146,7 @@ impl Kernel {
         &'a self,
         frame: &'a Frame,
     ) -> impl Iterator<Item = (&'a Tuple, &'a [u64])> {
-        let sends = match self {
-            Self::Reference(k) => k.ports(),
-            Self::Word(k) => &k.get().expect("linked recursive kernel").sends,
-        };
+        let sends = &self.0.get().expect("linked recursive kernel").sends;
         sends.iter().map(|t| (t, frame.0.as_slice()))
     }
     pub fn sent(&self, tag: u64, frame: &Frame) -> Option<Vec<u64>> {
@@ -192,7 +167,7 @@ impl Kernel {
         mut call: impl FnMut(usize, &[u64]) -> Result<Vec<u64>>,
     ) -> Result<(Frame, Vec<u64>)> {
         self.run_io(args, advice, |r| match r {
-            reference::Request::Call(id, args) => call(id, args),
+            Request::Call(id, args) => call(id, args),
             _ => Err(Error::Statement("recursive transcript not attached")),
         })
     }
@@ -200,20 +175,12 @@ impl Kernel {
         &self,
         args: &[u64],
         advice: &[u64],
-        solve: impl FnMut(reference::Request) -> Result<Vec<u64>>,
+        solve: impl FnMut(Request) -> Result<Vec<u64>>,
     ) -> Result<(Frame, Vec<u64>)> {
-        match self {
-            Self::Reference(k) => {
-                let (frame, values) = k.run_io(args, advice, solve)?;
-                Ok((Frame(frame), values))
-            }
-            Self::Word(k) => {
-                let plan = k.get().expect("linked recursive kernel");
-                let run = plan.runner.get().ok_or(Error::Statement("recursive witness kernels are not attached"))?;
-                let (frame, values) = run_compiled(*run, &plan.kernel, args, advice, solve)?;
-                Ok((Frame(frame), values))
-            }
-        }
+        let plan = self.0.get().expect("linked recursive kernel");
+        let run = plan.runner.get().ok_or(Error::Statement("recursive witness kernels are not attached"))?;
+        let (frame, values) = run_compiled(*run, &plan.kernel, args, advice, solve)?;
+        Ok((Frame(frame), values))
     }
 }
 
@@ -223,7 +190,7 @@ pub(in crate::programs::aggregate) fn run_compiled(
     kernel: &dsl::Kernel,
     args: &[u64],
     advice: &[u64],
-    mut solve: impl FnMut(reference::Request) -> Result<Vec<u64>>,
+    mut solve: impl FnMut(Request) -> Result<Vec<u64>>,
 ) -> Result<(Vec<u64>, Vec<u64>)> {
     let id = kernel.component_id();
     let mut host = RecursiveHost {
@@ -254,16 +221,16 @@ pub type RecursiveKernel = fn(u32, &mut RecursiveHost<'_>, &[u64]) -> Result<Vec
 #[cfg(feature = "prover")]
 struct RequestHandler<'a> {
     context: std::ptr::NonNull<()>,
-    call: unsafe fn(std::ptr::NonNull<()>, reference::Request<'_>) -> Result<Vec<u64>>,
+    call: unsafe fn(std::ptr::NonNull<()>, Request<'_>) -> Result<Vec<u64>>,
     borrow: std::marker::PhantomData<&'a mut ()>,
 }
 
 #[cfg(feature = "prover")]
 impl<'a> RequestHandler<'a> {
-    fn new<F: FnMut(reference::Request<'_>) -> Result<Vec<u64>>>(solve: &'a mut F) -> Self {
-        unsafe fn invoke<F: FnMut(reference::Request<'_>) -> Result<Vec<u64>>>(
+    fn new<F: FnMut(Request<'_>) -> Result<Vec<u64>>>(solve: &'a mut F) -> Self {
+        unsafe fn invoke<F: FnMut(Request<'_>) -> Result<Vec<u64>>>(
             context: std::ptr::NonNull<()>,
-            request: reference::Request<'_>,
+            request: Request<'_>,
         ) -> Result<Vec<u64>> {
             // The constructor stores a pointer to F and holds its exclusive borrow.
             unsafe { context.cast::<F>().as_mut()(request) }
@@ -276,7 +243,7 @@ impl<'a> RequestHandler<'a> {
         }
     }
 
-    fn solve(&mut self, request: reference::Request<'_>) -> Result<Vec<u64>> {
+    fn solve(&mut self, request: Request<'_>) -> Result<Vec<u64>> {
         // Only the matching constructor can pair a context and callback. The
         // borrow prevents use after free, and &mut self serializes invocations.
         unsafe { (self.call)(self.context, request) }
@@ -298,7 +265,7 @@ impl zoltraak_witness_runtime::NativeHost for RecursiveHost<'_> {
             }
             ("transcript", &[current, 0, _, _]) => copy_reply(out, &[current, 0, 0]),
             ("transcript", &[current, _, observe, bits]) => {
-                let values = self.solve.solve(reference::Request::Event {
+                let values = self.solve.solve(Request::Event {
                     current,
                     observe: observe != 0,
                     bits: bits as u32,
@@ -310,7 +277,7 @@ impl zoltraak_witness_runtime::NativeHost for RecursiveHost<'_> {
     }
 
     fn external(&mut self, _: u32, target: u32, args: &[u64], out: &mut [u64]) -> Result<()> {
-        let values = self.solve.solve(reference::Request::Call(target as usize, args))?;
+        let values = self.solve.solve(Request::Call(target as usize, args))?;
         copy_reply(out, &values)
     }
 

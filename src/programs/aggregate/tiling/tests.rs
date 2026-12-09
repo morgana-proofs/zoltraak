@@ -4,7 +4,7 @@ use crate::{Statement, Verifier, dsl, programs::xmss_1_layer as xmss, verifier};
 #[test]
 fn heap_address_is_bound_to_the_aligned_suffix() {
     use address::Width::{Fixed, Selected};
-    let mut b = Builder::new(Backend::Dsl, 3, 1);
+    let mut b = Builder::new(3, 1);
     let input = wires(0, 3);
     let width = table(&mut b, &input[0], 4);
     let free = table(&mut b, &input[1], 4);
@@ -15,9 +15,7 @@ fn heap_address_is_bound_to_the_aligned_suffix() {
         [Selected(&width), Fixed(0), Fixed(0), Fixed(0)],
         [Selected(&free), Fixed(0), Fixed(0), Fixed(0)],
     );
-    let Definition::Word { body, .. } = b.finish(Some(0), packed) else {
-        unreachable!()
-    };
+    let Definition { body, .. } = b.finish(Some(0), packed);
     let dsl = dsl::Program::compile(0, vec![body]).unwrap();
     let key = Verifier::new(verifier::Program::from_rcs(&dsl.source, Default::default()).unwrap())
         .unwrap();
@@ -54,11 +52,8 @@ fn heap_address_is_bound_to_the_aligned_suffix() {
 fn inline_cell_counters_must_advance_without_wraparound() {
     let program =
         verifier::Program::from_rcs(&xmss::program().unwrap(), Default::default()).unwrap();
-    let Definition::Word { inputs, body, .. } =
-        tile::definition(Layout::from(&program), tile::Kind::Word)
-    else {
-        unreachable!()
-    };
+    let Definition { inputs, body, .. } =
+        tile::definition(Layout::from(&program), tile::Kind::Word);
     let dsl = dsl::Program::compile(0, vec![body]).unwrap();
     let checks = dsl.source.components[0].local_r1cs().unwrap();
     for (prev, next, valid) in [
@@ -91,7 +86,7 @@ fn inline_cell_counters_must_advance_without_wraparound() {
 #[test]
 fn outer_proof_authenticates_inline_reads() {
     use super::super::{AggregateProgram, Segment, tests::fixture};
-    let (app, source) = AggregateProgram::build(Backend::Dsl).unwrap();
+    let (app, source) = AggregateProgram::build().unwrap();
     let app = app
         .with_signature_witness(
             |host, args| zoltraak_witness::xmss_1_layer::witness_verify_signature(host, args),

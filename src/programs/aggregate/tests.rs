@@ -10,11 +10,6 @@ fn outer_proof_checks_the_child_opening() {
     check_corrupted_opening(AggregateProgram::new().unwrap());
 }
 
-#[test]
-fn dsl_outer_proof_checks_the_child_opening() {
-    check_corrupted_opening(AggregateProgram::new_dsl().unwrap());
-}
-
 fn check_corrupted_opening(app: AggregateProgram) {
     let app = app
         .with_signature_witness(

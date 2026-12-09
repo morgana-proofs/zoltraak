@@ -80,11 +80,4 @@ impl Expr {
     pub fn plus_one(self) -> Self {
         self.add(&Self::lit(ONE))
     }
-    #[cfg(feature = "prover")]
-    pub(crate) fn eval(&self, frame: &[u64]) -> E {
-        let [a, b] = self.0.constant;
-        self.0.terms.iter().fold(E::new(a, b), |acc, &(i, [c, d])| {
-            acc + E::new(c, d) * E::new(frame[i as usize], 0)
-        })
-    }
 }

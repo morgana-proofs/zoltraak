@@ -1,7 +1,7 @@
 //! A single bit-domain tiling sumcheck and ringswitch for the compact witness.
 #[cfg(feature = "prover")]
 use super::field::Kernel;
-use super::field::{Assembly, Backend, Definition};
+use super::field::{Assembly, Definition};
 use super::{
     common::{parameter, publish},
     field::{Builder, Expr, encode, fields, packed, port, sum, table, wires},
@@ -21,8 +21,8 @@ const Y: usize = 24;
 fn square(b: &mut Builder, x: Expr) -> Expr {
     b.mul(x.clone(), x)
 }
-fn psi(mode: Backend) -> Definition {
-    let mut b = Builder::new(mode, 18, 2);
+fn psi() -> Definition {
+    let mut b = Builder::new(18, 2);
     let w = wires(0, 18);
     let v = fields(&w);
     let mut x = v[0].clone();
@@ -34,11 +34,11 @@ fn psi(mode: Backend) -> Definition {
     let out = b.field(out);
     b.finish(Some(PSI), out)
 }
-fn map(mode: Backend) -> Definition {
+fn map() -> Definition {
     // Eight consecutive terms of the Frobenius expansion, for four
     // coordinates. This component is reused by every block of coordinates.
     const N: usize = 4;
-    let mut b = Builder::new(mode, 4 * N, 2 * (N + 8));
+    let mut b = Builder::new(4 * N, 2 * (N + 8));
     let w = wires(0, 4 * N);
     let v = fields(&w);
     let mut r = v[..N].to_vec();
@@ -67,8 +67,8 @@ fn point(b: &mut Builder, id: &WordSource, q: usize, axes: [&[Expr]; 4]) {
         ));
     }
 }
-fn close(mode: Backend, l: Layout) -> Definition {
-    let mut b = Builder::new(mode, 5, 0);
+fn close(l: Layout) -> Definition {
+    let mut b = Builder::new(5, 0);
     let w = wires(0, 5);
     let id = &w[0];
     b.right.push(port(gate::CLOSE, &[&w]));
@@ -243,10 +243,10 @@ pub(super) struct Closing {
 impl Closing {
     pub fn build(p: &mut Assembly, l: Layout) -> Self {
         assert_eq!(p.len(), ROOT);
-        let mode = p.mode;
-        let root = p.add(close(mode, l));
-        let psi = p.add(psi(mode));
-        let map = p.add(map(mode));
+
+        let root = p.add(close(l));
+        let psi = p.add(psi());
+        let map = p.add(map());
         #[cfg(not(feature = "prover"))]
         let _ = (root, psi, map);
         Self {

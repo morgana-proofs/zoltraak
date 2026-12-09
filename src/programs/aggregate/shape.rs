@@ -2,7 +2,7 @@
 //! tensor. A counter per component lets any number of tiles reuse its count.
 #[cfg(feature = "prover")]
 use super::field::Kernel;
-use super::field::{Assembly, Backend, Definition};
+use super::field::{Assembly, Definition};
 use super::{
     field::{Builder, Expr, sum, table, wires},
     fold::Layout,
@@ -35,8 +35,8 @@ fn metadata_weight(eq: &[Expr], metadata: &[Metadata], f: impl Fn(&Metadata) -> 
         s.add(&x.clone().scale(E::new(f(c), 0)))
     })
 }
-fn population(mode: Backend, meta: &[Metadata], x: usize) -> Definition {
-    let mut b = Builder::new(mode, 4, 0);
+fn population(meta: &[Metadata], x: usize) -> Definition {
+    let mut b = Builder::new(4, 0);
     let w = wires(0, 4); // child,component,count,y
     b.right.push(port(header::COUNT, &w));
     let eq = table(
@@ -74,9 +74,9 @@ fn population(mode: Backend, meta: &[Metadata], x: usize) -> Definition {
     b.left.push(port(super::gate::COUNTS, &payload));
     b.finish(None, vec![])
 }
-fn tile(mode: Backend, layout: Layout) -> Definition {
+fn tile(layout: Layout) -> Definition {
     let x = layout.x;
-    let mut b = Builder::new(mode, 10, 0);
+    let mut b = Builder::new(10, 0);
     let w = wires(0, 10);
     b.right.push(port(header::DESCRIPTOR, &w));
     let aux = b.advice(8); // count, is Keccak, read#, source width, free, slack, Keccak end, slack
@@ -192,9 +192,9 @@ pub(super) struct Bounds {
 impl Bounds {
     pub fn build(p: &mut Assembly, layout: Layout, meta: &[Metadata]) -> Self {
         assert_eq!(p.len(), POP);
-        let mode = p.mode;
-        let population = p.add(population(mode, meta, layout.x));
-        let tile = p.add(tile(mode, layout));
+
+        let population = p.add(population(meta, layout.x));
+        let tile = p.add(tile(layout));
         #[cfg(not(feature = "prover"))]
         let _ = (population, tile);
         Self {

@@ -6,7 +6,7 @@ use crate::{literal_id, programs::xmss_dsl::circuit::{self as components, REGIST
 #[cfg(feature = "prover")]
 use super::field::Kernel;
 use super::{
-    field::{Assembly, Backend, Builder, Definition, Expr, fields, port, wires},
+    field::{Assembly, Builder, Definition, Expr, fields, port, wires},
     partition, tiling,
 };
 use crate::{
@@ -81,7 +81,7 @@ pub(super) fn group_hash_inputs(
     }))
 }
 
-fn query(mode: Backend, first: bool) -> Definition {
+fn query(first: bool) -> Definition {
     let folds = if first {
         leanvm_verifier::INITIAL_FOLDING_FACTOR
     } else {
@@ -89,7 +89,7 @@ fn query(mode: Backend, first: bool) -> Definition {
     };
     // child, level, ordinal, sampled index, block length, alpha/beta pairs
     let n = 5 + 4 * folds;
-    let mut b = Builder::new(mode, n + 1, 0);
+    let mut b = Builder::new(n + 1, 0);
     let w = wires(0, n);
     let rank = wires(n, 1);
     b.right.push(port(QUERY, &[&[C(u64::from(!first))], &w]));
@@ -178,7 +178,7 @@ pub(super) struct Rows {
 impl Rows {
     pub fn build(p: &mut Assembly) -> Self {
         assert_eq!(p.len(), BASE);
-        let rows = [true, false].map(|first| p.add(query(p.mode, first)));
+        let rows = [true, false].map(|first| p.add(query(first)));
         let branches = [1, 2, 3].map(|mask| p.add(branch(mask)));
         let fork = p.add(fork());
         #[cfg(not(feature = "prover"))]
@@ -247,9 +247,7 @@ mod tests {
 
     #[test]
     fn repeated_row_authentication_strictly_increases_rank_even_at_the_word_boundary() {
-        let Definition::Word { body, .. } = fork() else {
-            unreachable!()
-        };
+        let Definition { body, .. } = fork();
         let c = body.compile(0, &[]).unwrap();
         for stamp in [0, 1, 31, u64::MAX / 2, 1 << 63, u64::MAX] {
             let Stage::Finished(run) = c.kernel.start(&[7, 3, 9, stamp, 1, 2, 3, 4]).unwrap()

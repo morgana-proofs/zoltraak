@@ -9,7 +9,7 @@ mod tile;
 mod tree;
 #[cfg(feature = "prover")]
 use super::field::Kernel;
-use super::field::{Assembly, Backend, Definition};
+use super::field::{Assembly, Definition};
 use super::{
     field::{Builder, Expr, encode as map, fields, port, sum, table, wires},
     fold::Layout,
@@ -56,8 +56,8 @@ fn register(b: &mut Builder, key: &[WordSource], value: &[WordSource]) {
     b.left.push(port(CELL, &[key, &[C(0)], value]));
     b.right.push(port(CELL, &[key, &end, value]));
 }
-fn root(mode: Backend) -> Definition {
-    let mut b = Builder::new(mode, 4, 0);
+fn root() -> Definition {
+    let mut b = Builder::new(4, 0);
     let w = wires(0, 4); // child,D,y,number of tiles
     b.right.push(port(header::SHAPE, &[&w]));
     let ends = b.advice(8);
@@ -83,8 +83,8 @@ fn root(mode: Backend) -> Definition {
     }
     b.finish(None, vec![])
 }
-fn query(mode: Backend, l: Layout) -> Definition {
-    let mut b = Builder::new(mode, 4, 0);
+fn query(l: Layout) -> Definition {
+    let mut b = Builder::new(4, 0);
     let w = wires(0, 4);
     let kinds = table(&mut b, &w[1], 2);
     let src = width(&mut b, &w[2], kinds[0].clone().plus_one());
@@ -145,9 +145,9 @@ fn query(mode: Backend, l: Layout) -> Definition {
         .push(port(MATCH, &[&w[..2], &[end], &axes[0], &after]));
     b.finish(Some(QUERY), vec![])
 }
-fn chunk(mode: Backend) -> Definition {
+fn chunk() -> Definition {
     // child, kind, axis, chunk, actual width, then low-first coordinates
-    let mut b = Builder::new(mode, 5 + 2 * W, 0);
+    let mut b = Builder::new(5 + 2 * W, 0);
     let w = wires(0, 5 + 2 * W);
     let eq = table(&mut b, &w[4], 4);
     b.zero(sum(&eq[W + 1..]));
@@ -171,9 +171,9 @@ fn chunk(mode: Backend) -> Definition {
     }
     b.finish(Some(CHUNK), vec![])
 }
-fn matches(mode: Backend, width: usize, axis: usize) -> Definition {
+fn matches(width: usize, axis: usize) -> Definition {
     let n = 3 + 2 * (width + if axis == 5 { SOURCE } else { width });
-    let mut b = Builder::new(mode, n, 0);
+    let mut b = Builder::new(n, 0);
     let w = wires(0, n);
     let (p, s) = w[3..].split_at(2 * width);
     if axis == 5 {
@@ -211,18 +211,18 @@ pub(super) struct Tiles {
 impl Tiles {
     pub fn build(p: &mut Assembly, l: Layout) -> Self {
         assert_eq!(p.len(), ROOT);
-        let mode = p.mode;
+
         let cs = [
-            root(mode),
-            query(mode, l),
-            chunk(mode),
+            root(),
+            query(l),
+            chunk(),
             tree::node(Some(0)),
             tree::node(Some(1)),
             tree::node(Some(2)),
             tree::node(Some(3)),
             tree::node(None),
-            matches(mode, Y, 4),
-            matches(mode, l.x, 5),
+            matches(Y, 4),
+            matches(l.x, 5),
             tile::definition(l, tile::Kind::Word),
             tile::definition(l, tile::Kind::Bit),
             tile::definition(l, tile::Kind::Keccak),

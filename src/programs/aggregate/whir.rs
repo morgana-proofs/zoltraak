@@ -3,7 +3,7 @@
 //! authenticated row contributes both its corrected value and terminal weight.
 #[cfg(feature = "prover")]
 use super::field::Kernel;
-use super::field::{Assembly, Backend, Definition};
+use super::field::{Assembly, Definition};
 use super::{
     closing,
     common::parameter,
@@ -41,8 +41,8 @@ fn receive(b: &mut Builder, tag: u64, data: &[WordSource]) {
     b.right.push(port(tag, &[data]));
     b.left.push(vec![C(UNUSED)]);
 }
-fn root(mode: Backend) -> Definition {
-    let mut b = Builder::new(mode, 11, 0);
+fn root() -> Definition {
+    let mut b = Builder::new(11, 0);
     let w = wires(0, 11);
     b.right.push(port(closing::PCS, &[&w]));
     let term = parameter(&mut b, &w[0], 6, D);
@@ -67,8 +67,8 @@ fn root(mode: Backend) -> Definition {
     );
     b.finish(None, vec![])
 }
-fn samples(mode: Backend) -> Definition {
-    let mut b = Builder::new(mode, 5, 1);
+fn samples() -> Definition {
+    let mut b = Builder::new(5, 1);
     let w = wires(0, 5);
     let end = b.advice(1);
     b.left.push(port(POS, &[&w, &[C(0)]]));
@@ -89,8 +89,8 @@ fn depths() -> Vec<usize> {
     range.dedup();
     range
 }
-fn packet(mode: Backend) -> Definition {
-    let mut b = Builder::new(mode, 7, 2);
+fn packet() -> Definition {
+    let mut b = Builder::new(7, 2);
     let w = wires(0, 7);
     b.right.push(port(POS, &[&w[..6]]));
     b.check_sum(&w[5], &w[6], &w[3]);
@@ -137,8 +137,8 @@ fn packet(mode: Backend) -> Definition {
         .push(port(POS, &[&w[..4], &[cur.at.clone(), idx.clone()]]));
     b.finish(None, vec![cur.at, idx])
 }
-fn batch(mode: Backend) -> Definition {
-    let mut b = Builder::new(mode, CTX, 4);
+fn batch() -> Definition {
+    let mut b = Builder::new(CTX, 4);
     let w = wires(0, CTX);
     let final_state = b.advice(6);
     b.left.push(port(
@@ -209,9 +209,9 @@ fn shifted(b: &mut Builder, le: &[Expr], p: &[Expr], j: usize, after: bool) -> E
         }
     })
 }
-fn level(mode: Backend, ext: bool) -> Definition {
+fn level(ext: bool) -> Definition {
     let n = 12 + 2 * D;
-    let mut b = Builder::new(mode, n, 0);
+    let mut b = Builder::new(n, 0);
     let w = wires(0, n);
     receive(&mut b, LEVEL, &w);
     b.left.push(port(
@@ -362,20 +362,20 @@ pub(super) struct Opening {
 impl Opening {
     pub fn build(p: &mut Assembly) -> Self {
         assert_eq!(p.len(), ROOT);
-        let mode = p.mode;
+
         let plans: Vec<_> = [
-            root(mode),
-            level(mode, false),
-            level(mode, true),
-            samples(mode),
-            packet(mode),
-            batch(mode),
+            root(),
+            level(false),
+            level(true),
+            samples(),
+            packet(),
+            batch(),
         ]
         .into_iter()
         .chain(
             query::Kind::ALL
                 .into_iter()
-                .flat_map(|kind| [1, query::GROUP].map(|n| query::worker(mode, kind, n))),
+                .flat_map(|kind| [1, query::GROUP].map(|n| query::worker(kind, n))),
         )
         .map(|d| p.add(d))
         .collect();

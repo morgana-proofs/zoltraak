@@ -3,7 +3,7 @@
 //! supplies its Fiat–Shamir digest, claimed value and terminal weight.
 #[cfg(feature = "prover")]
 use super::field::Kernel;
-use super::field::{Assembly, Backend, Definition};
+use super::field::{Assembly, Definition};
 use super::field::{Builder, Expr, fields, wires};
 use super::partition::{BASE, OUTPUT};
 use crate::description::WordSource;
@@ -85,10 +85,10 @@ fn cursor(index: WordSource, p: &[WordSource], s: &[WordSource]) -> Vec<WordSour
     tagged(CURSOR, [vec![index], p.to_vec(), s.to_vec()].concat())
 }
 
-fn root(mode: Backend, layout: Layout) -> Definition {
+fn root(layout: Layout) -> Definition {
     let dt = layout.tensor();
     let args = 5 + 2 * (dt + DK + 2);
-    let mut b = Builder::new(mode, args, 0);
+    let mut b = Builder::new(args, 0);
     let w = wires(0, args);
     b.right.push(tagged(OUTPUT, w.clone()));
     b.nonzero(Expr::word(&w[0]));
@@ -125,10 +125,10 @@ fn root(mode: Backend, layout: Layout) -> Definition {
     b.zero(Expr::pair(&round[9..11]).add(&tv).add(&kv));
     b.finish(None, vec![])
 }
-fn child(mode: Backend, layout: Layout) -> Definition {
+fn child(layout: Layout) -> Definition {
     let n = 2 * layout.dim();
     let args = 1 + n + STATE;
-    let mut b = Builder::new(mode, args, 0);
+    let mut b = Builder::new(args, 0);
     let w = wires(0, args);
     let p = &w[1..1 + n];
     let mut state = w[1 + n..].to_vec();
@@ -153,10 +153,10 @@ fn child(mode: Backend, layout: Layout) -> Definition {
     b.left.push(cursor(next, p, &state));
     b.finish(None, vec![])
 }
-fn step(mode: Backend, layout: Layout) -> Definition {
+fn step(layout: Layout) -> Definition {
     let n = 2 * layout.dim();
     let args = 4 + n + STATE;
-    let mut b = Builder::new(mode, args, STATE);
+    let mut b = Builder::new(args, STATE);
     let w = wires(0, args);
     let s = &w[4 + n..];
     let record = b.call(
@@ -177,9 +177,9 @@ fn step(mode: Backend, layout: Layout) -> Definition {
     out.extend(b.field(Expr::pair(&s[17..19]).add(&h).add(&t)));
     b.finish(Some(STEP), out)
 }
-fn round(mode: Backend) -> Definition {
+fn round() -> Definition {
     // Advance the nine capacity words and the previous value at the prescribed coordinate.
-    let mut b = Builder::new(mode, 13, 11);
+    let mut b = Builder::new(13, 11);
     let w = wires(0, 13);
     let coeff = b.advice(4);
     let rate = [&coeff[..2], &[C(0), C(1)], &coeff[2..], &[C(0), C(1)]].concat();
@@ -255,9 +255,9 @@ fn tensor_weight(b: &mut Builder, layout: Layout, q: &[Expr], p: &[Expr]) -> Exp
     sum = sum.add(&tuple);
     b.product([source, sum].into_iter().chain(triple))
 }
-fn record(mode: Backend, layout: Layout, kind: usize) -> Definition {
+fn record(layout: Layout, kind: usize) -> Definition {
     let args = 2 + 2 * layout.dim();
-    let mut b = Builder::new(mode, args, 8);
+    let mut b = Builder::new(args, 8);
     let w = wires(0, args);
     let n = layout.record_fields(kind);
     let raw = b.advice(2 * n);
@@ -295,16 +295,16 @@ pub(super) struct Fold {
 impl Fold {
     pub fn build(p: &mut Assembly, layout: Layout) -> Self {
         assert_eq!(p.len(), ROOT);
-        let mode = p.mode;
+
         let components = [
-            root(mode, layout),
-            child(mode, layout),
-            step(mode, layout),
-            record(mode, layout, 0),
-            record(mode, layout, 1),
-            record(mode, layout, 2),
-            record(mode, layout, 3),
-            round(mode),
+            root(layout),
+            child(layout),
+            step(layout),
+            record(layout, 0),
+            record(layout, 1),
+            record(layout, 2),
+            record(layout, 3),
+            round(),
         ];
         let kernels: Vec<_> = components.into_iter().map(|d| p.add(d)).collect();
         #[cfg(not(feature = "prover"))]

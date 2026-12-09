@@ -3,7 +3,7 @@
 //! overwrite permutation, as in the donor sponge.
 #[cfg(feature = "prover")]
 use super::field::Kernel;
-use super::field::{Assembly, Backend, Definition};
+use super::field::{Assembly, Definition};
 use super::{
     field::{Builder, Expr, port, sum, table, wires},
     merkle, sponge,
@@ -79,10 +79,10 @@ impl Cursor {
         v
     }
 }
-fn start(mode: Backend) -> Definition {
+fn start() -> Definition {
     // child, Keccak count, initial cap. The end position is supplied by the
     // final WHIR check, so an earlier prefix can never be accepted as a proof.
-    let mut b = Builder::new(mode, 11, 0);
+    let mut b = Builder::new(11, 0);
     let w = wires(0, 11);
     let end = b.advice(10);
     b.right.push(port(
@@ -100,10 +100,10 @@ fn start(mode: Backend) -> Definition {
     b.right.push(port(FINISH, &[&w[..1], &end[..1]]));
     b.finish(None, vec![])
 }
-fn block(mode: Backend, fixed: Option<(u64, bool)>) -> Definition {
+fn block(fixed: Option<(u64, bool)>) -> Definition {
     // child, position, previous overflow flag, cap, number of ordinary
     // observations, is draw, grinding bits, observation slots, nonce.
-    let mut b = Builder::new(mode, 25, 0);
+    let mut b = Builder::new(25, 0);
     let mut w = wires(0, 25);
     if let Some((observations, draw)) = fixed {
         w[12..15].clone_from_slice(&[C(observations), C(u64::from(draw)), C(0)]);
@@ -193,12 +193,12 @@ pub(super) struct Schedule {
 impl Schedule {
     pub fn build(p: &mut Assembly) -> Self {
         assert_eq!(p.len(), BLOCK);
-        let mode = p.mode;
+
         let blocks: Vec<_> = std::iter::once(None)
             .chain(FIXED_BLOCKS.map(Some))
-            .map(|kind| p.add(block(mode, kind)))
+            .map(|kind| p.add(block(kind)))
             .collect();
-        let start = p.add(start(mode));
+        let start = p.add(start());
         #[cfg(not(feature = "prover"))]
         let _ = (blocks, start);
         Self {

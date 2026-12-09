@@ -125,9 +125,7 @@ mod tests {
     #[test]
     fn packed_edges_match_canonical_bytes_across_descriptors_and_at_last_ordinal() {
         for (count, first) in [(1, u32::MAX - 1), (BATCH, u32::MAX - 15)] {
-            let Definition::Word { body, .. } = component(count) else {
-                unreachable!()
-            };
+            let Definition { body, .. } = component(count);
             let compiled = body.compile(0, &[]).unwrap();
             let mut args = vec![9, u64::from(first), 28, 12];
             let mut expected = vec![];

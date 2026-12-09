@@ -3,7 +3,7 @@
 //! records so the width of a program tuple never depends on its own gamma list.
 #[cfg(feature = "prover")]
 use super::field::Kernel;
-use super::field::{Assembly, Backend, Definition};
+use super::field::{Assembly, Definition};
 use super::{
     field::{Builder, Expr, encode, fields, packed, port, sum, table, wires},
     fold::Layout,
@@ -50,18 +50,6 @@ pub(super) fn parameter(b: &mut Builder, id: &WordSource, kind: u64, len: usize)
     publish(b, id, kind, &v, false);
     v
 }
-fn natural_add(b: &mut Builder, a: &[Expr], c: &[Expr]) -> Vec<Expr> {
-    let mut carry = Expr::default();
-    let mut out = vec![];
-    for (x, y) in a.iter().zip(c) {
-        let d = x.clone().add(y);
-        out.push(d.clone().add(&carry));
-        let g = b.mul(x.clone(), y.clone());
-        carry = g.add(&b.mul(carry, d));
-    }
-    b.zero(carry);
-    out
-}
 /// Binary representation of the larger permutation side. The last (most
 /// significant) unequal bit decides which natural integer is larger.
 fn degree_bits(l: Layout) -> usize {
@@ -97,66 +85,38 @@ fn fingerprint_grind(b: &mut Builder, totals: &[WordSource], width: usize) -> Wo
     }
     b.base(strength)
 }
-fn count(mode: Backend, l: Layout) -> Definition {
-    if mode == Backend::Dsl {
-        use crate::dsl::typed::{ComponentBuilder, Word, lower_with};
+fn count(l: Layout) -> Definition {
+    use crate::dsl::typed::{ComponentBuilder, Word, lower_with};
 
-        let definition = lower_with(8, |b| {
-            let w = b.input_words::<8>();
-            b.receive_words(shape::POPULATION, &w[..6]);
-            b.receive_words(DEGREE, &[w[0], w[1], w[6], w[7]]);
-            let [next] = b.add_words32([&w[1]], [&Word::constant(1)]);
-            b.assert_words_unsigned([&w[2]], (MAX_Y + 1) as u8);
-            let width = u8::try_from(degree_bits(l)).expect("permutation degree width");
-            assert!(MAX_Y + l.slots < usize::from(width));
-            let totals: [Word<'_>; 2] = std::array::from_fn(|side| {
-                let slots = w[4 + side];
-                b.assert_words_unsigned([&slots], (l.slots + 1) as u8);
-                let mut degree = w[6 + side];
-                for i in 0..=l.slots {
-                    let [partial] = b.mask_words([&slots.bit(i as u8)], [&w[2]]);
-                    // count has at most MAX_Y+1 bits, so rotation is an exact left shift.
-                    let [shifted] = b.rotate_words_left([&partial], i as u32);
-                    [degree] = b.add_words_bounded([&degree], [&shifted], width);
-                }
-                degree
-            });
-            b.send_words(DEGREE, &[w[0], next, totals[0], totals[1]]);
-            b.return_words(&totals);
-        }).expect("valid permutation count definition");
-        return Definition::word(None, 8, 2, definition);
-    }
-    // child, index, count, instance width, two slot counts, degree sums
-    let mut b = Builder::new(mode, 8, 2);
-    let w = wires(0, 8);
-    b.right.push(port(shape::POPULATION, &[&w[..6]]));
-    b.right.push(port(DEGREE, &[&w[..2], &w[6..]]));
-    let next = b.increment(&w[1]);
-    let cb = b.bits(&w[2], MAX_Y + 1);
-    let mut totals = vec![];
-    for side in 0..2 {
-        let slots = b.bits(&w[4 + side], l.slots + 1);
-        let mut degree = b.bits(&w[6 + side], degree_bits(l));
-        for (i, s) in slots.into_iter().enumerate() {
-            let mut row = vec![Expr::default(); degree_bits(l)];
-            for (j, n) in cb.iter().enumerate() {
-                row[i + j] = b.mul(s.clone(), n.clone());
+    let definition = lower_with(8, |b| {
+        let w = b.input_words::<8>();
+        b.receive_words(shape::POPULATION, &w[..6]);
+        b.receive_words(DEGREE, &[w[0], w[1], w[6], w[7]]);
+        let [next] = b.add_words32([&w[1]], [&Word::constant(1)]);
+        b.assert_words_unsigned([&w[2]], (MAX_Y + 1) as u8);
+        let width = u8::try_from(degree_bits(l)).expect("permutation degree width");
+        assert!(MAX_Y + l.slots < usize::from(width));
+        let totals: [Word<'_>; 2] = std::array::from_fn(|side| {
+            let slots = w[4 + side];
+            b.assert_words_unsigned([&slots], (l.slots + 1) as u8);
+            let mut degree = w[6 + side];
+            for i in 0..=l.slots {
+                let [partial] = b.mask_words([&slots.bit(i as u8)], [&w[2]]);
+                // count has at most MAX_Y+1 bits, so rotation is an exact left shift.
+                let [shifted] = b.rotate_words_left([&partial], i as u32);
+                [degree] = b.add_words_bounded([&degree], [&shifted], width);
             }
-            degree = natural_add(&mut b, &degree, &row);
-            // Materialize the bits before the next addition.
-            for v in &mut degree {
-                *v = Expr::word(&b.base(v.clone()));
-            }
-        }
-        totals.push(b.base(encode(&degree, |i| 1 << i)));
-    }
-    b.left.push(port(DEGREE, &[&[w[0].clone(), next], &totals]));
-    b.finish(None, totals)
+            degree
+        });
+        b.send_words(DEGREE, &[w[0], next, totals[0], totals[1]]);
+        b.return_words(&totals);
+    }).expect("valid permutation count definition");
+    Definition::word(None, 8, 2, definition)
 }
-fn row(mode: Backend) -> Definition {
+fn row() -> Definition {
     // child,row,the actual eight rebased statement words,beta,gamma[0..10],accumulator
     let n = 10 + 2 * 12;
-    let mut b = Builder::new(mode, n, 2);
+    let mut b = Builder::new(n, 2);
     let w = wires(0, n);
     b.right
         .push(port(header::BOUNDARY, &[&[w[0].clone(), C(2)], &w[1..10]]));
@@ -185,8 +145,8 @@ fn local_query(b: &mut Builder, cur: &mut Cursor, l: Layout, yy: &[Expr]) -> Vec
     p.extend((0..l.z).map(|_| cur.sample(b, 0)));
     p
 }
-fn init(mode: Backend, l: Layout) -> Definition {
-    let mut b = Builder::new(mode, 4, 5);
+fn init(l: Layout) -> Definition {
+    let mut b = Builder::new(4, 5);
     let w = wires(0, 4); // child,D,y,Keccak count
     b.right.push(port(SIZE, &[&w]));
     b.right.push(port(
@@ -267,9 +227,9 @@ fn init(mode: Backend, l: Layout) -> Definition {
     b.left.push(port(NEXT, &[&w, &[C(0)]]));
     b.finish(None, [vec![cur.at], roots].concat())
 }
-fn prod_round(mode: Backend, active: bool) -> Definition {
+fn prod_round(active: bool) -> Definition {
     // The caller binds activity in the target ID. An idle coordinate preserves the claim and cursor.
-    let mut b = Builder::new(mode, 6, 5);
+    let mut b = Builder::new(6, 5);
     let w = wires(0, 6);
     if !active {
         return b.finish(
@@ -290,10 +250,10 @@ fn prod_round(mode: Backend, active: bool) -> Definition {
     let out = [vec![cur.at], b.field(r), b.field(val)].concat();
     b.finish(Some(PRODUCT_ROUND), out)
 }
-fn layer(mode: Backend, l: Layout, k: usize) -> Definition {
+fn layer(l: Layout, k: usize) -> Definition {
     let max = MAX_Y + l.z + l.slots - 1;
     let n = 4 + 2 * max + 4;
-    let mut b = Builder::new(mode, n, 1 + 2 * max + 4);
+    let mut b = Builder::new(n, 1 + 2 * max + 4);
     let w = wires(0, n);
     b.right.push(port(TREE, &[&w]));
     let remaining = table(&mut b, &w[1], 6);
@@ -364,15 +324,15 @@ pub(super) struct Phases {
 impl Phases {
     pub fn build(p: &mut Assembly, l: Layout) -> Self {
         assert_eq!(p.len(), INIT);
-        let mode = p.mode;
+
         let plans: Vec<_> = [
-            init(mode, l),
-            count(mode, l),
-            row(mode),
-            layer(mode, l, 1),
-            layer(mode, l, 2),
-            prod_round(mode, true),
-            prod_round(mode, false),
+            init(l),
+            count(l),
+            row(),
+            layer(l, 1),
+            layer(l, 2),
+            prod_round(true),
+            prod_round(false),
         ]
         .into_iter()
         .map(|d| p.add(d))

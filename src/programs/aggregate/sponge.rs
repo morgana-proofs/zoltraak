@@ -2,14 +2,14 @@
 //! overwrite sponge's pending output scalar and its nonce/challenge convention.
 #[cfg(feature = "prover")]
 use super::field::Kernel;
-use super::field::{Assembly, Backend, Definition};
+use super::field::{Assembly, Definition};
 use super::{
     field::{Builder, Expr, fields, sum, wires},
     keccak, partition,
 };
 use crate::{
-    Component, E,
-    description::{FieldAffine, Relation, WordSource},
+    E,
+    description::WordSource,
 };
 use WordSource::Constant as C;
 use leanvm_verifier::keccak::PRODUCT_BITS;
@@ -86,9 +86,9 @@ fn power_flags(b: &mut Builder, n: &WordSource, max: usize) -> Vec<Expr> {
         .map(|i| keccak::larger_than_pow2(b, &bs, i))
         .collect()
 }
-fn open(mode: Backend, max_y: usize) -> Definition {
+fn open(max_y: usize) -> Definition {
     // ordinal, self key, Keccak count, stacked log, header digest
-    let mut b = Builder::new(mode, 11, 9);
+    let mut b = Builder::new(11, 9);
     let w = wires(0, 11);
     let id = &w[0];
     let key = &w[1..5];
@@ -216,9 +216,9 @@ fn open(mode: Backend, max_y: usize) -> Definition {
     ));
     b.finish(None, cap)
 }
-fn layer(mode: Backend, max_y: usize) -> Definition {
+fn layer(max_y: usize) -> Definition {
     let m = 1 + max_y - 4;
-    let mut b = Builder::new(mode, 14, 9);
+    let mut b = Builder::new(14, 9);
     let w = wires(0, 14);
     let ordinal = &w[0];
     let step = &w[1];
@@ -308,7 +308,7 @@ fn layer(mode: Backend, max_y: usize) -> Definition {
 }
 pub(super) struct Prefix {
     #[cfg(feature = "prover")]
-    identity: Option<Kernel>,
+    identity: Kernel,
     #[cfg(feature = "prover")]
     open: Kernel,
     #[cfg(feature = "prover")]
@@ -319,25 +319,10 @@ pub(super) struct Prefix {
 impl Prefix {
     pub fn build(p: &mut Assembly, max_y: usize) -> Self {
         assert_eq!(p.len(), OPEN);
-        let mode = p.mode;
-        let open = p.add(open(mode, max_y));
-        let layer = p.add(layer(mode, max_y));
-        let inout = wires(0, 25);
-        // Inactive coordinates keep the nine capacity words and perform no permutation.
-        let noop = Component {
-            witness_words: 25,
-            left: vec![],
-            right: vec![[vec![C(0), C(IDENTITY as u64)], inout.clone(), inout].concat()],
-            relation: Relation::FieldR1cs {
-                rows: vec![std::array::from_fn(|_| FieldAffine::default())],
-            },
-        };
-        let identity = if mode == Backend::Dsl {
-            Some(p.add(Builder::new(mode, 25, 25).finish(Some(IDENTITY), wires(0, 25))))
-        } else {
-            p.raw(noop, Some((25, 25)));
-            None
-        };
+
+        let open = p.add(open(max_y));
+        let layer = p.add(layer(max_y));
+        let identity = p.add(Builder::new(25, 25).finish(Some(IDENTITY), wires(0, 25)));
         #[cfg(not(feature = "prover"))]
         let _ = (open, layer, identity);
         Self {
@@ -387,13 +372,9 @@ impl Prefix {
         }
         let call = |out: &mut [Vec<Vec<u64>>], id: usize, w: &[u64]| -> crate::Result<Vec<u64>> {
             if id == IDENTITY {
-                if let Some(k) = &self.identity {
-                    let (f, v) = k.run(w, &[], |_, _| unreachable!())?;
-                    f.emit(id, out);
-                    return Ok(v);
-                }
-                out[id].push(w.to_vec());
-                Ok(w.to_vec())
+                let (f, result) = self.identity.run(w, &[], |_, _| unreachable!())?;
+                f.emit(id, out);
+                Ok(result)
             } else {
                 super::permutation_frame(out, id, w)
             }

@@ -3,7 +3,7 @@
 //! to the child verifier. The same public fields supply both inherited records.
 #[cfg(feature = "prover")]
 use super::field::Kernel;
-use super::field::{Assembly, Backend, Definition};
+use super::field::{Assembly, Definition};
 use super::{
     field::{Builder, wires},
     fold, partition,
@@ -20,8 +20,8 @@ pub(super) const PUBLIC_ROW: u64 = u64::from_le_bytes(*b"RCScell1");
 fn port(tag: u64, args: Vec<WordSource>) -> Vec<WordSource> {
     [vec![C(tag)], args].concat()
 }
-fn start(mode: Backend, layout: fold::Layout) -> Definition {
-    let mut b = Builder::new(mode, 7, 0);
+fn start(layout: fold::Layout) -> Definition {
+    let mut b = Builder::new(7, 0);
     let w = wires(0, 7); // first,end,ordinal,key
     b.right.push(port(partition::CHILD_INPUT, w.clone()));
     b.left.push(port(
@@ -64,8 +64,8 @@ fn start(mode: Backend, layout: fold::Layout) -> Definition {
     ));
     b.finish(None, vec![])
 }
-fn row(mode: Backend) -> Definition {
-    let mut b = Builder::new(mode, 3, 0);
+fn row() -> Definition {
+    let mut b = Builder::new(3, 0);
     let w = wires(0, 3);
     b.right.push(port(WALK, w.clone()));
     let data = b.advice(8);
@@ -87,9 +87,9 @@ pub(super) struct Intake {
 impl Intake {
     pub fn build(p: &mut Assembly, l: fold::Layout) -> Self {
         assert_eq!(p.len(), START);
-        let mode = p.mode;
-        let start = p.add(start(mode, l));
-        let row = p.add(row(mode));
+
+        let start = p.add(start(l));
+        let row = p.add(row());
         #[cfg(not(feature = "prover"))]
         let _ = (start, row);
         Self {

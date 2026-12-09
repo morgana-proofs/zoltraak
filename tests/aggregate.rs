@@ -9,12 +9,6 @@ use rcs::programs::aggregate::{AggregateProgram, Segment};
 #[test]
 fn self_aggregation_with_mixed_and_recursive_ranges() {
     parallel::set_num_threads(1);
-    exercise(programs::aggregate_reference::program().unwrap());
-}
-
-#[test]
-fn dsl_self_aggregation_with_mixed_and_recursive_ranges() {
-    parallel::set_num_threads(1);
     let program = programs::aggregate_dsl::program().unwrap();
     assert!(
         program.recursive_witness_source().unwrap() == include_str!("../witness/src/recursive.rs"),

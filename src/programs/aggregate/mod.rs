@@ -5,7 +5,6 @@
 //! over a proper contiguous subrange with at least two rows. One quadratic
 //! sumcheck folds every child’s carried openings and fresh obligations.
 //! The final receiver supplies the public rows to [`AggregateProgram::verify`].
-use crate::description::WordSource;
 use crate::programs::xmss_1_layer::{self as xmss, Claim};
 mod child;
 mod closing;
@@ -23,7 +22,7 @@ mod tiling;
 mod transcript;
 mod whir;
 use crate::verifier::{Accumulator, BooleanBackend, Header, MatrixPair, Profile};
-use crate::{Component, Digest, E, Error, Program, Proof, Result, Statement, Verifier};
+use crate::{Digest, E, Error, Program, Proof, Result, Statement, Verifier};
 
 const WIRES: usize = 11;
 /// The WHIR schedule embedded in the recursive child verifier.
@@ -42,8 +41,6 @@ pub struct NodeProof {
 
 pub struct AggregateProgram {
     pub verifier: Verifier,
-    #[cfg(feature = "prover")]
-    backend: field::Backend,
     #[cfg(feature = "prover")]
     signature_witness: Option<xmss::SignatureKernel>,
     #[cfg(feature = "prover")]
@@ -143,45 +140,24 @@ fn read_output(key: &Verifier, st: &Statement) -> Result<MatrixPair> {
 /// The RCS description, with the same component IDs and dimensions as the
 /// prepared verifier. The fixed point determines tuple and matrix widths.
 pub fn program() -> Result<Program> {
-    Ok(AggregateProgram::build(field::Backend::Reference)?.1)
+    Ok(AggregateProgram::build()?.1)
 }
-/// The word DSL description for the same recursive application. Its program key
-/// binds the compact component layouts.
-pub fn dsl_program() -> Result<Program> {
-    Ok(AggregateProgram::build(field::Backend::Dsl)?.1)
-}
-
 impl AggregateProgram {
     pub fn new() -> Result<Self> {
-        Ok(Self::build(field::Backend::Reference)?.0)
+        Ok(Self::build()?.0)
     }
     pub fn with_leaf_target(
         target: crate::dsl::typed::Target<'static, bool>,
         entry: u32,
     ) -> Result<Self> {
         let leaves = xmss::program_with_target(target)?;
-        Ok(Self::build_with_leaves(field::Backend::Reference, leaves, entry)?.0)
+        Ok(Self::build_with_leaves(leaves, entry)?.0)
     }
-    /// Prepare the self-aggregating program with word DSL components.
-    pub fn new_dsl() -> Result<Self> {
-        Ok(Self::build(field::Backend::Dsl)?.0)
-    }
-    pub fn dsl_with_leaf_target(
-        target: crate::dsl::typed::Target<'static, bool>,
-        entry: u32,
-    ) -> Result<Self> {
-        let leaves = xmss::program_with_target(target)?;
-        Ok(Self::build_with_leaves(field::Backend::Dsl, leaves, entry)?.0)
-    }
-
     /// Emits the recursively linked witness kernels for this application key.
     pub fn recursive_witness_source(&self) -> Result<String> {
         use std::fmt::Write;
 
-        let partition::Partition::Dsl(partition) = &self.partition else {
-            return Err(Error::Description("expected the recursive word DSL".into()));
-        };
-        let kernels: Vec<_> = partition
+        let kernels: Vec<_> = self.partition.0
             .iter()
             .chain(self.recursive_kernels.iter().map(field::linked_kernel))
             .collect();
@@ -190,12 +166,11 @@ impl AggregateProgram {
             .expect("writing to a string cannot fail");
         Ok(source)
     }
-    fn build(backend: field::Backend) -> Result<(Self, Program)> {
-        Self::build_with_leaves(backend, xmss::program()?, ENTRY)
+    fn build() -> Result<(Self, Program)> {
+        Self::build_with_leaves(xmss::program()?, ENTRY)
     }
 
     fn build_with_leaves(
-        backend: field::Backend,
         leaves: Program,
         entry: u32,
     ) -> Result<(Self, Program)> {
@@ -216,9 +191,8 @@ impl AggregateProgram {
             let partition = partition::build(
                 &mut source,
                 &public_input(neutral.tensor.program_id, 0, &neutral),
-                backend,
             )?;
-            let mut source = field::Assembly::new(source, backend);
+            let mut source = field::Assembly::new(source);
             let fold = fold::Fold::build(&mut source, shape);
             let intake = child::Intake::build(&mut source, shape);
             let layers = keccak::Layers::build(&mut source, profile.y_max as usize);
@@ -243,8 +217,6 @@ impl AggregateProgram {
                 );
                 return Ok((
                     Self {
-                        #[cfg(feature = "prover")]
-                        backend,
                         #[cfg(feature = "prover")]
                         signature_witness: None,
                         #[cfg(feature = "prover")]

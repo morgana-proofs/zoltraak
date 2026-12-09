@@ -56,8 +56,8 @@ impl Kind {
     }
 }
 
-pub(super) fn worker(mode: Backend, kind: Kind, count: usize) -> Definition {
-    let mut b = Builder::new(mode, CTX + 7, 7);
+pub(super) fn worker(kind: Kind, count: usize) -> Definition {
+    let mut b = Builder::new(CTX + 7, 7);
     let mut ctx = wires(0, CTX);
     let cap = kind.cap();
     let final_level = kind == Kind::Final;
@@ -254,9 +254,7 @@ mod tests {
                 power *= scalar(5);
             }
             for count in [1, GROUP] {
-                let Definition::Word { body, .. } = worker(Backend::Dsl, kind, count) else {
-                    unreachable!()
-                };
+                let Definition { body, .. } = worker(kind, count);
                 let plan = body.compile(0, &[]).unwrap();
                 let mut state = vec![0, 1, 0, 0, 0, 0, 0];
                 for group in rows.chunks_exact(count) {

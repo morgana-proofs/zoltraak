@@ -13,7 +13,7 @@ fn linear(r: &[u64], [mut lo, mut hi]: [u64; 2], terms: &[(u32, [u64; 2])]) -> z
     zoltraak_witness::E::new(lo, hi)
 }
 
-// Component 0 defined at src/programs/aggregate/partition.rs:167.
+// Component 0 defined at src/programs/aggregate/partition.rs:23.
 #[inline(never)]
 pub fn witness_component_0<H: NativeHost>(h: &mut H, args: [u64; 139]) -> Result<[u64; 0], H::Error> {
     let mut r = vec![0u64; 140];
@@ -25,7 +25,7 @@ pub fn witness_component_0<H: NativeHost>(h: &mut H, args: [u64; 139]) -> Result
     Ok(outputs)
 }
 
-// Component 1 defined at src/programs/aggregate/partition.rs:176.
+// Component 1 defined at src/programs/aggregate/partition.rs:32.
 #[inline(never)]
 pub fn witness_component_1<H: NativeHost>(h: &mut H, args: [u64; 8]) -> Result<[u64; 0], H::Error> {
     let mut r = vec![0u64; 9];
@@ -38,7 +38,7 @@ pub fn witness_component_1<H: NativeHost>(h: &mut H, args: [u64; 8]) -> Result<[
     Ok(outputs)
 }
 
-// Component 2 defined at src/programs/aggregate/partition.rs:185.
+// Component 2 defined at src/programs/aggregate/partition.rs:41.
 #[inline(never)]
 pub fn witness_component_2<H: NativeHost>(h: &mut H, args: [u64; 6]) -> Result<[u64; 0], H::Error> {
     let mut r = vec![0u64; 6];
@@ -49,7 +49,7 @@ pub fn witness_component_2<H: NativeHost>(h: &mut H, args: [u64; 6]) -> Result<[
     Ok(outputs)
 }
 
-// Component 20 defined at src/programs/aggregate/partition.rs:189.
+// Component 20 defined at src/programs/aggregate/partition.rs:45.
 #[inline(never)]
 pub fn witness_component_20<H: NativeHost>(h: &mut H, args: [u64; 9]) -> Result<[u64; 0], H::Error> {
     let mut r = vec![0u64; 15];
@@ -64,7 +64,7 @@ pub fn witness_component_20<H: NativeHost>(h: &mut H, args: [u64; 9]) -> Result<
     Ok(outputs)
 }
 
-// Component 21 defined at src/programs/aggregate/partition.rs:205.
+// Component 21 defined at src/programs/aggregate/partition.rs:61.
 #[inline(never)]
 pub fn witness_component_21<H: NativeHost>(h: &mut H, args: [u64; 4]) -> Result<[u64; 0], H::Error> {
     let mut r = vec![0u64; 4];
@@ -39895,7 +39895,7 @@ fn block_35_43<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> 
     Ok(())
 }
 
-// Component 36 defined at src/programs/aggregate/sponge.rs:336.
+// Component 36 defined at src/programs/aggregate/sponge.rs:325.
 #[inline(never)]
 pub fn witness_component_36<H: NativeHost>(h: &mut H, args: [u64; 25]) -> Result<[u64; 25], H::Error> {
     let mut r = vec![0u64; 25];
@@ -51505,7 +51505,7 @@ pub fn witness_component_70<H: NativeHost>(h: &mut H, args: [u64; 11]) -> Result
     Ok(outputs)
 }
 
-// Component 71 defined at src/programs/aggregate/common.rs:189.
+// Component 71 defined at src/programs/aggregate/common.rs:149.
 #[inline(never)]
 pub fn witness_component_71<H: NativeHost>(h: &mut H, args: [u64; 4]) -> Result<[u64; 5], H::Error> {
     let mut r = vec![0u64; 5940];
@@ -51527,7 +51527,7 @@ pub fn witness_component_71<H: NativeHost>(h: &mut H, args: [u64; 4]) -> Result<
     Ok(outputs)
 }
 
-// Component 71 at src/programs/aggregate/common.rs:189, lowered instructions 0..256.
+// Component 71 at src/programs/aggregate/common.rs:149, lowered instructions 0..256.
 #[inline(never)]
 fn block_71_0<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -51815,7 +51815,7 @@ fn block_71_0<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     Ok(())
 }
 
-// Component 71 at src/programs/aggregate/common.rs:189, lowered instructions 256..512.
+// Component 71 at src/programs/aggregate/common.rs:149, lowered instructions 256..512.
 #[inline(never)]
 fn block_71_1<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -52137,7 +52137,7 @@ fn block_71_1<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     Ok(())
 }
 
-// Component 71 at src/programs/aggregate/common.rs:189, lowered instructions 512..768.
+// Component 71 at src/programs/aggregate/common.rs:149, lowered instructions 512..768.
 #[inline(never)]
 fn block_71_2<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -52484,7 +52484,7 @@ fn block_71_2<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     Ok(())
 }
 
-// Component 71 at src/programs/aggregate/common.rs:189, lowered instructions 768..1024.
+// Component 71 at src/programs/aggregate/common.rs:149, lowered instructions 768..1024.
 #[inline(never)]
 fn block_71_3<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -52782,7 +52782,7 @@ fn block_71_3<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     Ok(())
 }
 
-// Component 71 at src/programs/aggregate/common.rs:189, lowered instructions 1024..1280.
+// Component 71 at src/programs/aggregate/common.rs:149, lowered instructions 1024..1280.
 #[inline(never)]
 fn block_71_4<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -53108,7 +53108,7 @@ fn block_71_4<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     Ok(())
 }
 
-// Component 71 at src/programs/aggregate/common.rs:189, lowered instructions 1280..1536.
+// Component 71 at src/programs/aggregate/common.rs:149, lowered instructions 1280..1536.
 #[inline(never)]
 fn block_71_5<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -53444,7 +53444,7 @@ fn block_71_5<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     Ok(())
 }
 
-// Component 71 at src/programs/aggregate/common.rs:189, lowered instructions 1536..1792.
+// Component 71 at src/programs/aggregate/common.rs:149, lowered instructions 1536..1792.
 #[inline(never)]
 fn block_71_6<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -53833,7 +53833,7 @@ fn block_71_6<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     Ok(())
 }
 
-// Component 71 at src/programs/aggregate/common.rs:189, lowered instructions 1792..2048.
+// Component 71 at src/programs/aggregate/common.rs:149, lowered instructions 1792..2048.
 #[inline(never)]
 fn block_71_7<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -54101,7 +54101,7 @@ fn block_71_7<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     Ok(())
 }
 
-// Component 71 at src/programs/aggregate/common.rs:189, lowered instructions 2048..2304.
+// Component 71 at src/programs/aggregate/common.rs:149, lowered instructions 2048..2304.
 #[inline(never)]
 fn block_71_8<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -54390,7 +54390,7 @@ fn block_71_8<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     Ok(())
 }
 
-// Component 71 at src/programs/aggregate/common.rs:189, lowered instructions 2304..2560.
+// Component 71 at src/programs/aggregate/common.rs:149, lowered instructions 2304..2560.
 #[inline(never)]
 fn block_71_9<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -54682,7 +54682,7 @@ fn block_71_9<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     Ok(())
 }
 
-// Component 71 at src/programs/aggregate/common.rs:189, lowered instructions 2560..2676.
+// Component 71 at src/programs/aggregate/common.rs:149, lowered instructions 2560..2676.
 #[inline(never)]
 fn block_71_10<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -54921,7 +54921,7 @@ fn block_71_10<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> 
     Ok(())
 }
 
-// Component 72 defined at src/programs/aggregate/common.rs:104.
+// Component 72 defined at src/programs/aggregate/common.rs:91.
 #[inline(never)]
 pub fn witness_component_72<H: NativeHost>(h: &mut H, args: [u64; 8]) -> Result<[u64; 2], H::Error> {
     let mut r = vec![0u64; 67];
@@ -54991,7 +54991,7 @@ pub fn witness_component_72<H: NativeHost>(h: &mut H, args: [u64; 8]) -> Result<
     Ok(outputs)
 }
 
-// Component 73 defined at src/programs/aggregate/common.rs:159.
+// Component 73 defined at src/programs/aggregate/common.rs:119.
 #[inline(never)]
 pub fn witness_component_73<H: NativeHost>(h: &mut H, args: [u64; 34]) -> Result<[u64; 2], H::Error> {
     let mut r = vec![0u64; 55];
@@ -55023,7 +55023,7 @@ pub fn witness_component_73<H: NativeHost>(h: &mut H, args: [u64; 34]) -> Result
     Ok(outputs)
 }
 
-// Component 74 defined at src/programs/aggregate/common.rs:296.
+// Component 74 defined at src/programs/aggregate/common.rs:256.
 #[inline(never)]
 pub fn witness_component_74<H: NativeHost>(h: &mut H, args: [u64; 86]) -> Result<[u64; 83], H::Error> {
     let mut r = vec![0u64; 581];
@@ -55063,7 +55063,7 @@ pub fn witness_component_74<H: NativeHost>(h: &mut H, args: [u64; 86]) -> Result
     Ok(outputs)
 }
 
-// Component 75 defined at src/programs/aggregate/common.rs:296.
+// Component 75 defined at src/programs/aggregate/common.rs:256.
 #[inline(never)]
 pub fn witness_component_75<H: NativeHost>(h: &mut H, args: [u64; 86]) -> Result<[u64; 83], H::Error> {
     let mut r = vec![0u64; 2521];
@@ -55082,7 +55082,7 @@ pub fn witness_component_75<H: NativeHost>(h: &mut H, args: [u64; 86]) -> Result
     Ok(outputs)
 }
 
-// Component 75 at src/programs/aggregate/common.rs:296, lowered instructions 0..256.
+// Component 75 at src/programs/aggregate/common.rs:256, lowered instructions 0..256.
 #[inline(never)]
 fn block_75_0<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -55348,7 +55348,7 @@ fn block_75_0<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     Ok(())
 }
 
-// Component 75 at src/programs/aggregate/common.rs:296, lowered instructions 256..512.
+// Component 75 at src/programs/aggregate/common.rs:256, lowered instructions 256..512.
 #[inline(never)]
 fn block_75_1<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -55616,7 +55616,7 @@ fn block_75_1<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     Ok(())
 }
 
-// Component 75 at src/programs/aggregate/common.rs:296, lowered instructions 512..768.
+// Component 75 at src/programs/aggregate/common.rs:256, lowered instructions 512..768.
 #[inline(never)]
 fn block_75_2<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -55883,7 +55883,7 @@ fn block_75_2<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     Ok(())
 }
 
-// Component 75 at src/programs/aggregate/common.rs:296, lowered instructions 768..1024.
+// Component 75 at src/programs/aggregate/common.rs:256, lowered instructions 768..1024.
 #[inline(never)]
 fn block_75_3<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -56152,7 +56152,7 @@ fn block_75_3<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     Ok(())
 }
 
-// Component 75 at src/programs/aggregate/common.rs:296, lowered instructions 1024..1280.
+// Component 75 at src/programs/aggregate/common.rs:256, lowered instructions 1024..1280.
 #[inline(never)]
 fn block_75_4<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -56420,7 +56420,7 @@ fn block_75_4<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     Ok(())
 }
 
-// Component 75 at src/programs/aggregate/common.rs:296, lowered instructions 1280..1536.
+// Component 75 at src/programs/aggregate/common.rs:256, lowered instructions 1280..1536.
 #[inline(never)]
 fn block_75_5<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -56690,7 +56690,7 @@ fn block_75_5<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     Ok(())
 }
 
-// Component 75 at src/programs/aggregate/common.rs:296, lowered instructions 1536..1792.
+// Component 75 at src/programs/aggregate/common.rs:256, lowered instructions 1536..1792.
 #[inline(never)]
 fn block_75_6<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -56969,7 +56969,7 @@ fn block_75_6<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     Ok(())
 }
 
-// Component 75 at src/programs/aggregate/common.rs:296, lowered instructions 1792..2000.
+// Component 75 at src/programs/aggregate/common.rs:256, lowered instructions 1792..2000.
 #[inline(never)]
 fn block_75_7<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     let _ = &h;
@@ -57193,7 +57193,7 @@ fn block_75_7<H: NativeHost>(h: &mut H, r: &mut [u64]) -> Result<(), H::Error> {
     Ok(())
 }
 
-// Component 76 defined at src/programs/aggregate/common.rs:272.
+// Component 76 defined at src/programs/aggregate/common.rs:232.
 #[inline(never)]
 pub fn witness_component_76<H: NativeHost>(h: &mut H, args: [u64; 6]) -> Result<[u64; 5], H::Error> {
     let mut r = vec![0u64; 35];
@@ -57223,7 +57223,7 @@ pub fn witness_component_76<H: NativeHost>(h: &mut H, args: [u64; 6]) -> Result<
     Ok(outputs)
 }
 
-// Component 77 defined at src/programs/aggregate/common.rs:272.
+// Component 77 defined at src/programs/aggregate/common.rs:232.
 #[inline(never)]
 pub fn witness_component_77<H: NativeHost>(h: &mut H, args: [u64; 6]) -> Result<[u64; 5], H::Error> {
     let mut r = vec![0u64; 6];

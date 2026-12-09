@@ -2,7 +2,7 @@
 //! of the eight public channels into one fresh claim on the program tensor.
 #[cfg(feature = "prover")]
 use super::field::Kernel;
-use super::field::{Assembly, Backend, Definition};
+use super::field::{Assembly, Definition};
 use super::{
     common::{self, parameter, publish},
     field::{Builder, Expr, encode, fields, packed, port, sum, table, wires},
@@ -38,8 +38,8 @@ pub(super) fn poly2(b: &mut Builder, cur: &mut Cursor, claim: Expr, on: Expr) ->
     cur.at = out[0].clone();
     (Expr::pair(&out[1..3]), Expr::pair(&out[3..]))
 }
-fn coordinate(mode: Backend) -> Definition {
-    let mut b = Builder::new(mode, 5, 5);
+fn coordinate() -> Definition {
+    let mut b = Builder::new(5, 5);
     let w = wires(0, 5);
     let mut cur = Cursor {
         child: w[0].clone(),
@@ -62,9 +62,9 @@ fn ordinary(b: &mut Builder, cur: &mut Cursor, on: &Expr, v: &Expr, degree: usiz
         .collect::<Vec<_>>();
     [vec![c, v.clone().add(&sum(&tail))], tail].concat()
 }
-fn axis(mode: Backend) -> Definition {
+fn axis() -> Definition {
     // active common gate, active product, Keccak pack/wire messages, draw flag
-    let mut b = Builder::new(mode, 13, 15);
+    let mut b = Builder::new(13, 15);
     let w = wires(0, 13);
     let mut cur = Cursor {
         child: w[0].clone(),
@@ -93,10 +93,10 @@ fn axis(mode: Backend) -> Definition {
     let result = [vec![cur.at], packed(&mut b, &vals), packed(&mut b, &k)].concat();
     b.finish(Some(AXIS), result)
 }
-fn support(mode: Backend, l: Layout) -> Definition {
+fn support(l: Layout) -> Definition {
     // child,index,y-width,then padded y,slot,common z,linear z
     let n = 3 + 2 * (Y + l.slots + 2 * l.z);
-    let mut b = Builder::new(mode, n, 6);
+    let mut b = Builder::new(n, 6);
     let w = wires(0, n);
     let v = fields(&w[3..]);
     let m = b.advice(3);
@@ -140,10 +140,10 @@ impl Shared {
         (p[3..6].to_vec(), p[6].clone())
     }
 }
-fn gate(mode: Backend, l: Layout) -> Definition {
+fn gate(l: Layout) -> Definition {
     let max = Y + l.z + l.slots - 1;
     let n = 4 + 1 + 2 * max + 4;
-    let mut b = Builder::new(mode, n, 1);
+    let mut b = Builder::new(n, 1);
     let w = wires(0, n);
     let id = &w[0];
     let yy = table(&mut b, &w[2], 5);
@@ -430,11 +430,11 @@ pub(super) struct Gate {
 impl Gate {
     pub fn build(p: &mut Assembly, l: Layout) -> Self {
         assert_eq!(p.len(), ROOT);
-        let mode = p.mode;
-        let root = p.add(gate(mode, l));
-        let axis = p.add(axis(mode));
-        let support = p.add(support(mode, l));
-        let coord = p.add(coordinate(mode));
+
+        let root = p.add(gate(l));
+        let axis = p.add(axis());
+        let support = p.add(support(l));
+        let coord = p.add(coordinate());
         #[cfg(not(feature = "prover"))]
         let _ = (root, axis, support, coord);
         Self {

@@ -4,7 +4,7 @@
 mod descriptor;
 #[cfg(feature = "prover")]
 use super::field::Kernel;
-use super::field::{Assembly, Backend, Definition};
+use super::field::{Assembly, Definition};
 use super::{
     child,
     field::{Builder, Expr, port, wires},
@@ -116,9 +116,9 @@ fn data_edges(
         prev = next;
     }
 }
-fn root(mode: Backend, l: Layout) -> Definition {
+fn root(l: Layout) -> Definition {
     let public = 5 + 2 * (l.tensor() + 24); // N, self key, two carried openings
-    let mut b = Builder::new(mode, public + 1, 0);
+    let mut b = Builder::new(public + 1, 0);
     let w = wires(0, public + 1);
     let id = &w[0];
     let n = &w[1];
@@ -317,8 +317,8 @@ fn root(mode: Backend, l: Layout) -> Definition {
     ));
     b.finish(None, vec![])
 }
-fn row(mode: Backend) -> Definition {
-    let mut b = Builder::new(mode, 10, 0);
+fn row() -> Definition {
+    let mut b = Builder::new(10, 0);
     let w = wires(0, 10);
     b.right.push(port(child::PUBLIC_ROW, &[&w]));
     let next = b.increment(&w[1]);
@@ -336,8 +336,8 @@ fn row(mode: Backend) -> Definition {
         .push(port(BOUNDARY, &[&[w[0].clone(), C(2)], &w[1..]]));
     b.finish(None, vec![])
 }
-fn pack(mode: Backend) -> Definition {
-    let mut b = Builder::new(mode, 18, 0);
+fn pack() -> Definition {
+    let mut b = Builder::new(18, 0);
     let w = wires(0, 18); // child, 9 cursors, 8 bytes
     let mut v = Expr::default();
     for j in 0..8 {
@@ -355,9 +355,9 @@ fn pack(mode: Backend) -> Definition {
     send(&mut b, WORD, &w[0], w[1].clone(), w[9].clone(), v, None);
     b.finish(None, vec![])
 }
-fn block(mode: Backend) -> Definition {
+fn block() -> Definition {
     // child, final flag, 25 old lanes, 18 cursors, 17 message words
-    let mut b = Builder::new(mode, 62, 25);
+    let mut b = Builder::new(62, 25);
     let w = wires(0, 62);
     let last = b.bits(&w[1], 1)[0].clone();
     b.right.push(port(
@@ -411,9 +411,9 @@ pub(super) struct Heading {
 impl Heading {
     pub fn build(p: &mut Assembly, l: Layout) -> crate::Result<Self> {
         assert_eq!(p.len(), ROOT);
-        let mode = p.mode;
-        let root = p.add(root(mode, l));
-        let row = p.add(row(mode));
+
+        let root = p.add(root(l));
+        let row = p.add(row());
         let descriptors = [1, descriptor::BATCH].map(|n| p.add(descriptor::component(n)));
         // Only disabled optional root emissions send IDLE. Its sink can consume
         // any number of these and cannot match a real byte or word.
@@ -428,8 +428,8 @@ impl Heading {
             },
             None,
         );
-        let pack = p.add(pack(mode));
-        let block = p.add(block(mode));
+        let pack = p.add(pack());
+        let block = p.add(block());
         #[cfg(feature = "prover")]
         let (root, row, pack) = (
             EdgeSource {

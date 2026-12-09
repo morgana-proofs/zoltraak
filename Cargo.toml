@@ -47,10 +47,6 @@ name = "xmss_witness"
 required-features = ["bench"]
 
 [[example]]
-name = "aggregate_witness"
-required-features = ["bench"]
-
-[[example]]
 name = "aggregate_scale"
 required-features = ["bench"]
 

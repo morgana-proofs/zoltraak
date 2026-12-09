@@ -5,7 +5,7 @@ use rcs::programs::xmss_1_layer::{COMPONENTS, ENTRY as LEAF_ENTRY};
 program_registry!(COMPONENTS);
 
 pub fn definition() -> rcs::Result<AggregateProgram> {
-    AggregateProgram::dsl_with_leaf_target(PROGRAM_REGISTRY.target(LEAF_ENTRY), aggregate::ENTRY)
+    AggregateProgram::with_leaf_target(PROGRAM_REGISTRY.target(LEAF_ENTRY), aggregate::ENTRY)
 }
 
 #[cfg(feature = "prover")]

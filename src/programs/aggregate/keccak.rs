@@ -3,7 +3,7 @@
 //! θ/ρ/π matrix for the fold. The following layer checks its use at that wire.
 #[cfg(feature = "prover")]
 use super::field::Kernel;
-use super::field::{Assembly, Backend, Definition};
+use super::field::{Assembly, Definition};
 use super::{
     child,
     field::{Builder, Expr, fields, packed as pack, wires},
@@ -175,9 +175,9 @@ fn input(b: &mut Builder, w: &[WordSource], m: usize) -> State {
         beta: tail[11].clone(),
     }
 }
-fn round(mode: Backend, max_y: usize) -> Definition {
+fn round(max_y: usize) -> Definition {
     let m = 1 + max_y - 4;
-    let mut b = Builder::new(mode, 3, 0);
+    let mut b = Builder::new(3, 0);
     let w = wires(0, 3); // child,step,count
     b.right.push(tagged(RUN, w[..2].to_vec()));
     let idx = b.bits(&w[1], 4);
@@ -280,8 +280,8 @@ fn round(mode: Backend, max_y: usize) -> Definition {
     ));
     b.finish(None, vec![])
 }
-fn base(mode: Backend, max_y: usize) -> Definition {
-    let mut b = Builder::new(mode, 3, 0);
+fn base(max_y: usize) -> Definition {
+    let mut b = Builder::new(3, 0);
     let w = wires(0, 3);
     b.same(&w[1..2], &[C(12)]);
     b.right.push(tagged(RUN, w[..2].to_vec()));
@@ -338,9 +338,9 @@ pub(super) struct Layers {
 impl Layers {
     pub fn build(p: &mut Assembly, max_y: usize) -> Self {
         assert_eq!(p.len(), ROUND);
-        let mode = p.mode;
-        let round = p.add(round(mode, max_y));
-        let base = p.add(base(mode, max_y));
+
+        let round = p.add(round(max_y));
+        let base = p.add(base(max_y));
         #[cfg(not(feature = "prover"))]
         let _ = (round, base);
         Self {

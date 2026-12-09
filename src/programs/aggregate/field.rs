@@ -1,7 +1,6 @@
 //! Field and word operations shared by the recursive protocol definitions.
 mod assembly;
 use crate::dsl::typed::PackedWords;
-mod reference;
 pub(super) use crate::compiler::field::Expr;
 use crate::{
     E,
@@ -13,9 +12,9 @@ use WordSource::{Constant as C, Witness as W};
 pub(super) use assembly::{Kernel, run_compiled};
 #[cfg(feature = "prover")]
 pub use assembly::{RecursiveHost, RecursiveKernel};
-pub(super) use assembly::{Assembly, Backend, Definition, Linked, linked_kernel};
+pub(super) use assembly::{Assembly, Definition, Linked, linked_kernel};
 #[cfg(feature = "prover")]
-pub(super) use reference::Request;
+pub(super) use assembly::Request;
 pub(super) fn wires(start: usize, n: usize) -> Vec<WordSource> {
     (start..start + n).map(|i| W(i as u32)).collect()
 }
@@ -33,11 +32,7 @@ pub(super) fn encode(x: &[Expr], f: impl Fn(usize) -> u64) -> Expr {
     })
 }
 pub(super) fn table(b: &mut Builder, x: &WordSource, n: usize) -> Vec<Expr> {
-    if let Engine::Packed(d) = &mut b.inner {
-        return d.table(x, n);
-    }
-    let bits = b.bits(x, n);
-    b.eq_table(&bits)
+    b.inner.table(x, n)
 }
 pub(super) fn packed(b: &mut Builder, v: &[Expr]) -> Vec<WordSource> {
     v.iter().cloned().flat_map(|e| b.field(e)).collect()
@@ -48,12 +43,8 @@ pub(super) fn fields(words: &[WordSource]) -> Vec<Expr> {
     pairs.iter().map(|v| Expr::pair(v)).collect()
 }
 
-enum Engine {
-    Reference(reference::Builder),
-    Packed(PackedWords),
-}
 pub(super) struct Builder {
-    inner: Engine,
+    inner: PackedWords,
     args: usize,
     results: usize,
     pub left: Vec<Tuple>,
@@ -61,13 +52,9 @@ pub(super) struct Builder {
 }
 impl Builder {
     #[track_caller]
-    pub fn new(mode: Backend, args: usize, results: usize) -> Self {
-        let inner = match mode {
-            Backend::Reference => Engine::Reference(reference::Builder::new(args, results)),
-            Backend::Dsl => Engine::Packed(PackedWords::new(args)),
-        };
+    pub fn new(args: usize, results: usize) -> Self {
         Self {
-            inner,
+            inner: PackedWords::new(args),
             args,
             results,
             left: vec![],
@@ -75,10 +62,7 @@ impl Builder {
         }
     }
     pub fn advice(&mut self, n: usize) -> Vec<WordSource> {
-        match &mut self.inner {
-            Engine::Reference(b) => b.advice(n),
-            Engine::Packed(b) => b.advice(n),
-        }
+        self.inner.advice(n)
     }
     pub fn event(
         &mut self,
@@ -87,16 +71,10 @@ impl Builder {
         observe: bool,
         bits: WordSource,
     ) -> Vec<WordSource> {
-        match &mut self.inner {
-            Engine::Reference(b) => b.event(current, enabled, observe, bits),
-            Engine::Packed(b) => b.event(current, enabled, observe, bits),
-        }
+        self.inner.event(current, enabled, observe, bits)
     }
     pub fn zero(&mut self, a: Expr) {
-        match &mut self.inner {
-            Engine::Reference(b) => b.zero(a),
-            Engine::Packed(b) => b.zero(a),
-        }
+        self.inner.zero(a)
     }
     pub fn same(&mut self, a: &[WordSource], b: &[WordSource]) {
         assert_eq!(a.len(), b.len());
@@ -105,75 +83,38 @@ impl Builder {
         }
     }
     pub fn mul(&mut self, a: Expr, c: Expr) -> Expr {
-        match &mut self.inner {
-            Engine::Reference(b) => b.mul(a, c),
-            Engine::Packed(b) => b.mul(a, c),
-        }
+        self.inner.mul(a, c)
     }
     pub fn assert_product(&mut self, a: Expr, c: Expr, result: Expr) {
-        match &mut self.inner {
-            Engine::Reference(b) => b.assert_product(a, c, result),
-            Engine::Packed(b) => b.assert_product(a, c, result),
-        }
+        self.inner.assert_product(a, c, result)
     }
     pub fn field(&mut self, a: Expr) -> Vec<WordSource> {
-        match &mut self.inner {
-            Engine::Reference(b) => b.field(a),
-            Engine::Packed(b) => b.field(a),
-        }
+        self.inner.field(a)
     }
     pub fn base(&mut self, a: Expr) -> WordSource {
-        match &mut self.inner {
-            Engine::Reference(b) => b.base(a),
-            Engine::Packed(b) => b.base(a),
-        }
+        self.inner.base(a)
     }
     pub fn nonzero(&mut self, a: Expr) {
-        match &mut self.inner {
-            Engine::Reference(b) => b.nonzero(a),
-            Engine::Packed(b) => b.nonzero(a),
-        }
+        self.inner.nonzero(a)
     }
     pub fn bits(&mut self, w: &WordSource, n: usize) -> Vec<Expr> {
-        match &mut self.inner {
-            Engine::Reference(b) => b.bits(w, n),
-            Engine::Packed(b) => b.bits(w, n),
-        }
+        self.inner.bits(w, n)
     }
     pub fn check_sum(&mut self, a: &WordSource, c: &WordSource, v: &WordSource) {
-        match &mut self.inner {
-            Engine::Reference(b) => b.check_sum(a, c, v),
-            Engine::Packed(b) => b.check_sum(a, c, v),
-        }
+        self.inner.check_sum(a, c, v)
     }
     pub fn increment(&mut self, w: &WordSource) -> WordSource {
-        match &mut self.inner {
-            Engine::Reference(b) => b.increment(w),
-            Engine::Packed(b) => b.increment(w),
-        }
+        self.inner.increment(w)
     }
     pub fn call(&mut self, id: WordSource, args: Vec<WordSource>, n: usize) -> Vec<WordSource> {
-        let out = match &mut self.inner {
-            Engine::Reference(b) => b.call(id.clone(), args.clone(), n),
-            Engine::Packed(b) => b.call(&id, &args, n),
-        };
+        let out = self.inner.call(&id, &args, n);
         self.left.push([vec![C(0), id], args, out.clone()].concat());
         out
     }
     pub fn finish(self, id: Option<usize>, outputs: Vec<WordSource>) -> Definition {
         assert_eq!(self.results, outputs.len());
-        match self.inner {
-            Engine::Reference(mut b) => {
-                b.left = self.left;
-                b.right = self.right;
-                let (component, kernel) = b.finish(id, outputs);
-                Definition::Reference(component, kernel)
-            }
-            Engine::Packed(b) => {
-                let def = b.finish(self.left, self.right, id.is_some(), &outputs);
-                Definition::word(id, self.args, self.results, def)
-            }
-        }
+        let def = self.inner.finish(self.left, self.right, id.is_some(), &outputs);
+        Definition::word(id, self.args, self.results, def)
     }
     pub fn permute(&mut self, input: Vec<WordSource>) -> Vec<WordSource> {
         assert_eq!(input.len(), 25);

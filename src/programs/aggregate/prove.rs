@@ -44,7 +44,7 @@ impl AggregateProgram {
         program_id: [u8; 32],
         run: RecursiveKernel,
     ) -> Result<Self> {
-        if self.backend == field::Backend::Dsl && self.verifier.program_id().0 != program_id {
+        if self.verifier.program_id().0 != program_id {
             return Err(Error::Description(
                 "compiled recursive witness program is stale".into(),
             ));

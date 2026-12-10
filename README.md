@@ -1,4 +1,9 @@
-# Tiled RCS
+# ZoltraaK VM
+
+This project uses a "circuits with branching" paradigm, which we call RCS (Recursive Constaint Systems) arithmetization. 
+Read the [paper](./paper.pdf) for the high-level mathematical description of the protocol.
+
+## Current layout
 
 RCS proves executions of Boolean and native-word R1CS components with ordinary
 calls, public read-once inputs, RAM, and one optional Keccak-f[1600] component.

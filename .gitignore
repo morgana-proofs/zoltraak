@@ -5,6 +5,7 @@
 !/lean_model/RCSModel/XMSS/README.md
 !/lean_model/RCSModel/Accumulator/README.md
 /leanVM/
+/lean_model/.lake/
 **/target/
 /.local/
 /.scratch/

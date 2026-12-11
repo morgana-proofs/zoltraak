@@ -49,6 +49,47 @@ fn write_case(
     }
 }
 
+fn write_fold_cases(dir: &Path, key: &Verifier, st: &Statement, header: &Header, proof: &Proof) {
+    use rcs::verifier::FoldChild;
+
+    let scalars = |values: &[rcs::E]| {
+        values
+            .iter()
+            .flat_map(|v| [v.c0, v.c1])
+            .flat_map(u64::to_le_bytes)
+            .collect::<Vec<_>>()
+    };
+    let fresh = key
+        .child_obligations(st, header, proof)
+        .continue_value()
+        .unwrap();
+    let advice: Vec<_> = fresh.keccak.iter().map(|q| q.value).collect();
+    fs::write(dir.join("fold-advice"), scalars(&advice)).unwrap();
+    let child = FoldChild {
+        inherited: key.empty_matrix_pair(),
+        fresh,
+    };
+    let mut children = [child.clone(), child];
+    for i in 0..2 {
+        let proof = key.prove_child_fold(&children).unwrap();
+        let pair = key
+            .fold_children(&children, &proof)
+            .continue_value()
+            .unwrap();
+        assert!(key.decide_pair(&pair));
+        let fields = [
+            &pair.tensor.point[..],
+            &[pair.tensor.value],
+            &pair.keccak_point,
+            &[pair.keccak_value],
+        ]
+        .concat();
+        fs::write(dir.join(format!("fold-proof-{i}")), proof).unwrap();
+        fs::write(dir.join(format!("fold-result-{i}")), scalars(&fields)).unwrap();
+        children[0].inherited = pair;
+    }
+}
+
 #[test]
 #[ignore = "fixture producer for scripts/check_verifier_extraction.py"]
 fn export_cross_language_cases() {
@@ -80,6 +121,11 @@ fn export_cross_language_cases() {
         &h,
         &[("known-answer", true, proof)],
     );
+    if std::env::var_os("RCS_STANDALONE_FOLD_CASES").is_some() {
+        let case = dir.join("xmss");
+        let proof = fs::read(case.join("accept-known-answer.bin")).unwrap();
+        write_fold_cases(&case, &xmss.verifier, &st, &h, &proof);
+    }
     for (name, backend) in [
         ("ordinary", BooleanBackend::Ordinary),
         ("rmfe", BooleanBackend::Rmfe16),

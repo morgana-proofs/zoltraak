@@ -32,6 +32,8 @@ mod rust;
 pub mod typed;
 pub(crate) use rust::rust_recursive_witness;
 mod witness_graph;
+mod subcircuit;
+pub use subcircuit::Subcircuit;
 
 use field::Expr;
 use crate::description::{AffineBit, FieldRow, Layer, WordSource};
@@ -109,6 +111,7 @@ impl Bit {
 }
 
 /// The same logical word may be an affine expression in either proof view.
+#[derive(Clone)]
 struct Binding {
     bits: WordSource,
     native: Expr,
@@ -117,7 +120,7 @@ struct Binding {
     bind_bits: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Checks {
     bindings: Vec<Binding>,
     boolean: Layer,
@@ -161,12 +164,14 @@ impl Checks {
     }
 }
 
+#[derive(Clone)]
 pub struct Builder {
     origin: &'static std::panic::Location<'static>,
     inputs: usize,
     code: Vec<Instruction>,
     checks: Checks,
     bit_cursor: Option<(Word, u8)>,
+    subcircuit_blocks: Vec<subcircuit::Block>,
 }
 
 pub struct Definition {
@@ -217,6 +222,7 @@ impl Builder {
             code: Vec::new(),
             checks: Checks::default(),
             bit_cursor: None,
+            subcircuit_blocks: Vec::new(),
         };
         b.reserve(input_words);
         b

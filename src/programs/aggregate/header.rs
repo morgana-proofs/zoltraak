@@ -419,6 +419,7 @@ impl Heading {
         // any number of these and cannot match a real byte or word.
         p.raw(
             crate::Component {
+                subcircuits: vec![],
                 witness_words: 1,
                 relation: crate::description::Relation::R1cs {
                     constraints: Default::default(),

@@ -327,11 +327,11 @@ mod tests {
 
     #[test]
     fn coalescing_preserves_mixed_frames_and_stays_in_the_compact_domain() {
-        let program = Program {
+        let program = SparseProgram {
             profile: Profile::default(),
             entry: 0,
             input_bits: 10,
-            output_bits: 0,
+            output_bits: 1,
             tuple_words: 2,
             components: [(View::Bit, None), (View::Bit, Some(2)), (View::Word, None)]
                 .map(|(view, boolean_words)| Component {
@@ -341,8 +341,11 @@ mod tests {
                     slots: [0, 0],
                 })
                 .to_vec(),
+            subcircuits: vec![],
             tensor: vec![],
-        };
+        }
+        .compile()
+        .unwrap();
         let frames: Vec<Vec<Vec<_>>> = [13, 9, 7]
             .into_iter()
             .map(|n| {

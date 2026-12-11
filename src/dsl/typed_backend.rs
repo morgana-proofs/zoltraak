@@ -19,6 +19,7 @@ impl CircuitConfig<64> for Config {
     type BitValue = bool;
     type WordValue = u64;
     type FieldValue = E;
+    type Subcircuit = dsl::Subcircuit;
 }
 
 /// Collects component definitions in component-ID order.
@@ -357,6 +358,21 @@ impl<'scope> ComponentBuilder<'scope, 64, Config> for Scope<'scope> {
 
     fn input_fields<const N: usize>(&mut self) -> [Field<'scope>; N] {
         array::from_fn(|_| Cell::new([self.input(), self.input()]))
+    }
+
+    fn subcircuit<const I: usize, const O: usize>(
+        &mut self,
+        circuit: &dsl::Subcircuit,
+        arguments: [&Word<'scope>; I],
+    ) -> [Word<'scope>; O] {
+        assert_eq!(circuit.output_words(), O, "subcircuit output arity");
+        self.builder
+            .subcircuit(circuit, &arguments.map(|w| w.0))
+            .into_iter()
+            .map(Cell::new)
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("checked subcircuit output arity"))
     }
 
     fn constant_words<const N: usize>(&mut self, values: [u64; N]) -> [Word<'scope>; N] {

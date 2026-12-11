@@ -98,9 +98,21 @@ impl WordSource {
 /// Tuple words are combined with independently sampled challenges.
 pub type Tuple = Vec<WordSource>;
 
+/// Aligned local matrix boxes emitted by the DSL. Matrix coefficients remain
+/// defined by the relation; this metadata suggests reusable decomposition patches.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubcircuitBlock {
+    pub first_word: u32,
+    pub log_words: u8,
+    pub bit_rows: Option<(u32, u8)>,
+    pub field_rows: Option<(u32, u8)>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Component {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subcircuits: Vec<SubcircuitBlock>,
     pub witness_words: u32,
     pub relation: Relation,
     /// Calls and produced RAM states.

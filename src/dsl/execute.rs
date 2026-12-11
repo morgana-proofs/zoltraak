@@ -20,6 +20,7 @@ pub(super) enum WordOp {
     Mul64(Word, Word),
 }
 
+#[derive(Clone)]
 pub(super) enum Instruction {
     Field(super::affine::Apply),
     Word(usize, WordOp),

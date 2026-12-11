@@ -181,8 +181,8 @@ impl AggregateProgram {
             boolean: BooleanBackend::Rmfe16,
             ..Default::default()
         };
-        let initial = crate::verifier::Program::from_rcs(&leaves, profile)?;
-        let mut shape = fold::Layout::from(&initial);
+        let initial = crate::verifier::SparseProgram::from_rcs(&leaves, profile)?;
+        let mut shape = fold::Layout::from(&initial.shape());
         let mut metadata = initial.components;
         loop {
             let mut source = leaves.clone();
@@ -207,8 +207,8 @@ impl AggregateProgram {
             let closing = closing::Closing::build(&mut source, shape);
             let whir = whir::Opening::build(&mut source);
             let (source, recursive_kernels) = source.finish()?;
-            let program = crate::verifier::Program::from_rcs(&source, profile)?;
-            let next = fold::Layout::from(&program);
+            let program = crate::verifier::SparseProgram::from_rcs(&source, profile)?;
+            let next = fold::Layout::from(&program.shape());
             if shape == next && metadata == program.components {
                 #[cfg(not(feature = "prover"))]
                 let _ = (
@@ -221,7 +221,7 @@ impl AggregateProgram {
                         signature_witness: None,
                         #[cfg(feature = "prover")]
                         recursive_witness: None,
-                        verifier: Verifier::new(program)?,
+                        verifier: Verifier::new(program.compile()?)?,
                         partition,
                         recursive_kernels,
                         #[cfg(feature = "prover")]

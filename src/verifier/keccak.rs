@@ -3,7 +3,7 @@
 //! second trace's input, at the same address in the committed bit view.
 use super::{
     round_matrix::{Projections, WireWeight},
-    shape::{Channel, Entry, Shape, log},
+    shape::{Shape, log},
     tiling::LocalPoint,
 };
 use crate::{
@@ -16,6 +16,9 @@ use crate::{
         sumcheck,
     },
 };
+
+#[cfg(test)]
+use super::shape::{Channel, Entry};
 
 /// The instance-pack variables precede the local wire and component variables.
 #[derive(Clone, Copy)]
@@ -30,7 +33,8 @@ pub(super) const INPUT: usize = 1 << 11;
 pub(super) const OUTPUT: usize = 1 << 12;
 pub(super) const STATES: [usize; 3] = [OUTPUT, INPUT, MIDDLE];
 
-/// Keccak contributes only its normal call port to the program tensor.
+/// Expanded reference for differential tests of the fixed Keccak call port.
+#[cfg(test)]
 pub(super) fn fixed_entries(id: usize) -> Vec<Entry> {
     let mut entries = Vec::with_capacity(1 + 2 * BITS);
     if id != 0 {

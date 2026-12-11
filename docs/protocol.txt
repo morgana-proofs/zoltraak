@@ -7,11 +7,11 @@ on frame bits. Native rows use 64-bit words embedded in the 128-bit challenge
 field and admit extension-field coefficients. The call tuple starts with a tag
 and component ID. RAM and read-once cells have their own tags.
 
-rcs::verifier::Program::from_rcs lowers these relations and ports into a fixed
-eight-channel tensor. Verifier::new validates the tensor, prepares the fixed
-Keccak rows when present, and binds the program and profile to a Fiat–Shamir
-domain. Programs can also construct the tensor directly. Verifying an execution
-reuses the prepared key.
+rcs::verifier::Program::from_rcs compiles these relations and ports into a
+recursive description of the fixed eight-channel tensor, including the fixed
+Keccak rows when present. Programs can also construct a SparseProgram and call
+compile to produce the same graph key format. Verifier::new validates the graph
+key and binds its description and profile to a Fiat–Shamir domain.
 
 The Statement supplies the component counts, entry input, public memories and
 inverse-rate parameter. The Header supplies the word and instance dimensions,
@@ -51,3 +51,121 @@ Verifier::verify checks the proof and evaluates the tensor claim.
 Verifier::verify_core returns that tensor obligation. Recursive aggregation
 uses prove_child_fold and fold_children to reduce tensor and Keccak claims
 together, and decide_pair to check the resulting openings.
+
+Recursive descriptions of the fixed tensor
+
+A tensor has one binary coordinate vector per axis, least significant bit
+first. The base node is a field scalar. A patch embeds a previously defined
+tensor with axis widths b into a parent with widths a. Its block index s
+on axis i selects [s_i * 2^b_i, (s_i + 1) * 2^b_i). Patches may overlap.
+Their field-weighted values add. References to earlier nodes form a DAG.
+
+At a multilinear point r the contribution of one patch is
+
+    coefficient * child(r_i[..b_i] for all i)
+                * product_i eq(s_i, r_i[b_i..a_i]).
+
+The low coordinates depend only on the child shape. Every occurrence of
+that child in one evaluation can therefore use its value from the same
+table. This also applies across matrix roots evaluated at a common point.
+For a pair of complementary half-blocks the evaluator uses v0 + r*(v1+v0).
+
+The program tensor has axes for channel, low row bits (tuple word), high
+row bits (including tuple slot), affine source, and component. The low and
+high row axes concatenate to the protocol's original row point. Source
+index 1 holds the affine constant; source index 2*x selects witness column
+x. Verifier::tensor_description exposes the compiled description and root.
+Graph construction occurs during Program compilation. The serialized verifier
+key contains its shape metadata and a matrices object with the DAG and root.
+Sparse entries, subcircuit placement hints, and a separate matrix directory are
+compilation inputs or derived data. The prover derives the sparse maps required
+by its existing application and fold kernels from the graph.
+
+The program domain binds the authored graph structure. Two graphs may define
+the same coefficients and have different key identifiers, for example when
+their additive patches have different orders. JSON round trips preserve the
+key identifier. The graph-key decoder rejects the earlier sparse-key payload.
+Generated recursive witness modules carry this identifier and are regenerated
+with cargo xtask codegen after changing the key construction.
+
+Program::from_graph accepts a supplied description with a sum root. Each root
+patch has coefficient one and offsets (channel, word, 0, 0, component), with
+at most one patch per channel/component/word triple. Gate matrices use word
+zero and span both row axes. Port matrices fix the tuple word and use their
+remaining row axis for slots. Their source axis spans the full affine source
+domain. Active source positions are even witness indices or affine index one.
+Boolean-channel contributions have F2 coefficients and refer to the component's
+Boolean source region. Keccak ports use the canonical shared word-basis
+placements and component-ID affine term produced by compilation.
+
+An accumulated point uses one root evaluation. A fresh claim supplies
+different row points for native and Boolean gates, and independent tuple
+word challenges. Its evaluator shares subexpressions within each of three
+groups (native, Boolean, ports) and applies the tuple word challenges and
+the two component selectors outside those evaluations. During compilation,
+DSL subcircuit hints identify aligned boxes. Each box is populated from the
+actual gate entries, and outside entries, including affine constants, retain
+their original coordinates. The compiled graph records these placements.
+See src/dsl/README.md for construction.
+
+Word and bit source columns
+
+A committed frame word costs one 64-bit cell in either view. Native gates
+multiply elements of GF(2^128) in either view. Treating the inputs of their
+affine maps as bits changes the source polynomial before that multiplication.
+For a native word w with coefficient c, its 64 Boolean source columns have
+coefficients c*X^b, where b is the bit index in the GF(2^64) polynomial
+basis. Program::word_promotion constructs this coefficient pattern in six
+dyadic doublings after the base affine selector. Each occurrence needs one
+scaled patch. This represents bit inputs to a field-valued map.
+
+After folding instances at y the mixed prover computes one extension-field
+sum per native word. A bit-source prover computes 64 such sums for that
+word. The universal linear sumcheck pairs the projected table with matrix
+weights across the logical source axis. A wider axis can increase both the
+amount of live data it folds and the number of transcript rounds. The
+compact commitment still goes through the same 64-slice ringswitch and WHIR.
+Program::from_rcs retains the mixed view; Program::from_rcs_bits compiles
+the expanded bit-source variant for comparison. Standalone XMSS already uses
+bit columns throughout.
+
+Reproducing the comparisons
+
+The first ignored test compares both prepared matrix decisions against the
+previous sparse-entry evaluator on XMSS and the aggregation key. It also
+checks equality at non-Boolean challenges and reports graph compilation
+separately. Each evaluation time is a median of eleven warmed samples.
+
+    RUSTFLAGS='-C target-cpu=native' cargo test --release --locked --lib \
+        compare_application_matrices -- --ignored --nocapture
+
+The second test takes a native-heavy component from the aggregation program
+and uses its real matrices with sixteen synthetic frames on one thread. It
+times projection and the full universal linear sumcheck, including projection.
+Key generation, commitments, and witness generation are outside the timings.
+
+    RUSTFLAGS='-C target-cpu=native' cargo test --release --locked --lib \
+        native_bit_view_projection_and_contraction -- --ignored --nocapture
+
+On the aggregation key, component 82 has 6,153 words per instance. With
+sixteen instances the release comparison on this VM gave these medians:
+
+    Source view       Projected columns     Projection       Universal total
+    Mixed                         6,342       0.129 ms              1.689 ms
+    All bits                    393,792       6.388 ms             38.094 ms
+
+Projection reads the witness columns without consulting the matrix entries.
+The universal total also includes the current sparse matrix application.
+Across the fixed aggregation program, replacing its native columns changes
+the source width from 15 to 19 bits, adding four universal sumcheck rounds.
+A prover that keeps basis factors intact through the low-coordinate folds
+could have different costs.
+
+Warm verifier measurements on the same VM, in milliseconds (eleven samples).
+Compilation constructs the graph key. Loading parses its JSON, validates the
+graph and binds the key identifier. A prepared Verifier reuses that key across
+executions. Fresh and point columns time only warmed matrix evaluation.
+
+    Key            Graph JSON bytes   Compilation    Loading   Fresh sparse   Fresh DAG   Point sparse   Point DAG
+    XMSS                    890,199         36.28       6.22           5.26        0.44           3.38        0.46
+    Aggregation          31,006,152        688.59     267.79          76.52       16.40          89.62       16.03

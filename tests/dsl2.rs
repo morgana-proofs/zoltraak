@@ -4,6 +4,36 @@ use rcs::dsl::typed::{
 };
 use rcs::E;
 
+struct WithSubcircuit;
+
+impl Component<64, Config> for WithSubcircuit {
+    fn input_word_count(&self) -> usize {
+        2
+    }
+
+    fn build<'scope>(&self, b: &mut impl ComponentBuilder<'scope, 64, Config>) {
+        let [a, b_input] = b.input_words::<2>();
+        let out = b.subcircuit::<2, 1>(&rcs::dsl::Subcircuit::word_and(), [&a, &b_input]);
+        b.receive(&out);
+    }
+}
+
+#[test]
+fn typed_subcircuits_lower_and_emit_the_same_aligned_frame() {
+    let mut builder = Compiler::default();
+    builder.component("inline_and", &WithSubcircuit).unwrap();
+    let program = builder.finish(0).unwrap();
+    let execution = program
+        .generator(0, |_, _, _, _| unreachable!())
+        .generate(&[0x1234, 0xabcd])
+        .unwrap();
+    assert_eq!(execution.outputs, [0x1234 & 0xabcd]);
+    assert_eq!(execution.frames[0][0].len(), 8);
+    let mut generated = Vec::new();
+    program.emit_rust(&mut generated).unwrap();
+    assert!(String::from_utf8(generated).unwrap().contains("r[6]"));
+}
+
 struct Root;
 
 impl Component<64, Config> for Root {

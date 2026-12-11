@@ -89,6 +89,7 @@ impl NativeDefinition {
                 .map(|index| WordSource::Witness(index as u32)))
             .collect();
         Ok(Component {
+            subcircuits: vec![],
             witness_words: words,
             relation: self.relation.clone(),
             left: vec![],

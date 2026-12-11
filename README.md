@@ -69,9 +69,20 @@ cargo run --locked --no-default-features --example program_domain -- xmss_1_laye
 ```
 
 The default `prover` feature enables witness generation and proof construction.
-A verifier-only application uses `rcs::programs::xmss_1_layer::verifier()` to prepare
-the key once, then calls `verify(statement, header, proof)` for each batch.
-The program domain is computed during key preparation.
+The verification key contains the recursive matrix graph and the program's
+fixed dimensions and component layouts. Compile the XMSS key once and load
+it in a verifier-only process with these commands.
+
+```sh
+cargo run --release --locked --no-default-features --example program_domain -- --emit-key xmss_1_layer > xmss.key.json
+cargo run --release --locked --no-default-features --example program_domain -- --key xmss.key.json
+```
+
+In Rust, deserialize the key as `rcs::verifier::Program`, pass it to
+`rcs::Verifier::new`, and call `verify(statement, header, proof)` for each batch.
+Key loading validates the graph and binds it to the Fiat–Shamir domain.
+Proofs and compiled witness modules created with the earlier sparse-key domain
+need regenerating.
 Rebuild cached proofs when switching WHIR proof encodings.
 
 ## Program organization

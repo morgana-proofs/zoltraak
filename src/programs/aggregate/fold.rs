@@ -35,7 +35,7 @@ pub(super) struct Layout {
     pub gamma: usize,
 }
 impl Layout {
-    pub fn from(p: &crate::verifier::Program) -> Self {
+    pub fn from(p: &crate::verifier::ProgramShape) -> Self {
         let log = leanvm_verifier::multilinear::log2_ceil;
         Self {
             components: p.components.len(),

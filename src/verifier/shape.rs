@@ -103,8 +103,36 @@ impl Entry {
         E::new(self.coefficient[0], self.coefficient[1])
     }
 }
+/// Fixed dimensions, component layouts and protocol parameters shared by a key and its compiler.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProgramShape {
+    pub profile: Profile,
+    pub entry: u32,
+    pub input_bits: u8,
+    pub output_bits: u8,
+    pub tuple_words: u32,
+    pub components: Vec<Component>,
+}
+
+/// The verification key. The graph defines every matrix coefficient, including the Keccak ports.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Program {
+    #[serde(flatten)]
+    pub shape: ProgramShape,
+    pub matrices: super::Matrices,
+}
+
+impl std::ops::Deref for Program {
+    type Target = ProgramShape;
+    fn deref(&self) -> &Self::Target {
+        &self.shape
+    }
+}
+
+/// Compiler input for programs expressed as sparse affine rows and optional DSL boxes.
+#[derive(Clone, Debug)]
+pub struct SparseProgram {
     pub profile: Profile,
     pub entry: u32,
     pub input_bits: u8,
@@ -112,6 +140,7 @@ pub struct Program {
     pub tuple_words: u32,
     pub components: Vec<Component>,
     pub tensor: Vec<Entry>,
+    pub subcircuits: Vec<(u32, crate::description::SubcircuitBlock)>,
 }
 pub(super) fn log(n: u64) -> usize {
     leanvm_verifier::multilinear::log2_ceil(n)
@@ -123,7 +152,7 @@ pub(super) fn ensure(ok: bool, msg: &'static str) -> Result<()> {
         Err(Error::Statement(msg))
     }
 }
-impl Program {
+impl ProgramShape {
     pub(super) fn z(&self) -> usize {
         log(self.components.len() as u64)
     }
@@ -186,8 +215,11 @@ impl Program {
             self.components.iter().filter(|c| c.keccak).count() <= 1,
             "multiple Keccak components",
         )?;
+        Ok(())
+    }
+    pub(super) fn validate_entries(&self, entries: &[Entry]) -> Result<()> {
         let stride = 1u64 << self.words();
-        for e in &self.tensor {
+        for e in entries {
             let c = self
                 .components
                 .get(e.component as usize)
@@ -200,10 +232,7 @@ impl Program {
             )?;
             ensure(!c.keccak, "Keccak component has fixed gates and call port")?;
             match e.channel {
-                Channel::A | Channel::B | Channel::C => ensure(
-                    c.view == View::Word || c.boolean_words.is_some(),
-                    "native channel component",
-                )?,
+                Channel::A | Channel::B | Channel::C => {}
                 Channel::BitA | Channel::BitB | Channel::BitC => {
                     ensure(
                         c.view == View::Bit
@@ -225,8 +254,14 @@ impl Program {
         }
         Ok(())
     }
+}
+impl Program {
+    pub(super) fn validate(&self) -> Result<()> {
+        self.matrices.validate(&self.shape)
+    }
     pub(super) fn identity(&self) -> Result<Digest> {
-        let mut bytes = b"Morglir/tiled-RCS/0.2/keccak-12-12/bit-tiling/pruned-whir/key\0".to_vec();
+        let mut bytes =
+            b"Morglir/tiled-RCS/0.2/keccak-12-12/bit-tiling/pruned-whir/matrix-graph/v1\0".to_vec();
         serde_json::to_writer(&mut bytes, self)?;
         Ok(Digest(keccak256::hash(&bytes)))
     }

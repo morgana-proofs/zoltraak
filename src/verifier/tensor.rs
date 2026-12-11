@@ -6,7 +6,7 @@ use super::{
 use crate::{
     Digest, E, Result,
     error::require,
-    transcript::{ONE, ZERO, eq_eval, eq_index},
+    transcript::{ONE, eq_eval, eq_index},
 };
 
 /// Local operand weights. Tuple coordinates occupy the low word bits of a,
@@ -83,66 +83,15 @@ pub struct Accumulator {
     pub point: Vec<E>,
     pub value: E,
 }
-// Small ordinary axes are reused across every nonzero coefficient. For wide
-// sparse axes use the same chunked equality tables as the tiling evaluator.
-enum Lookup {
-    Table(Vec<E>),
-    Chunks(super::tiling::Suffix),
-}
-impl Lookup {
-    fn new(p: &[E], chunk: usize) -> Self {
-        if p.len() <= 16 {
-            Self::Table(crate::transcript::eq_kernel(p))
-        } else {
-            Self::Chunks(super::tiling::Suffix::new(p, chunk))
-        }
-    }
-    fn at(&self, i: usize) -> E {
-        match self {
-            Self::Table(t) => t[i],
-            Self::Chunks(t) => t.fixed(i as u64, 0),
-        }
-    }
-}
 impl Verifier {
-    /// Discharge a fresh weighted claim directly on the fixed sparse tensor.
+    /// Discharge a fresh weighted claim on the fixed recursive tensor description.
     #[cfg_attr(
         feature = "profile-verifier",
         tracing::instrument(name = "Decide program tensor", skip_all)
     )]
     pub fn decide_fresh(&self, q: &TemplateClaim) -> Result<()> {
         ensure(q.identity == self.id, "tiled coefficient program identity")?;
-        let chunk = usize::from(self.program.profile.chunk_bits);
-        let [native, boolean, slot, source] = [
-            &q.operands.native,
-            &q.operands.boolean,
-            &q.operands.slot,
-            &q.u,
-        ]
-        .map(|v| Lookup::new(v, chunk));
-        let words = self.program.words();
-        let mask = (1 << words) - 1;
-        let mut sums = vec![[ZERO; 8]; self.program.components.len()];
-        for e in self.entries() {
-            let op = e.channel as usize;
-            let row = e.row as usize;
-            let w = match op {
-                0..=2 => native.at(row),
-                3..=5 => boolean.at(row),
-                _ => q.operands.gamma[row & mask] * slot.at(row >> words),
-            };
-            let v = w * source.at(e.column.map_or(1, |x| 2 * x as usize));
-            sums[e.component as usize][op] += if e.value() == ONE { v } else { v * e.value() };
-        }
-        let value = sums
-            .iter()
-            .enumerate()
-            .map(|(c, terms)| {
-                crate::transcript::dot(terms, &q.operands.scales)
-                    * eq_index(&q.z0, c)
-                    * eq_index(&q.z, c)
-            })
-            .sum::<E>();
+        let value = self.program.matrices.fresh(&self.program, q)?;
         require(value == q.value, "tiled coefficient functional")
     }
     pub fn decide_accumulator(&self, q: &Accumulator) -> Result<()> {
@@ -150,22 +99,7 @@ impl Verifier {
             q.program_id == self.id && q.point.len() == self.program.tensor_dimension(),
             "tiled accumulator key or dimension",
         )?;
-        let (op, t) = q.point.split_at(3);
-        let (a, t) = t.split_at(self.program.output_bits as usize);
-        let (u, z) = t.split_at(1 + self.program.input_bits as usize);
-        let [a, u] = [a, u].map(|v| Lookup::new(v, self.program.profile.chunk_bits as usize));
-        let mut sums = vec![[ZERO; 8]; self.program.components.len()];
-        for e in self.entries() {
-            let v = a.at(e.row as usize) * u.at(e.column.map_or(1, |x| 2 * x as usize));
-            sums[e.component as usize][e.channel as usize] +=
-                if e.value() == ONE { v } else { v * e.value() };
-        }
-        let op = crate::transcript::eq_kernel(op);
-        let value = sums
-            .iter()
-            .enumerate()
-            .map(|(c, v)| eq_index(z, c) * crate::transcript::dot(&op, v))
-            .sum::<E>();
+        let value = self.program.matrices.evaluate(&self.program, &q.point)?;
         require(value == q.value, "tiled accumulator decision")
     }
 }

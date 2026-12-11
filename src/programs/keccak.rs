@@ -9,6 +9,7 @@ pub fn callable_permutation(id: usize) -> Component {
         .chain((25..50).chain(0..25).map(WordSource::Witness))
         .collect();
     Component {
+        subcircuits: vec![],
         witness_words: 50,
         relation: Relation::Keccak,
         left: vec![],

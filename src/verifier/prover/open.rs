@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(test)]
+#[path = "open_bench.rs"]
+mod benchmarks;
+
 pub(super) fn universal(
     ps: &mut ProverState,
     s: &Shape,
@@ -32,27 +36,27 @@ pub(super) fn universal(
         let scale = native(ops.scales[ch]);
         weights.iter().map(|&v| v * scale).collect()
     });
-    let mut ranges = vec![Vec::new(); parts.len()];
-    for entries in [&s.program.tensor[..], &s.key.fixed[..]] {
-        for run in entries.chunk_by(|a, b| a.component == b.component) {
-            ranges[run[0].component as usize].push(run);
-        }
+    let mut ranges: Vec<&[Entry]> = vec![&[]; parts.len()];
+    for run in s
+        .key
+        .entry_slice()
+        .chunk_by(|a, b| a.component == b.component)
+    {
+        ranges[run[0].component as usize] = run;
     }
     let matrices = parallel::map_collect(parts.len(), |c| {
         let mut m = vec![];
-        for run in &ranges[c] {
-            for e in *run {
-                let weight = rows[e.channel as usize][e.row as usize];
-                let j = e.column.map_or(1, |x| 2 * x as usize);
-                if m.len() <= j {
-                    m.resize(j + 1, F128::ZERO);
-                }
-                m[j] += match e.coefficient {
-                    [1, 0] => weight,
-                    [a, 0] => weight.mul_base(F64(a)),
-                    _ => weight * native(e.value()),
-                };
+        for e in ranges[c] {
+            let weight = rows[e.channel as usize][e.row as usize];
+            let j = e.column.map_or(1, |x| 2 * x as usize);
+            if m.len() <= j {
+                m.resize(j + 1, F128::ZERO);
             }
+            m[j] += match e.coefficient {
+                [1, 0] => weight,
+                [a, 0] => weight.mul_base(F64(a)),
+                _ => weight * native(e.value()),
+            };
         }
         for value in &mut m {
             *value *= eqz[c];

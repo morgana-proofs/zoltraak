@@ -7,6 +7,7 @@ pub mod error;
 #[cfg(feature = "prover")]
 mod kernels;
 pub mod programs;
+pub mod recursive_tensor;
 pub mod transcript;
 pub mod verifier;
 

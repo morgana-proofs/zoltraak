@@ -30,6 +30,7 @@ fn native_word_only_proof_checks_extension_coefficients_with_matching_memory() {
         },
     ];
     let component = rcs::Component {
+        subcircuits: vec![],
         witness_words: 3,
         relation: Relation::FieldR1cs { rows: vec![row] },
         left: vec![vec![C(1), C(1 << 32), W(2)]],

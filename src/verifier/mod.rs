@@ -13,7 +13,11 @@
 //! with the other witness claim in one bit-view ringswitch and WHIR opening.
 pub(crate) mod accumulation;
 pub use accumulation::{FoldChild, MatrixPair};
+#[cfg(feature = "prover")]
+mod entries;
 mod keccak;
+mod matrices;
+pub use matrices::Matrices;
 mod program;
 #[cfg(feature = "prover")]
 pub(crate) mod prover;
@@ -39,7 +43,8 @@ use crate::{
 };
 use shape::Shape;
 pub use shape::{
-    BooleanBackend, Channel, Component, Entry, Header, Interval, Profile, Program, Tile, View,
+    BooleanBackend, Channel, Component, Entry, Header, Interval, Profile, Program, ProgramShape,
+    SparseProgram, Tile, View,
 };
 pub use tensor::{Accumulator, TemplateClaim};
 use tiling::LocalPoint;
@@ -51,7 +56,8 @@ pub struct ChildObligations {
 pub struct Verifier {
     program: Program,
     id: Digest,
-    fixed: Vec<Entry>,
+    #[cfg(feature = "prover")]
+    entries: std::sync::OnceLock<Vec<Entry>>,
     #[cfg(feature = "prover")]
     maps: std::sync::OnceLock<prover::PreparedMaps>,
     #[cfg(feature = "prover")]
@@ -65,30 +71,39 @@ impl Verifier {
     pub fn new(program: Program) -> Result<Self> {
         program.validate()?;
         let id = program.identity()?;
-        let fixed = program
-            .components
-            .iter()
-            .position(|c| c.keccak)
-            .map(keccak::fixed_entries)
-            .unwrap_or_default();
         Ok(Self {
             program,
             id,
-            fixed,
+            #[cfg(feature = "prover")]
+            entries: Default::default(),
             #[cfg(feature = "prover")]
             maps: Default::default(),
             #[cfg(feature = "prover")]
             fold_matrices: Default::default(),
         })
     }
+    #[cfg(feature = "prover")]
+    fn entry_slice(&self) -> &[Entry] {
+        self.entries.get_or_init(|| entries::expand(&self.program))
+    }
+    #[cfg(feature = "prover")]
     fn entries(&self) -> impl Iterator<Item = &Entry> {
-        self.program.tensor.iter().chain(&self.fixed)
+        self.entry_slice().iter()
     }
     pub fn program(&self) -> &Program {
         &self.program
     }
     pub fn program_id(&self) -> Digest {
         self.id
+    }
+    /// The key's fixed tensor on (channel, low row bits, high row bits, affine source, component).
+    pub fn tensor_description(
+        &self,
+    ) -> (
+        &crate::recursive_tensor::Description,
+        crate::recursive_tensor::NodeId,
+    ) {
+        self.program.matrices.description()
     }
     pub fn verify(&self, statement: &Statement, header: &Header, proof: &Proof) -> Result<()> {
         self.decide_fresh(&self.verify_core(statement, header, proof)?)

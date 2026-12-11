@@ -14,6 +14,34 @@ witness kernels. The XMSS example keeps those choices in
 
 ## Build and execute a component
 
+Reusable inline subcircuits provide aligned matrix patches inside one component.
+Build a local definition once and wrap it in `dsl::Subcircuit::new`. Instantiate it
+with `Builder::subcircuit`, or use the typed builder's `subcircuit::<I, O>` method.
+`Subcircuit::word_and`, `Subcircuit::add32`, and `Subcircuit::mul64` reuse the
+ordinary elementary operation definitions.
+
+```rust
+use rcs::dsl::{Builder, Subcircuit};
+
+let and = Subcircuit::word_and();
+let mut b = Builder::new(2);
+let first = b.subcircuit(&and, &[b.input(0), b.input(1)])[0];
+let second = b.subcircuit(&and, &[first, b.input(0)])[0];
+let definition = b.finish(&[second]);
+```
+
+Each instance copies and constrains its input words. Its local frame and its
+Boolean and field row ranges are padded to powers of two. They align in the
+matrix's source and row coordinates. For a native block following a prefix
+of `p` Boolean words, physical word `w` has source coordinate `w + 63*p`.
+Pure field subcircuits keep native word columns and use one field equation per
+argument copy. A bit consumer promotes the local frame to Boolean columns.
+Subcircuits use local operations and have no calls, advice, ports, or nested
+subcircuit instances. The containing component keeps its ordinary call API,
+and unrelated registers retain the usual compaction and native word layout.
+The compiler records the final physical word and row ranges as decomposition
+hints. Matrix entries determine the coefficients of every resulting patch.
+
 This example defines a component that extracts the low bit of a word and an
 entrypoint that calls it. Save it as `examples/low_bit.rs` and run
 `cargo run --example low_bit` from the repository root.

@@ -3,11 +3,11 @@
 use super::{Checks, Definition, Kernel, Source, Word};
 use crate::{
     Component, E, Result,
-    dsl::field::Expr,
     description::{
         AffineBit, FieldAffine, FieldRow, Layer, Relation, Tuple, WordSource,
         projection::Projection,
     },
+    dsl::field::Expr,
 };
 use WordSource::{Constant, Witness};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -131,6 +131,7 @@ impl Definition {
             inputs,
             code,
             mut checks,
+            subcircuit_blocks,
             ..
         } = body;
         if callable {
@@ -145,7 +146,8 @@ impl Definition {
         ];
         let native_regs = field_columns(&checks.fields).collect::<BTreeSet<_>>();
         let derived = |i: u32| checks.bindings[i as usize].bind_bits;
-        let use_bits = checks.fields.is_empty()
+        let use_bits = subcircuit_blocks.iter().any(|block| block.bit_view)
+            || checks.fields.is_empty()
             || !checks.boolean.left.is_empty()
             || native_regs.iter().copied().any(derived)
             || logical.iter().flatten().flatten().any(|&w| {
@@ -192,7 +194,54 @@ impl Definition {
         } else if !use_bits {
             words.extend(field_columns(&checks.fields));
         }
-        let columns: Vec<u32> = if mixed {
+        let mut registers = checks.bindings.len();
+        for block in &subcircuit_blocks {
+            let range = block.words.start as u32..block.words.end as u32;
+            if block.bit_view || (use_bits && !mixed) || bits.range(range).next().is_some() {
+                bits.extend(block.words.clone().map(|i| i as u32));
+            } else {
+                words.extend(block.words.clone().map(|i| i as u32));
+            }
+        }
+        let mut bit_words = bits.len() as u32;
+        let columns: Vec<u32> = if !subcircuit_blocks.is_empty() {
+            let mut columns = Vec::new();
+            let mut cursor = 0u32;
+            for block in subcircuit_blocks
+                .iter()
+                .filter(|block| bits.contains(&(block.words.start as u32)))
+            {
+                columns.extend(bits.range(cursor..block.words.start as u32).copied());
+                let end = columns.len().next_multiple_of(block.words.len());
+                while columns.len() < end {
+                    // New registers start at zero and are never matrix inputs.
+                    columns.push(registers as u32);
+                    registers += 1;
+                }
+                columns.extend(block.words.clone().map(|i| i as u32));
+                cursor = block.words.end as u32;
+            }
+            columns.extend(bits.range(cursor..).copied());
+            bit_words = columns.len() as u32;
+            let native: BTreeSet<_> = words.difference(&bits).copied().collect();
+            let mut cursor = 0u32;
+            for block in subcircuit_blocks
+                .iter()
+                .filter(|block| native.contains(&(block.words.start as u32)))
+            {
+                columns.extend(native.range(cursor..block.words.start as u32).copied());
+                let logical = columns.len() + 63 * bit_words as usize;
+                let padding = logical.next_multiple_of(block.words.len()) - logical;
+                for _ in 0..padding {
+                    columns.push(registers as u32);
+                    registers += 1;
+                }
+                columns.extend(block.words.clone().map(|i| i as u32));
+                cursor = block.words.end as u32;
+            }
+            columns.extend(native.range(cursor..).copied());
+            columns
+        } else if mixed {
             bits.iter()
                 .copied()
                 .chain(words.difference(&bits).copied())
@@ -200,7 +249,6 @@ impl Definition {
         } else {
             bits.union(&words).copied().collect()
         };
-        let bit_words = bits.len() as u32;
         let pos: HashMap<_, _> = columns.iter().copied().zip(0u32..).collect();
         let remap = |b: &mut AffineBit| {
             for i in &mut b.terms {
@@ -248,6 +296,18 @@ impl Definition {
         };
         let [left, right] = ports;
         let component = Component {
+            subcircuits: subcircuit_blocks
+                .iter()
+                .map(|block| {
+                    let rows = |r: &std::ops::Range<usize>| (r.start as u32, r.len().ilog2() as u8);
+                    crate::description::SubcircuitBlock {
+                        first_word: pos[&(block.words.start as u32)],
+                        log_words: block.words.len().ilog2() as u8,
+                        bit_rows: block.bit_rows.as_ref().map(rows),
+                        field_rows: block.field_rows.as_ref().map(rows),
+                    }
+                })
+                .collect(),
             witness_words: columns.len().max(1) as u32,
             relation,
             left,
@@ -256,7 +316,7 @@ impl Definition {
         let mut kernel = Kernel {
             origin,
             inputs,
-            registers: checks.bindings.len(),
+            registers,
             code,
             outputs,
             callable,

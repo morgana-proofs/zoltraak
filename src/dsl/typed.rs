@@ -13,6 +13,7 @@ pub trait CircuitConfig<const WORD_BITS: usize> {
     type BitValue;
     type WordValue;
     type FieldValue;
+    type Subcircuit;
 }
 
 /// The constant-word constructor used when lowering a symbolic component ID.
@@ -93,6 +94,13 @@ pub trait ComponentBuilder<'scope, const WORD_BITS: usize, C: CircuitConfig<WORD
     fn input_words<const N: usize>(&mut self) -> [Self::WordCell; N];
     fn input_bits<const N: usize>(&mut self) -> [Self::BitCell; N];
     fn input_fields<const N: usize>(&mut self) -> [Self::FieldCell; N];
+
+    /// Inline a reusable local circuit into an aligned, padded frame block.
+    fn subcircuit<const I: usize, const O: usize>(
+        &mut self,
+        circuit: &C::Subcircuit,
+        arguments: [&Self::WordCell; I],
+    ) -> [Self::WordCell; O];
 
     fn constant_words<const N: usize>(&mut self, values: [C::WordValue; N]) -> [Self::WordCell; N];
     fn constant_bits<const N: usize>(&mut self, values: [C::BitValue; N]) -> [Self::BitCell; N];

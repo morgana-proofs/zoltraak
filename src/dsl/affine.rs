@@ -4,11 +4,13 @@ use super::{Builder, Instruction, Word};
 use crate::{E, dsl::field::Expr, description::FieldAffine};
 use std::ops::Range;
 
+#[derive(Clone)]
 pub(super) enum Op {
     Copy,
     Product(FieldAffine),
     Inverse,
 }
+#[derive(Clone)]
 pub(super) struct Apply {
     pub out: Range<usize>,
     pub a: FieldAffine,

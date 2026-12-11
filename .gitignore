@@ -1,5 +1,6 @@
 *.md
 /leanVM/
+/lean_model/.lake/
 **/target/
 /.local/
 /.scratch/

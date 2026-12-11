@@ -3,7 +3,7 @@ use crate::dsl::typed::{Component, ComponentBuilder, Config, lower_component};
 use crate::programs::aggregate::field::Definition;
 
 pub(super) const BATCH: usize = 8;
-const BYTES: usize = 23;
+pub(super) const BYTES: usize = 22;
 // The statement ends on a word boundary. The fixed header prefix is followed
 // by the two dimension bytes and the encoded u64 descriptor count.
 const LEADING: usize = (8 - (crate::verifier::shape::HEADER_DOMAIN.len() + 10) % 8) % 8;
@@ -34,7 +34,7 @@ struct Descriptor {
 
 impl Component<64, Config> for Descriptor {
     fn input_word_count(&self) -> usize {
-        4 + 6 * self.count
+        4 + 5 * self.count
     }
 
     fn build<'scope>(&self, b: &mut impl ComponentBuilder<'scope, 64, Config>) {
@@ -51,14 +51,14 @@ impl Component<64, Config> for Descriptor {
         }
         b.receive_tagged(WALK, &[&child, &first, &d, &y]);
         b.send_tagged(WALK, &[&child, &next, &d, &y]);
-        let mut fields = Vec::with_capacity(6 * count);
+        let mut fields = Vec::with_capacity(5 * count);
         let mut pos = 0;
         for i in 0..count {
             // Alignment makes the within-batch ordinal affine in the first ordinal.
             let [ordinal] = b.constant_words([i as u64]);
             let [index] = b.xor_words([&first], [&ordinal]);
-            let data = b.input_words::<6>();
-            for (word, width) in data.into_iter().zip([1u8, 32, 8, 8, 64, 64]) {
+            let data = b.input_words::<5>();
+            for (word, width) in data.into_iter().zip([32u8, 8, 8, 64, 64]) {
                 b.assert_words_unsigned([&word], width);
                 let end = pos + usize::from(width.div_ceil(8));
                 fields.push((pos, end, word));
@@ -130,12 +130,10 @@ mod tests {
             let mut args = vec![9, u64::from(first), 28, 12];
             let mut expected = vec![];
             for i in 0..count {
-                let view = (i % 2) as u8;
                 let z = 0x89ab_cdef ^ i as u32;
                 let local = 0x6745_2301_efcd_ab89 ^ i as u64;
                 let src = 0xfedc_ba98_7654_3210 ^ i as u64;
-                args.extend([view.into(), z.into(), 17, 23, local, src]);
-                expected.push(view);
+                args.extend([z.into(), 17, 23, local, src]);
                 expected.extend(z.to_le_bytes());
                 expected.extend([17, 23]);
                 expected.extend(local.to_le_bytes());

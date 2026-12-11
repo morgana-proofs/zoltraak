@@ -453,7 +453,8 @@ pub(super) fn scatter(s: &Shape, source: &[u64]) -> Vec<Part> {
                 let b = usize::from(t.instance_bits);
                 let n = 1usize << b;
                 let y = offset(*count as u64, b) as usize;
-                let j = t.source_offset as usize + n * (x - start);
+                let base = (t.source_offset as usize) >> (6 * usize::from(!bit));
+                let j = base + n * (x - start);
                 if bit && n < 64 {
                     let w = source.get(j / 64).copied().unwrap_or_default();
                     out[y / 64] ^= ((w >> (j % 64)) & ((1u64 << n) - 1)) << (y % 64);

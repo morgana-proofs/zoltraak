@@ -269,7 +269,7 @@ fn dynamic_calls_bind_the_argument_result_split_even_with_an_untrusted_coordinat
 #[cfg(feature = "prover")]
 #[test]
 fn mixed_tiles_cover_each_word_once_and_cannot_cross_the_view_boundary() {
-    use rcs::verifier::{BooleanBackend, Interval, Profile, View, pack_frames};
+    use rcs::verifier::{BooleanBackend, Interval, Profile, pack_frames};
     let mut root = Builder::new(0);
     for _ in 0..17 {
         root.call(c(1), &[], 0);
@@ -316,7 +316,7 @@ fn mixed_tiles_cover_each_word_once_and_cannot_cross_the_view_boundary() {
         let tile = bad
             .tiles
             .iter_mut()
-            .find(|t| t.component == 1 && t.view == View::Bit)
+            .find(|t| t.component == 1 && t.local.offset < 64)
             .unwrap();
         tile.local = Interval {
             offset: 0,
@@ -325,6 +325,17 @@ fn mixed_tiles_cover_each_word_once_and_cannot_cross_the_view_boundary() {
         assert!(matches!(
             key.prove(&st, &bad, &data),
             Err(rcs::Error::Statement("tiled source view"))
+        ));
+        let mut bad = h.clone();
+        let native = bad
+            .tiles
+            .iter_mut()
+            .find(|t| t.component == 1 && t.local.offset >= 64)
+            .unwrap();
+        native.source_offset |= 1;
+        assert!(matches!(
+            key.prove(&st, &bad, &data),
+            Err(rcs::Error::Statement("misaligned or out-of-range tiled interval"))
         ));
     }
 }

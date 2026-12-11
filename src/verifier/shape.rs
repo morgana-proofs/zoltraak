@@ -57,7 +57,7 @@ impl Component {
             |n| u64::from(n) * 64,
         )
     }
-    pub(super) fn view_at(&self, x: u64) -> View {
+    pub(crate) fn view_at(&self, x: u64) -> View {
         self.boolean_words.map_or(self.view, |n| {
             if x < u64::from(n) * 64 {
                 View::Bit
@@ -247,11 +247,11 @@ impl Interval {
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Tile {
-    pub view: View,
     pub component: u32,
     /// Exponent of a set bit in the component count. Its offset is derived.
     pub instance_bits: u8,
     pub local: Interval,
+    /// Offset in the committed bit cube, including its six in-word axes.
     pub source_offset: u64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -282,7 +282,7 @@ pub(super) struct Shape<'a> {
     pub stack: usize,
     pub slot_bits: usize,
 }
-pub(crate) const HEADER_DOMAIN: &[u8] = b"Morglir/tiled-RCS/0.2/keccak-12-12/bit-tiling/header\0";
+pub(crate) const HEADER_DOMAIN: &[u8] = b"Morglir/tiled-RCS/0.3/keccak-12-12/bit-tiling/header\0";
 impl Header {
     pub(crate) fn digest(&self, st: &Statement) -> Digest {
         let mut bytes = st.transcript_bytes();
@@ -290,7 +290,6 @@ impl Header {
         bytes.extend([self.word_bits, self.instance_bits]);
         bytes.extend((self.tiles.len() as u64).to_le_bytes());
         for t in &self.tiles {
-            bytes.push(u8::from(t.view == View::Bit));
             bytes.extend(t.component.to_le_bytes());
             bytes.push(t.instance_bits);
             bytes.push(t.local.free_bits);
@@ -352,9 +351,9 @@ impl<'a> Shape<'a> {
                 .ok_or(Error::Statement("tiled source component"))?;
             tile.local.validate(usize::from(program.input_bits))?;
             let last = tile.local.offset + ((1u64 << tile.local.free_bits) - 1);
+            let view = component.view_at(tile.local.offset);
             ensure(
-                component.view_at(tile.local.offset) == tile.view
-                    && component.view_at(last) == tile.view,
+                component.view_at(last) == view,
                 "tiled source view",
             )?;
             let b = usize::from(tile.instance_bits);
@@ -373,11 +372,11 @@ impl<'a> Shape<'a> {
                     "Keccak witness axes",
                 )?;
             }
-            let width = usize::from(h.word_bits) + 6 * usize::from(tile.view == View::Bit);
+            let width = usize::from(h.word_bits) + 6;
             let free_bits = tile
                 .local
                 .free_bits
-                .checked_add(tile.instance_bits)
+                .checked_add(tile.instance_bits + 6 * u8::from(view == View::Word))
                 .ok_or(Error::Statement("tiled source width"))?;
             Interval {
                 offset: tile.source_offset,

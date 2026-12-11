@@ -96,12 +96,14 @@ impl<'a> Tables<'a> {
                     .map(|j| SuffixTree::new(&p[(W * j).min(p.len())..(W * (j + 1)).min(p.len())]))
                     .collect()
             }));
+            let basis = crate::verifier::tiling_basis(&points[3][..6]);
+            matched.insert([q, 6, 0, 0], Cell::new(basis));
             for (a, max, rows) in [
-                (4, Y, 1),
-                (5, l.x, 1 + points[1].len().min(points[3].len())),
+                (4, Y, vec![0, 6]),
+                (5, l.x, (0..= (points[1].len() + 6).min(points[3].len())).collect()),
             ] {
                 let axis = usize::from(a == 4);
-                for row in 0..rows {
+                for row in rows {
                     let mut v = ONE;
                     for i in 0..=max {
                         matched.insert([q, a, row, i], Cell::new(v));

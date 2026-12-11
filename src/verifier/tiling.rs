@@ -1,5 +1,7 @@
 //! Admissible interval selectors and the compact-word to component copy matrix.
-use super::shape::{Shape, View, offset};
+#[cfg(feature = "prover")]
+use super::shape::View;
+use super::shape::{Shape, Tile, offset};
 use crate::{
     E,
     transcript::{ONE, eq_index, prefix_weight},
@@ -10,7 +12,7 @@ use crate::{
 pub(crate) const fn basis_power(i: usize) -> u64 {
     1u64 << (1 << i)
 }
-pub(super) fn word_basis(low: &[E]) -> E {
+pub(crate) fn word_basis(low: &[E]) -> E {
     debug_assert_eq!(low.len(), 6);
     low.iter().enumerate().fold(ONE, |w, (i, &r)| {
         w * (ONE + r * E::new(basis_power(i) ^ 1, 0))
@@ -88,6 +90,15 @@ impl LocalPoint {
     }
 }
 impl Shape<'_> {
+    #[cfg(feature = "prover")]
+    pub(super) fn tile_view(&self, tile: &Tile) -> View {
+        self.program.components[tile.component as usize].view_at(tile.local.offset)
+    }
+
+    pub(super) fn tile_is_bit(&self, tile: &Tile) -> bool {
+        tile.local.offset < self.program.components[tile.component as usize].bit_end(self.x())
+    }
+
     pub(super) fn support(&self, y: &[E], z: &[E]) -> E {
         let zz = Suffix::new(z, self.chunk());
         self.statement
@@ -102,7 +113,7 @@ impl Shape<'_> {
         feature = "profile-verifier",
         tracing::instrument(name = "Evaluate tiling matrix", skip_all)
     )]
-    pub(super) fn initial(&self, view: View, r: &LocalPoint, s: &[E]) -> E {
+    pub(super) fn initial(&self, r: &LocalPoint, s: &[E], bits_only: bool) -> E {
         let (x, y, z, src) = (
             Suffix::new(&r.a, self.chunk()),
             Suffix::new(&r.y, self.chunk()),
@@ -110,20 +121,28 @@ impl Shape<'_> {
             Suffix::new(s, self.chunk()),
         );
         let ey = matched(&r.y, s);
-        let ex: Vec<_> = (0..ey.len()).map(|b| matched(&r.a, &s[b..])).collect();
+        let packed = (!bits_only).then(|| (word_basis(&s[..6]), matched(&r.y, &s[6..])));
+        let max_shift = if bits_only { 0 } else { 6 };
+        let ex: Vec<_> = (0..=(r.y.len() + max_shift).min(s.len()))
+            .map(|row| matched(&r.a, &s[row..]))
+            .collect();
         self.header
             .tiles
             .iter()
-            .filter(|t| t.view == view)
-            .map(|t| {
+            .filter_map(|t| {
                 let c = t.component as usize;
                 let (a, b) = (usize::from(t.local.free_bits), usize::from(t.instance_bits));
-                z.fixed(u64::from(t.component), 0)
+                let (shift, prefix) = if self.tile_is_bit(t) {
+                    (0, ey[b] * ex[b][a])
+                } else {
+                    let (basis, ey) = packed.as_ref()?;
+                    (6, *basis * ey[b] * ex[6 + b][a])
+                };
+                Some(z.fixed(u64::from(t.component), 0)
                     * x.fixed(t.local.offset, a)
                     * y.fixed(offset(u64::from(self.statement.counts[c]), b), b)
-                    * src.fixed(t.source_offset, a + b)
-                    * ey[b]
-                    * ex[b][a]
+                    * src.fixed(t.source_offset, shift + a + b)
+                    * prefix)
             })
             .sum::<E>()
     }

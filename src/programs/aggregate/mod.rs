@@ -199,7 +199,7 @@ impl AggregateProgram {
             let sponge = sponge::Prefix::build(&mut source, profile.y_max as usize);
             let heading = header::Heading::build(&mut source, shape)?;
             let bounds = shape::Bounds::build(&mut source, shape, &metadata);
-            let tiles = tiling::Tiles::build(&mut source, shape);
+            let tiles = tiling::Tiles::build(&mut source, shape, &metadata);
             let merkle = merkle::Rows::build(&mut source);
             let ledger = transcript::Schedule::build(&mut source);
             let common = common::Phases::build(&mut source, shape);

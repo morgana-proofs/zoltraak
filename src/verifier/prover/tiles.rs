@@ -30,7 +30,7 @@ fn pieces(s: &Shape, v: View, queries: &[(&LocalPoint, F128)]) -> Vec<Piece> {
     };
     for &(r, w) in queries {
         let (x, y, z) = (native_point(&r.a), native_point(&r.y), native_point(&r.z));
-        for t in s.header.tiles.iter().filter(|t| t.view == v) {
+        for t in s.header.tiles.iter().filter(|t| s.tile_view(t) == v) {
             let c = t.component as usize;
             let a = usize::from(t.local.free_bits);
             let b = usize::from(t.instance_bits);
@@ -43,7 +43,7 @@ fn pieces(s: &Shape, v: View, queries: &[(&LocalPoint, F128)]) -> Vec<Piece> {
                 );
             if weight != F128::ZERO {
                 out.push(Piece {
-                    base: (t.source_offset as usize) << basis.len(),
+                    base: t.source_offset as usize,
                     point: [&basis[..], &y[..b], &x[..a]].concat(),
                     scale: if v == View::Word {
                         weight.mul_base(F64(u64::MAX))

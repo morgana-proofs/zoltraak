@@ -15,8 +15,8 @@ impl Kind {
     fn queries(self) -> &'static [usize] {
         match self {
             Self::Word => &[0],
-            Self::Bit => &[1],
-            Self::Keccak => &[1, 2, 3],
+            Self::Bit => &[0],
+            Self::Keccak => &[0, 1, 2],
         }
     }
     #[cfg(feature = "prover")]
@@ -34,7 +34,7 @@ impl Kind {
 pub(super) fn definition(l: Layout, kind: Kind) -> Definition {
     let nchunks = address::chunks(l).count();
     let descriptor = 4 + nchunks.div_ceil(PER_WORD);
-    let inputs = descriptor + 10;
+    let inputs = descriptor + 8;
     let definition = lower_with(inputs, |b| {
         let [child, index, h, a] = b.input_words();
         let zero = Word::constant(0);
@@ -56,7 +56,7 @@ pub(super) fn definition(l: Layout, kind: Kind) -> Definition {
             ]
             .concat(),
         );
-        let mut sums = b.input_words::<10>();
+        let mut sums = b.input_words::<8>();
         b.receive_words(CURSOR, &[&[child, index][..], &sums].concat());
 
         let mut keys: Vec<_> = address::chunks(l)
@@ -70,7 +70,12 @@ pub(super) fn definition(l: Layout, kind: Kind) -> Definition {
                 [Word::constant(axis as u64), Word::constant(chunk as u64), addr]
             })
             .collect();
-        keys.extend([[Word::constant(4), zero, h], [Word::constant(5), h, a]]);
+        let shift = if matches!(kind, Kind::Word) { 6 } else { 0 };
+        let [row] = b.add_words32([&h], [&Word::constant(shift)]);
+        keys.extend([[Word::constant(4), Word::constant(shift), h], [Word::constant(5), row, a]]);
+        if shift != 0 {
+            keys.push([Word::constant(6), zero, zero]);
+        }
         for &query in kind.queries() {
             let reads = b.advice_word_vec("words", &[], 3 * keys.len());
             let mut product = b.words2field(&[one, zero]);
@@ -91,12 +96,12 @@ pub(super) fn definition(l: Layout, kind: Kind) -> Definition {
                 [*sum] = b.xor_words([sum], [&part]);
             }
         }
-        sums[8 + view] = one;
+        sums[6 + view] = one;
         let [next] = b.add_words32([&index], [&one]);
         b.send_words(CURSOR, &[&[child, next][..], &sums].concat());
         b.return_words(&sums);
     }).expect("valid recursive tile definition");
-    Definition::word(None, inputs, 10, definition)
+    Definition::word(None, inputs, 8, definition)
 }
 
 #[cfg(feature = "prover")]
@@ -110,13 +115,16 @@ pub(super) fn witness(
 ) -> crate::Result<Vec<u64>> {
     let mut advice =
         Vec::with_capacity(3 * kind.queries().len() * (address::chunks(l).count() + 2));
+    let shift = if matches!(kind, Kind::Word) { 6 } else { 0 };
     for &q in kind.queries() {
         let chunks = address::chunks(l).enumerate().map(|(i, (axis, j))| {
             let addr =
                 packed[i / PER_WORD] >> (INDEX_BITS * (i % PER_WORD)) & ((1 << INDEX_BITS) - 1);
             [q, axis, j, addr as usize]
         });
-        for key in chunks.chain([[q, 4, 0, h.into()], [q, 5, h.into(), a.into()]]) {
+        let prefixes = [[q, 4, shift, h.into()], [q, 5, usize::from(h) + shift, a.into()]];
+        let basis = (shift != 0).then_some([q, 6, 0, 0]);
+        for key in chunks.chain(prefixes).chain(basis) {
             advice.extend(cells.read(key)?);
         }
     }

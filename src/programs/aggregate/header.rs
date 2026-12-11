@@ -257,18 +257,16 @@ fn root(l: Layout) -> Definition {
     }
     // Eight bytes for the empty final-times vector, then the first pad bit.
     send(&mut b, BYTE, id, C(LAST + 8), C(B_PAD), C(1), None);
-    // 53 domain bytes + two widths + two u64 lengths + 23 bytes per
-    // descriptor + one padding byte. The trailing byte count is nt modulo 8.
     let low = b.bits(nt, 32);
-    let byte_count = b.eq_table(&low[..3]);
-    let pb = b.base(
-        low[..3]
-            .iter()
-            .enumerate()
-            .fold(Expr::default(), |v, (i, b)| {
-                v.add(&b.clone().scale(E::new(1 << i, 0)))
-            }),
-    );
+    let residues = b.eq_table(&low[..3]);
+    let pad = |tiles| (8 - (crate::verifier::shape::HEADER_DOMAIN.len() + 19 + descriptor::BYTES * tiles) % 8) % 8;
+    let byte_count: Vec<_> = (0..8).map(|n| {
+        residues.iter().enumerate().filter(|(tiles, _)| pad(*tiles) == n)
+            .fold(Expr::default(), |value, (_, flag)| value.add(flag))
+    }).collect();
+    let pb = b.base(byte_count.iter().enumerate().fold(Expr::default(), |value, (n, flag)| {
+        value.add(&flag.clone().scale(E::new(n as u64, 0)))
+    }));
     for j in 0..7 {
         let flag = byte_count[j + 1..]
             .iter()
@@ -470,7 +468,7 @@ impl Heading {
         ordinal: usize,
         node: &super::NodeProof,
     ) -> crate::Result<()> {
-        use crate::{Error, Result, verifier::View};
+        use crate::{Error, Result};
         use std::collections::BTreeMap;
         type Edges = BTreeMap<u64, (u64, u64)>;
         let st = &node.statement;
@@ -480,7 +478,7 @@ impl Heading {
         let byte_len = st.transcript_bytes().len()
             + crate::verifier::shape::HEADER_DOMAIN.len()
             + 18
-            + 23 * h.tiles.len();
+            + descriptor::BYTES * h.tiles.len();
         let padded_words = (byte_len + 1).div_ceil(8);
         let zeroes = (17 - padded_words % 17) % 17;
         let digest = h.digest(st).words();
@@ -551,7 +549,6 @@ impl Heading {
                 .into_iter()
                 .chain(h.tiles[i..i + n].iter().flat_map(|t| {
                     [
-                        u64::from(t.view == View::Bit),
                         t.component.into(),
                         t.instance_bits.into(),
                         t.local.free_bits.into(),

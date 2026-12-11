@@ -45,12 +45,6 @@ fn ext(words: &[WordSource]) -> Expr {
 fn lengths(l: Layout) -> [usize; 4] {
     [l.x, Y, l.z, SOURCE]
 }
-fn width(b: &mut Builder, d: &WordSource, bit: Expr) -> WordSource {
-    let eq = table(b, d, 5);
-    let xor = map(&eq, |i| (i ^ (i + 6)) as u64);
-    let extra = b.mul(xor, bit);
-    b.base(Expr::word(d).add(&extra))
-}
 fn register(b: &mut Builder, key: &[WordSource], value: &[WordSource]) {
     let end = b.advice(1);
     b.left.push(port(CELL, &[key, &[C(0)], value]));
@@ -60,14 +54,14 @@ fn root() -> Definition {
     let mut b = Builder::new(4, 0);
     let w = wires(0, 4); // child,D,y,number of tiles
     b.right.push(port(header::SHAPE, &[&w]));
-    let ends = b.advice(8);
+    let ends = b.advice(6);
     b.left
-        .push(port(CURSOR, &[&[w[0].clone(), C(0)], &vec![C(0); 10]]));
+        .push(port(CURSOR, &[&[w[0].clone(), C(0)], &vec![C(0); 8]]));
     b.right.push(port(
         CURSOR,
         &[&[w[0].clone(), w[3].clone()], &ends, &[C(1), C(1)]],
     ));
-    for q in 0..4 {
+    for q in 0..3 {
         b.call(
             C(QUERY as u64),
             vec![w[0].clone(), C(q), w[1].clone(), w[2].clone()],
@@ -86,8 +80,8 @@ fn root() -> Definition {
 fn query(l: Layout) -> Definition {
     let mut b = Builder::new(4, 0);
     let w = wires(0, 4);
-    let kinds = table(&mut b, &w[1], 2);
-    let src = width(&mut b, &w[2], kinds[0].clone().plus_one());
+    let d = table(&mut b, &w[2], 5);
+    let src = b.base(map(&d, |i| (i + 6) as u64));
     let lens = [C(l.x as u64), w[3].clone(), C(l.z as u64), src.clone()];
     let mut axes: Vec<Vec<WordSource>> = vec![];
     for (axis, max) in lengths(l).into_iter().enumerate() {
@@ -117,25 +111,26 @@ fn query(l: Layout) -> Definition {
         axes.push(point);
     }
     let src = &axes[3];
-    b.call(
-        C(MATCH_Y as u64),
-        [
-            w[..2].to_vec(),
-            vec![C(0)],
-            axes[1].clone(),
-            src[..2 * Y].to_vec(),
-        ]
-        .concat(),
-        0,
-    );
+    for shift in [0, 6] {
+        b.call(
+            C(MATCH_Y as u64),
+            [w[..2].to_vec(), vec![C(shift as u64)], axes[1].clone(),
+                src[2 * shift..2 * (Y + shift)].to_vec()].concat(),
+            0,
+        );
+    }
+    let basis = b.product(fields(&src[..12]).into_iter().enumerate().map(|(i, r)| {
+        r.scale(E::new(crate::verifier::basis_power(i) ^ 1, 0)).plus_one()
+    }));
+    let basis = b.field(basis);
+    register(&mut b, &[w[..2].to_vec(), vec![C(6), C(0), C(0)]].concat(), &basis);
     let y = table(&mut b, &w[3], 5);
     let s = table(&mut b, &lens[3], 6);
-    // Row j of the matched local/source table uses s[j..]. Visit exactly
-    // min(instance_width, source_width)+1 rows. Each worker shifts the
-    // source slice by one, so the dispatcher only sends it once.
+    // Row j uses s[j..]. Native destinations start six axes later, so
+    // the shared table also covers rows through min(y + 6, source_width).
     let mut end = Expr::default();
-    for j in 0..=Y {
-        let live = b.mul(sum(&y[j..]), sum(&s[j..]));
+    for j in 0..=Y + 6 {
+        let live = b.mul(sum(&y[j.saturating_sub(6)..]), sum(&s[j..]));
         end = end.add(&live.scale(E::new((j ^ (j + 1)) as u64, 0)));
     }
     let end = b.base(end);
@@ -206,10 +201,12 @@ pub(super) struct Tiles {
     #[cfg(feature = "prover")]
     kernels: Vec<Kernel>,
     #[cfg(feature = "prover")]
+    bit_ends: Vec<u64>,
+    #[cfg(feature = "prover")]
     l: Layout,
 }
 impl Tiles {
-    pub fn build(p: &mut Assembly, l: Layout) -> Self {
+    pub fn build(p: &mut Assembly, l: Layout, meta: &[crate::verifier::Component]) -> Self {
         assert_eq!(p.len(), ROOT);
 
         let cs = [
@@ -229,10 +226,12 @@ impl Tiles {
         ];
         let kernels: Vec<_> = cs.into_iter().map(|d| p.add(d)).collect();
         #[cfg(not(feature = "prover"))]
-        let _ = kernels;
+        let _ = (kernels, meta);
         Self {
             #[cfg(feature = "prover")]
             kernels,
+            #[cfg(feature = "prover")]
+            bit_ends: meta.iter().map(|c| c.bit_end(l.x)).collect(),
             #[cfg(feature = "prover")]
             l,
         }
@@ -256,27 +255,32 @@ impl Tiles {
         let id = ordinal as u64;
         let y = usize::from(h.instance_bits);
         let d = usize::from(h.word_bits);
-        let mut axes = (0..4)
-            .map(|q| [self.l.x, y, self.l.z, d + 6 * usize::from(q != 0)].map(|n| vec![ZERO; n]))
+        let mut axes = (0..3)
+            .map(|_| [self.l.x, y, self.l.z, d + 6].map(|n| vec![ZERO; n]))
             .collect::<Vec<_>>();
-        let mut wanted = [ZERO; 4];
+        let mut wanted = [ZERO; 3];
         for q in &trace.tiling {
             axes[q.kind].clone_from(&q.axes);
             wanted[q.kind] = q.value;
         }
         let mut cells = lookup::Tables::new(self.l, &axes);
-        let mut sums = vec![0; 10];
+        let mut sums = vec![0; 8];
         for (i, t) in h.tiles.iter().enumerate() {
             let c = t.component as usize;
             let n = node.statement.counts[c];
+            let view = if t.local.offset < self.bit_ends[c] {
+                crate::verifier::View::Bit
+            } else {
+                crate::verifier::View::Word
+            };
             let kind = if c == super::partition::PERM {
                 tile::Kind::Keccak
-            } else if t.view == crate::verifier::View::Bit {
+            } else if view == crate::verifier::View::Bit {
                 tile::Kind::Bit
             } else {
                 tile::Kind::Word
             };
-            let packed = address::pack(self.l, h, t, n);
+            let packed = address::pack(self.l, h, t, n, view);
             let advice = tile::witness(
                 self.l,
                 kind,
@@ -301,7 +305,7 @@ impl Tiles {
             f.emit(kind.id(), out);
             sums = next;
         }
-        if sums[..8] != words(&wanted) || sums[8..] != [1, 1] {
+        if sums[..6] != words(&wanted) || sums[6..] != [1, 1] {
             return Err(Error::Reduction("recursive tiling result"));
         }
         let solve_match = |q: usize,
@@ -320,7 +324,7 @@ impl Tiles {
             Ok(())
         };
         let rootargs = [id, d as u64, y as u64, h.tiles.len() as u64];
-        let (f, _) = self.kernels[0].run(&rootargs, &sums[..8], |which, w| {
+        let (f, _) = self.kernels[0].run(&rootargs, &sums[..6], |which, w| {
             if which != QUERY {
                 return Err(Error::Statement("tiling query component"));
             }
@@ -331,16 +335,17 @@ impl Tiles {
                 p.resize(n, ZERO);
             }
             let mut data = padded.iter().flat_map(|v| words(v)).collect::<Vec<_>>();
-            let end = y.min(points[3].len()) + 1;
+            let end = (y + 6).min(points[3].len()) + 1;
             let suffix = |j: usize| {
                 let mut tail = padded[3][j..].to_vec();
                 tail.resize(SOURCE, ZERO);
                 words(&tail)
             };
+            data.push(cells.matched_reads([q, 6, 0, 0]));
             data.extend(suffix(end));
             let (f, _) = self.kernels[QUERY - ROOT].run(w, &data, |target, args| {
                 if target == MATCH_Y {
-                    solve_match(q, 4, 0, Y, args, out)?;
+                    solve_match(q, 4, args[2] as usize, Y, args, out)?;
                     return Ok(vec![]);
                 }
                 if target != CHUNK {
@@ -350,7 +355,7 @@ impl Tiles {
                 Ok(vec![])
             })?;
             f.emit(QUERY, out);
-            for j in 0..=y.min(points[3].len()) {
+            for j in 0..end {
                 let args = [vec![id, q as u64, j as u64], words(&padded[0]), suffix(j)].concat();
                 solve_match(q, 5, j, self.l.x, &args, out)?;
             }

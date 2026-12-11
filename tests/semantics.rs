@@ -58,12 +58,7 @@ fn native_word_only_proof_checks_extension_coefficients_with_matching_memory() {
         };
         let (header, words) =
             pack_frames(key.program(), &[vec![vec![x.0, y.0, z]]], vec![1]).unwrap();
-        assert!(
-            header
-                .tiles
-                .iter()
-                .all(|t| t.view == rcs::verifier::View::Word)
-        );
+        assert!(header.tiles.iter().all(|tile| tile.source_offset % 64 == 0));
         let proof = key.prove(&statement, &header, &words).unwrap();
         assert_eq!(key.verify(&statement, &header, &proof).is_ok(), !bad);
     }

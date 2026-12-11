@@ -175,7 +175,6 @@ fn pack(
                 spare -= (padded - end) * instances;
                 let mut emit = |(x, a)| {
                     tiles.push(Tile {
-                        view,
                         component: id as u32,
                         local: Interval {
                             offset: (x << shift) as u64,
@@ -203,12 +202,13 @@ fn pack(
         }
     }
     let word_log = |t: &Tile| {
-        u32::from(t.local.free_bits + t.instance_bits) - 6 * u32::from(t.view == View::Bit)
+        u32::from(t.local.free_bits + t.instance_bits)
+            - 6 * u32::from(program.components[t.component as usize].view_at(t.local.offset) == View::Bit)
     };
     tiles.sort_by_key(|t| std::cmp::Reverse(word_log(t)));
     let mut total = 0;
     for t in &mut tiles {
-        t.source_offset = (total as u64) << if t.view == View::Bit { 6 } else { 0 };
+        t.source_offset = (total as u64) << 6;
         total += 1usize << word_log(t);
     }
     let word_bits = log(total as u64);
@@ -235,7 +235,7 @@ fn pack(
         let y = offset(rows.len() as u64, t.instance_bits as usize) as usize;
         let x = t.local.offset as usize;
         let component = &program.components[t.component as usize];
-        if t.view == View::Word {
+        if component.view_at(t.local.offset) == View::Word {
             let x = x - 63 * component.boolean_words.unwrap_or(0) as usize + *first;
             let live = rows[0].len().saturating_sub(x);
             for (j, col) in dst.chunks_exact_mut(n).take(live).enumerate() {
@@ -371,12 +371,12 @@ mod tests {
                 for i in 0..n {
                     let addr = t.source_offset as usize + j * n + i;
                     let row = &frames[c][y + i];
-                    let (actual, expected) = match t.view {
+                    let (actual, expected) = match program.components[t.component as usize].view_at(t.local.offset) {
                         View::Bit => (
                             source[addr / 64] >> (addr % 64) & 1,
                             row.get(x / 64).map(|v| v >> (x % 64) & 1),
                         ),
-                        View::Word => (source[addr], row.get(x - 63 * prefix).copied()),
+                        View::Word => (source[(t.source_offset as usize >> 6) + j * n + i], row.get(x - 63 * prefix).copied()),
                     };
                     assert_eq!(actual, expected.unwrap_or(0));
                     seen[c] += usize::from(expected.is_some());

@@ -15,8 +15,10 @@ reuses the prepared key.
 
 The Statement supplies the component counts, entry input, public memories and
 inverse-rate parameter. The Header supplies the word and instance dimensions,
-tile descriptors and final RAM timestamps. A tile copies an aligned interval of
-the compact word or bit view into a component's local and instance coordinates.
+tile descriptors and final RAM timestamps. A tile maps an aligned interval of
+the compact bit table into a component's local and instance coordinates.
+The component fixes which destinations select individual bits and which use
+64 polynomial-basis coefficients. Every tile source offset is in bits.
 pack_frames constructs these intervals from per-component execution frames.
 The source index advances along instances first inside each local position.
 

@@ -97,7 +97,7 @@ fn close(l: Layout) -> Definition {
     let kz = (0..l.z)
         .map(|j| Expr::lit(E::new(((partition::PERM >> j) & 1) as u64, 0)))
         .collect::<Vec<_>>();
-    let eval = fields(&b.advice(8));
+    let eval = fields(&b.advice(6));
     for (i, v) in eval.iter().enumerate() {
         let val = b.field(v.clone());
         b.right
@@ -128,21 +128,12 @@ fn close(l: Layout) -> Definition {
         value = next;
     }
     let bit_v = cur.read(&mut b);
-    let basis = b.product(bits[..6].iter().enumerate().map(|(i, r)| {
-        r.clone()
-            .scale(E::new(crate::verifier::basis_power(i) ^ 1, 0))
-            .plus_one()
-    }));
-    let word = b.mul(eval[0].clone(), basis);
-    let weight = b.dot(&extra, &eval[2..]).add(&eval[1]).add(&word);
+    let weight = b.dot(&extra, &eval[1..]).add(&eval[0]);
     let t = b.mul(weight, bit_v.clone());
     b.zero(t.add(&value));
-    let mut ws = bits[6..].to_vec();
-    ws.resize(D + 6, Expr::default());
-    point(&mut b, id, 0, [a, y, z, &ws]);
-    point(&mut b, id, 1, [a, y, z, &bits]);
-    point(&mut b, id, 2, [&end_a, &oo[..Y], &kz, &bits]);
-    point(&mut b, id, 3, [&start_a, &start_y, &kz, &bits]);
+    point(&mut b, id, 0, [a, y, z, &bits]);
+    point(&mut b, id, 1, [&end_a, &oo[..Y], &kz, &bits]);
+    point(&mut b, id, 2, [&start_a, &start_y, &kz, &bits]);
     let slices = (0..64).map(|_| cur.read(&mut b)).collect::<Vec<_>>();
     let lo = b.eq_table(&bits[..6]);
     let v = b.dot(&lo, &slices);
@@ -275,12 +266,12 @@ impl Closing {
         ];
         let mut advice = logical.to_vec();
         let words = |v: &[E]| v.iter().flat_map(|e| [e.c0, e.c1]).collect::<Vec<_>>();
-        for i in 2..4 {
+        for i in 1..3 {
             let axes = &trace.tiling[i].axes;
             let mut y = axes[1].clone();
             y.resize(Y, ZERO);
             let wire = &axes[0][..11];
-            if i == 2 {
+            if i == 1 {
                 advice.extend(words(
                     &[
                         y,

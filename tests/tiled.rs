@@ -489,7 +489,6 @@ fn subword_tile_binds_a_single_bit_inside_a_committed_word() {
         instance_bits: 0,
         final_times: vec![],
         tiles: vec![Tile {
-            view: View::Bit,
             component: 0,
             instance_bits: 0,
             local: Interval {

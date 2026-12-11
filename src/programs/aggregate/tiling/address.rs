@@ -75,13 +75,15 @@ pub(in crate::programs::aggregate) fn pack(
     header: &crate::verifier::Header,
     tile: &crate::verifier::Tile,
     count: u32,
+    view: crate::verifier::View,
 ) -> Vec<u64> {
     use crate::verifier::{View, shape::offset};
     let a = usize::from(tile.local.free_bits);
     let b = usize::from(tile.instance_bits);
-    let d = usize::from(header.word_bits) + 6 * usize::from(tile.view == View::Bit);
+    let d = usize::from(header.word_bits) + 6;
+    let shift = 6 * usize::from(view == View::Word);
     let widths = [l.x, usize::from(header.instance_bits), l.z, d];
-    let free = [a, b, 0, a + b];
+    let free = [a, b, 0, a + b + shift];
     let offsets = [
         tile.local.offset,
         offset(u64::from(count), b),

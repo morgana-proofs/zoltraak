@@ -30,6 +30,8 @@ mod tensor;
 mod tiling;
 pub(crate) use tiling::basis_power;
 #[cfg(feature = "prover")]
+pub(crate) use tiling::word_basis as tiling_basis;
+#[cfg(feature = "prover")]
 pub(crate) mod whir_trace;
 
 use crate::{
@@ -261,7 +263,7 @@ fn close(
     if s.header.tiles.is_empty() {
         require(p == crate::transcript::ZERO, "empty initial tiling")?;
     }
-    if !extra.is_empty() && !s.header.tiles.iter().any(|tile| tile.view == View::Bit) {
+    if !extra.is_empty() && !s.header.tiles.iter().any(|tile| s.tile_is_bit(tile)) {
         require(
             extra.iter().all(|(_, v, _)| *v == crate::transcript::ZERO),
             "empty Keccak bit witness",
@@ -270,8 +272,7 @@ fn close(
     let target = p + extra.iter().map(|(_, v, w)| *v * *w).sum::<E>();
     let open = sumcheck::verify(t, target, width + 6, 2)?;
     let v = t.next_scalar()?;
-    let mut eval = |kind, view, p: &LocalPoint, source: &[E]| {
-        let value = s.initial(view, p, source);
+    let mut record = |kind, p: &LocalPoint, source: &[E], value| {
         if let Some(trace) = trace.as_deref_mut() {
             trace.tiling.push(round_matrix::TileEvaluation {
                 kind,
@@ -279,13 +280,14 @@ fn close(
                 value,
             });
         }
-        value
     };
     let (low, words) = open.point.split_at(6);
-    let mut weight = tiling::word_basis(low) * eval(0, View::Word, r, words)
-        + eval(1, View::Bit, r, &open.point);
+    let mut weight = s.initial(r, &open.point, false);
+    record(0, r, &open.point, weight);
     for (i, (q, _, mix)) in extra.iter().enumerate() {
-        weight += *mix * eval(i + 2, View::Bit, q, &open.point);
+        let value = s.initial(q, &open.point, true);
+        record(i + 1, q, &open.point, value);
+        weight += *mix * value;
     }
     require(open.value == weight * v, "initial tiling")?;
     let slices = t.next_scalars(64)?;

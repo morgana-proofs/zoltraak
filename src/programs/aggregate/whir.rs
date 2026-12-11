@@ -78,7 +78,7 @@ fn samples(mode: Backend) -> Definition {
 fn depths() -> Vec<usize> {
     let mut range = vec![];
     for stack in MIN..=D {
-        let c = leanvm_verifier::derive_config(stack, 1).unwrap();
+        let c = leanvm_verifier::derive_config(stack, super::CHILD_LOG_INV_RATE).unwrap();
         let mut mu = stack;
         for (&f, &r) in c.folds.iter().zip(&c.log_inv_rates) {
             mu -= f;
@@ -165,7 +165,7 @@ fn config(b: &mut Builder, stack: &WordSource, level: &WordSource, ext: bool) ->
     let mut block = Expr::default();
     let mut last = Expr::default();
     for s in MIN..=D {
-        let c = leanvm_verifier::derive_config(s, 1).unwrap();
+        let c = leanvm_verifier::derive_config(s, super::CHILD_LOG_INV_RATE).unwrap();
         let mut left = s;
         for (i, &k) in c.folds.iter().enumerate() {
             left -= k;
@@ -424,7 +424,6 @@ impl Opening {
         t: &mut transcript::Tape,
     ) -> crate::Result<()> {
         use super::field::Request;
-        let node = child.node;
         let levels = &child.trace.whir;
         let (f, _) = self.plans[0].run(pcs, term, |_, _| unreachable!())?;
         f.emit(ROOT, out);
@@ -446,7 +445,7 @@ impl Opening {
                 } => t.event(current, observe, bits),
                 Request::Call(gate::COORD, w) => child.app.gate.coordinate(out, w, t),
                 Request::Call(SAMPLES, w) => self.samples(out, w, t),
-                Request::Call(BATCH, w) => self.batch(out, node, l, w),
+                Request::Call(BATCH, w) => self.batch(out, &child.trace.read.openings[i], l, w),
                 _ => unreachable!(),
             })?;
             if i + 1 < levels.len() {

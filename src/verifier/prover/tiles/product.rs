@@ -143,7 +143,7 @@ mod tests {
             f.resize(w.len(), F128::ZERO);
             let (r, _, v) = poly::product(&mut reference, w, f);
             assert_eq!(result, (r, v));
-            assert_eq!(actual.into_proof().stream, reference.into_proof().stream);
+            assert_eq!(actual.into_proof(), reference.into_proof());
         }
     }
 }

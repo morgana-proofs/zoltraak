@@ -2,6 +2,8 @@
 //! and passes its authentication to each queried subtree. Repeated row indices
 //! share a leaf through a binary fork. Every edge strictly increases rank.
 #[cfg(feature = "prover")]
+use crate::{literal_id, programs::xmss_dsl::circuit::{self as components, REGISTRY}};
+#[cfg(feature = "prover")]
 use super::field::Kernel;
 use super::{
     field::{Assembly, Backend, Builder, Definition, Expr, fields, port, wires},
@@ -9,7 +11,7 @@ use super::{
 };
 use crate::{
     description::WordSource::Constant as C,
-    dsl::{Builder as WordBuilder, Word},
+    dsl::typed::{ComponentBuilder, Scope, Word, lower_with},
 };
 
 const BASE: usize = tiling::END;
@@ -33,7 +35,7 @@ pub(super) fn group_hash_inputs(
     frames: &mut [Vec<Vec<u64>>],
 ) -> crate::Result<Option<crate::verifier::prover::KeccakInputBlocks>> {
     let branches: usize = frames[LEFT..FORK].iter().map(Vec::len).sum();
-    let short = frames[super::xmss::SHORT_HASH].len();
+    let short = frames[literal_id!(REGISTRY; components::sponge_short)].len();
     let mut sparse = branches + short;
     let lanes: &'static [(usize, usize)] = if short == 0 {
         &[(0, 9), (16, 17)]
@@ -116,52 +118,52 @@ fn query(mode: Backend, first: bool) -> Definition {
 
 // A bit shift in the tuple map proves next = 2*rank+1 without wraparound.
 // This also rules out a disconnected fork supplying its own input.
-fn ranks(b: &mut WordBuilder, word: Word) -> (Word, Word) {
-    let rank = b.slice(word, 0, 63);
-    let twice = b.rotate_left(rank, 1);
-    (rank, b.xor(twice, Word::constant(1)))
+fn ranks<'scope>(b: &mut Scope<'scope>, word: Word<'scope>) -> (Word<'scope>, Word<'scope>) {
+    let [rank] = b.slice_words([&word], 0, 63);
+    let [twice] = b.rotate_words_left([&rank], 1);
+    let [next] = b.xor_words([&twice], [&Word::constant(1)]);
+    (rank, next)
 }
 
 fn branch(children: usize) -> Definition {
-    let mut b = WordBuilder::new(10);
-    let key = b.input(0);
-    let child = b.slice(key, 0, CHILD_BITS);
-    let level = b.slice(key, CHILD_BITS, LEVEL_BITS);
-    let parent = b.slice(key, POSITION_SHIFT, 64 - POSITION_SHIFT);
-    let stamp = b.input(1);
-    let (rank, next) = ranks(&mut b, stamp);
-    let digests: [Word; 8] = std::array::from_fn(|i| b.input(i + 2));
-    let mut state = [Word::constant(0); 25];
-    state[..8].copy_from_slice(&digests);
-    state[8] = Word::constant(1);
-    state[16] = Word::constant(1 << 63);
-    let hash = b.call(Word::constant(partition::PERM as u64), &state, 25);
-    b.receive(
-        AUTH,
-        &[&[child, level, parent, rank][..], &hash[..4]].concat(),
-    );
-    let left = b.rotate_left(parent, 1);
-    for j in 0..2 {
-        if children & (1 << j) != 0 {
-            let pos = b.xor(left, Word::constant(j as u64));
-            b.send(
-                AUTH,
-                &[&[child, level, pos, next][..], &digests[4 * j..4 * j + 4]].concat(),
-            );
+    let definition = lower_with(10, |b| {
+        let [key, stamp] = b.input_words();
+        let [child] = b.slice_words([&key], 0, CHILD_BITS);
+        let [level] = b.slice_words([&key], CHILD_BITS, LEVEL_BITS);
+        let [parent] = b.slice_words([&key], POSITION_SHIFT, 64 - POSITION_SHIFT);
+        let (rank, next) = ranks(b, stamp);
+        let digests = b.input_words::<8>();
+        let mut state = [Word::constant(0); 25];
+        state[..8].copy_from_slice(&digests);
+        state[8] = Word::constant(1);
+        state[16] = Word::constant(1 << 63);
+        let hash = b.call::<25>(&Word::constant(partition::PERM as u64), &state);
+        b.receive_words(AUTH, &[&[child, level, parent, rank][..], &hash[..4]].concat());
+        let [left] = b.rotate_words_left([&parent], 1);
+        for j in 0..2 {
+            if children & (1 << j) != 0 {
+                let [pos] = b.xor_words([&left], [&Word::constant(j as u64)]);
+                b.send_words(
+                    AUTH,
+                    &[&[child, level, pos, next][..], &digests[4 * j..4 * j + 4]].concat(),
+                );
+            }
         }
-    }
-    Definition::word(None, 10, 4, b.finish_permutation(&hash[..4]))
+        b.return_words(&hash[..4]);
+    }).expect("valid Merkle branch definition");
+    Definition::word(None, 10, 4, definition)
 }
 
 fn fork() -> Definition {
-    let mut b = WordBuilder::new(8);
-    let w: [Word; 8] = std::array::from_fn(|i| b.input(i));
-    let (rank, next) = ranks(&mut b, w[3]);
-    b.receive(AUTH, &[&w[..3], &[rank], &w[4..]].concat());
-    let child = [&w[..3], &[next], &w[4..]].concat();
-    b.send(AUTH, &child);
-    b.send(AUTH, &child);
-    Definition::word(None, w.len(), 0, b.finish_permutation(&[]))
+    let definition = lower_with(8, |b| {
+        let w = b.input_words::<8>();
+        let (rank, next) = ranks(b, w[3]);
+        b.receive_words(AUTH, &[&w[..3], &[rank], &w[4..]].concat());
+        let child = [&w[..3], &[next], &w[4..]].concat();
+        b.send_words(AUTH, &child);
+        b.send_words(AUTH, &child);
+    }).expect("valid Merkle fork definition");
+    Definition::word(None, 8, 0, definition)
 }
 
 pub(super) struct Rows {
@@ -225,7 +227,7 @@ mod tests {
         // XMSS additionally uses lanes 9 and 10. In a mixed node those
         // words must survive grouping, including in calls moved into a block.
         frames[LEFT].truncate(2);
-        frames[super::super::xmss::SHORT_HASH] = vec![vec![]; 3];
+        frames[literal_id!(REGISTRY; components::sponge_short)] = vec![vec![]; 3];
         let rows = &mut frames[partition::PERM];
         for r in &mut rows[..5] {
             r[25 + 10] = 1;

@@ -115,11 +115,11 @@ fn round(
             == claim.value,
         "Keccak chi projection",
     )?;
-    let nonce_at = t.stream_offset();
+    let nonce_at = t.scalars_read();
     t.grind_check(grinding_bits(rmfe::PROJECTION_DEGREE))?;
     let s = t.sample();
     let mu = rmfe::embedding_weights(s);
-    let kappa = E::sum(mu);
+    let kappa = (mu).into_iter().sum::<E>();
     let mut value = crate::transcript::poly_eval(&coeff, s);
     let mut point = Vec::with_capacity(claim.point.len());
     let mut pack_messages = Vec::new();
@@ -127,7 +127,7 @@ fn round(
     for (i, &eq) in claim.point.iter().enumerate() {
         let (r, next) = draw(t, LayerAxis::Pack(i), value, Some(eq))?;
         if let Some((stream, _)) = &projections.trace {
-            let end = t.stream_offset();
+            let end = t.scalars_read();
             pack_messages.push([stream[end - 2], stream[end - 1], r]);
         }
         point.push(r);
@@ -137,7 +137,7 @@ fn round(
     for _ in 0..11 {
         let (r, next) = draw(t, LayerAxis::Local, value, None)?;
         if let Some((stream, _)) = &projections.trace {
-            let end = t.stream_offset();
+            let end = t.scalars_read();
             wire_messages.push([stream[end - 3], stream[end - 2], stream[end - 1], r]);
         }
         local.push(r);
@@ -229,7 +229,7 @@ pub(super) fn base(
     let (_, n) = s.keccak.unwrap();
     let claim = round(t, n, 0, prefix.claim, projections, challenge)?;
     let low = log(n as u64).min(4);
-    let stream_begin = t.stream_offset();
+    let stream_begin = t.scalars_read();
     let check = sumcheck::verify(t, claim.value, low + 11, 2)?;
     let (lo, wire) = check.point.split_at(low);
     let value = t.next_scalar()?;

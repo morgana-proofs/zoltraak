@@ -13,6 +13,7 @@ pub(crate) fn read(
     t: &mut ProofTranscript,
     mut root: Digest,
     stack: usize,
+    lanes: usize,
     rate: usize,
 ) -> Result<Vec<Level>> {
     let c = leanvm_verifier::derive_config(stack, rate)?;
@@ -56,6 +57,7 @@ pub(crate) fn read(
             root,
             1 << depth,
             &queries,
+            if i == 0 { lanes } else { 2 << folds },
             (1 << folds) * if i == 0 { 1 } else { 2 },
         )?;
         let mut tail = vec![];

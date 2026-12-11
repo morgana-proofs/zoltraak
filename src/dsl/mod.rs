@@ -25,7 +25,10 @@ pub(crate) mod affine;
 mod execute;
 mod lower;
 mod program;
+mod native;
+mod registry;
 mod rust;
+pub mod typed;
 pub(crate) use rust::rust_recursive_witness;
 mod witness_graph;
 
@@ -37,10 +40,11 @@ use execute::{Instruction, WordOp};
 pub use lower::CompiledComponent;
 pub use program::{Execution, External, Program};
 pub use witness_graph::{
-    InputId, InputKind, WitnessGraph, WitnessGroup, WitnessImage, WitnessInput, WitnessOutput,
-    WitnessStep,
+    InputId, InputKind, WitnessComputeGroup, WitnessGraph, WitnessGroup, WitnessImage, WitnessInput,
+    WitnessOutput, WitnessStep,
 };
-pub use zoltraak_witness::NativeHost;
+pub use zoltraak_witness_runtime::NativeHost;
+pub use zoltraak_witness_runtime::scheduler;
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,9 +207,6 @@ impl Builder {
     pub(crate) fn ports(&mut self, left: Vec<Vec<Word>>, right: Vec<Vec<Word>>) {
         self.checks.left = left;
         self.checks.right = right;
-    }
-    pub(crate) fn one_hot(&mut self, index: Word, bits: u8) -> Word {
-        self.decode(index, bits).flags
     }
     #[track_caller]
     pub fn new(input_words: usize) -> Self {

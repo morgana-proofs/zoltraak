@@ -1,5 +1,5 @@
 use super::{BYTE, DESCRIPTOR, TILES, WALK, WORD};
-use crate::dsl::{Builder, Word};
+use crate::dsl::typed::{Component, ComponentBuilder, Config, lower_component};
 use crate::programs::aggregate::field::Definition;
 
 pub(super) const BATCH: usize = 8;
@@ -28,65 +28,93 @@ pub(super) fn position(first: usize, offset: usize) -> u64 {
     TILES | (((first + offset / BYTES) as u64) << 16) | (offset % BYTES) as u64
 }
 
-pub(super) fn component(count: usize) -> Definition {
-    assert!(count == 1 || count == BATCH);
-    let inputs = 4 + 6 * count;
-    let mut b = Builder::new(inputs);
-    let [child, first, d, y] = std::array::from_fn(|i| b.input(i));
-    let next = b.add32(first, Word::constant(count as u64));
-    if count == BATCH {
-        for bit in 0..BATCH.ilog2() {
-            b.assert_bit_eq(first.bit(bit as u8), Word::constant(0).bit(0));
-        }
+struct Descriptor {
+    count: usize,
+}
+
+impl Component<64, Config> for Descriptor {
+    fn input_word_count(&self) -> usize {
+        4 + 6 * self.count
     }
-    b.receive(WALK, &[child, first, d, y]);
-    b.send(WALK, &[child, next, d, y]);
-    let mut fields = Vec::with_capacity(6 * count);
-    let mut pos = 0;
-    for i in 0..count {
-        // Alignment makes the within-batch ordinal affine in the first ordinal.
-        let index = b.xor(first, Word::constant(i as u64));
-        let data: [Word; 6] = std::array::from_fn(|j| b.input(4 + 6 * i + j));
-        for (&w, width) in data.iter().zip([1, 32, 8, 8, 64, 64]) {
-            b.assert_unsigned(w, width);
-            let end = pos + usize::from(width.div_ceil(8));
-            fields.push((pos, end, w));
-            pos = end;
-        }
-        b.send(DESCRIPTOR, &[&[child, index][..], &data, &[d, y]].concat());
-    }
-    let base = b.rotate_left(first, 16);
-    let end = b.rotate_left(next, 16);
-    let token = |b: &mut Builder, byte: usize| {
-        if byte == count * BYTES {
-            b.xor(end, Word::constant(TILES))
-        } else {
-            let offset = ((byte / BYTES) << 16) | (byte % BYTES);
-            b.xor(base, Word::constant(TILES | offset as u64))
-        }
-    };
-    let mut values = Vec::new();
-    let mut from = token(&mut b, 0);
-    for (start, end) in edges(count) {
-        let mut value = Word::constant(0);
-        for &(lo, hi, w) in &fields {
-            let a = start.max(lo);
-            let z = end.min(hi);
-            if a < z {
-                let part = b.slice(w, (8 * (a - lo)) as u8, (8 * (z - a)) as u8);
-                let part = b.rotate_left(part, (8 * (a - start)) as u32);
-                value = b.xor(value, part);
+
+    fn build<'scope>(&self, b: &mut impl ComponentBuilder<'scope, 64, Config>) {
+        let count = self.count;
+        let [child, first, d, y] = b.input_words::<4>();
+        let [count_word] = b.constant_words([count as u64]);
+        let [next] = b.add_words32([&first], [&count_word]);
+        if count == BATCH {
+            let [zero] = b.constant_bits([false]);
+            for bit in 0..BATCH.ilog2() {
+                let first_bit = b.word_bit(&first, bit as u8);
+                b.assert_bits_equal(&[first_bit], &[zero]);
             }
         }
-        let to = token(&mut b, end);
-        b.send(
-            if end - start == 8 { WORD } else { BYTE },
-            &[child, from, to, value],
-        );
-        values.push(value);
-        from = to;
+        b.receive_tagged(WALK, &[&child, &first, &d, &y]);
+        b.send_tagged(WALK, &[&child, &next, &d, &y]);
+        let mut fields = Vec::with_capacity(6 * count);
+        let mut pos = 0;
+        for i in 0..count {
+            // Alignment makes the within-batch ordinal affine in the first ordinal.
+            let [ordinal] = b.constant_words([i as u64]);
+            let [index] = b.xor_words([&first], [&ordinal]);
+            let data = b.input_words::<6>();
+            for (word, width) in data.into_iter().zip([1u8, 32, 8, 8, 64, 64]) {
+                b.assert_words_unsigned([&word], width);
+                let end = pos + usize::from(width.div_ceil(8));
+                fields.push((pos, end, word));
+                pos = end;
+            }
+            b.send_tagged(DESCRIPTOR, &[&[&child, &index][..], &data.each_ref(), &[&d, &y]].concat());
+        }
+        let [base] = b.rotate_words_left([&first], 16);
+        let [end] = b.rotate_words_left([&next], 16);
+        let mut values = Vec::new();
+        let mut from = token(b, count, &base, &end, 0);
+        for (start, end_byte) in edges(count) {
+            let [mut value] = b.constant_words([0]);
+            for &(lo, hi, word) in &fields {
+                let a = start.max(lo);
+                let z = end_byte.min(hi);
+                if a < z {
+                    let [part] = b.slice_words([&word], (8 * (a - lo)) as u8, (8 * (z - a)) as u8);
+                    let [part] = b.rotate_words_left([&part], (8 * (a - start)) as u32);
+                    [value] = b.xor_words([&value], [&part]);
+                }
+            }
+            let to = token(b, count, &base, &end, end_byte);
+            b.send_tagged(
+                if end_byte - start == 8 { WORD } else { BYTE },
+                &[&child, &from, &to, &value],
+            );
+            values.push(value);
+            from = to;
+        }
+        b.return_words(&values);
     }
-    Definition::word(None, inputs, values.len(), b.finish_permutation(&values))
+}
+
+fn token<'scope, B: ComponentBuilder<'scope, 64, Config>>(
+    b: &mut B,
+    count: usize,
+    base: &B::WordCell,
+    end: &B::WordCell,
+    byte: usize,
+) -> B::WordCell {
+    let (word, offset) = if byte == count * BYTES {
+        (end, 0)
+    } else {
+        (base, ((byte / BYTES) << 16) | (byte % BYTES))
+    };
+    let [tag] = b.constant_words([TILES | offset as u64]);
+    let [result] = b.xor_words([word], [&tag]);
+    result
+}
+
+pub(super) fn component(count: usize) -> Definition {
+    assert!(count == 1 || count == BATCH);
+    let descriptor = Descriptor { count };
+    let body = lower_component(&descriptor).expect("valid descriptor component");
+    Definition::word(None, descriptor.input_word_count(), edges(count).count(), body)
 }
 
 #[cfg(test)]

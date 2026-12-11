@@ -66,6 +66,34 @@ impl Builder {
         }));
         (words, out)
     }
+    pub(crate) fn field_limb(&mut self, a: &Expr, j: usize) -> Word {
+        let parts = &a.0.terms;
+        if parts
+            .iter()
+            .all(|&(i, c)| c[j] <= 1 || self.width(Word::slot(i as usize)) <= 1)
+        {
+            let mut out = Word::constant(a.0.constant[j]);
+            for &(i, c) in parts {
+                let v = Word::slot(i as usize);
+                let term = match c[j] {
+                    0 => continue,
+                    1 => v,
+                    k => self.mask(v.bit(0), Word::constant(k)),
+                };
+                out = self.xor(out, term);
+            }
+            return out;
+        }
+        let terms = parts
+            .iter()
+            .filter(|(_, c)| c[j] != 0)
+            .map(|&(i, c)| (i, [c[j], 0]))
+            .collect();
+        self.linear_base(Expr(FieldAffine {
+            constant: [a.0.constant[j], 0],
+            terms,
+        }))
+    }
     pub(crate) fn linear_base(&mut self, a: Expr) -> Word {
         self.apply(a, Op::Copy, 1).0[0]
     }

@@ -1,6 +1,7 @@
 use super::*;
 use crate::verifier::{FoldChild, prover::pack_recursive_frames};
 use lean_xmss::LeanXmssSignature;
+mod scheduled;
 mod witness;
 
 /// The order of these witnesses is the order of the contiguous ranges.
@@ -31,104 +32,44 @@ pub struct PreparedChildren {
 }
 
 impl AggregateProgram {
+    /// Attach the generated XMSS witness entrypoint for singleton rows.
+    pub fn with_signature_witness(mut self, run: xmss::SignatureKernel) -> Self {
+        self.signature_witness = Some(run);
+        self
+    }
+
+    /// Attach the generated recursive entrypoint for this program key.
+    pub fn with_recursive_witness(
+        mut self,
+        program_id: [u8; 32],
+        run: RecursiveKernel,
+    ) -> Result<Self> {
+        if self.backend == field::Backend::Dsl && self.verifier.program_id().0 != program_id {
+            return Err(Error::Description(
+                "compiled recursive witness program is stale".into(),
+            ));
+        }
+        if self.recursive_witness.is_some() {
+            return Err(Error::Statement("recursive witness kernels already attached"));
+        }
+        for kernel in &self.recursive_kernels {
+            let plan = kernel.get().expect("linked recursive kernel");
+            plan.runner.set(run).expect("recursive witness installed twice");
+        }
+        self.recursive_witness = Some(run);
+        Ok(self)
+    }
+
     pub fn prepare_children(
         &self,
         pairs: &[Claim],
         segments: &[Segment<'_>],
     ) -> Result<PreparedChildren> {
         let _span = tracing::info_span!("Recursive witness preparation").entered();
-        if self.backend == field::Backend::Dsl
-            && self.verifier.program_id().0 != zoltraak_witness::recursive::PROGRAM_ID
-        {
-            return Err(Error::Description("compiled recursive witness program is stale".into()));
+        if self.recursive_witness.is_none() {
+            return Err(Error::Statement("recursive witness kernels are not attached"));
         }
-        let n = u32::try_from(pairs.len())
-            .map_err(|_| Error::Statement("too many aggregate signature rows"))?;
-        let mut start = 0usize;
-        let mut ranges = Vec::with_capacity(segments.len());
-        let mut ordinals = Vec::with_capacity(segments.len());
-        let mut child_count = 0;
-        for segment in segments {
-            ordinals.push(child_count);
-            let count = match segment {
-                Segment::Singleton(_) => 1,
-                Segment::Child(node) => {
-                    let len = node.statement.read_once.len();
-                    if len < 2 || len >= pairs.len() {
-                        return Err(Error::Statement(
-                            "recursive range must be a proper subrange of at least two rows",
-                        ));
-                    }
-                    child_count += 1;
-                    len
-                }
-            };
-            let end = start
-                .checked_add(count)
-                .filter(|&v| v <= pairs.len())
-                .ok_or(Error::Statement("aggregate range bounds"))?;
-            ranges.push(start..end);
-            start = end;
-        }
-        if start != pairs.len() {
-            return Err(Error::Statement("incomplete aggregate partition"));
-        }
-        let prefixes = parallel::map_collect(segments.len(), |i| {
-            self.prepare_segment(
-                pairs,
-                &segments[i],
-                ranges[i].clone(),
-                ordinals[i],
-                child_count,
-            )
-        });
-        let mut segment_frames = Vec::with_capacity(prefixes.len());
-        let mut children = Vec::with_capacity(child_count);
-        let mut replays = Vec::with_capacity(child_count);
-        for result in prefixes {
-            let (frames, child) = result?;
-            segment_frames.push(frames);
-            if let Some((claims, replay)) = child {
-                children.push(claims);
-                replays.push(replay);
-            }
-        }
-        let (fold, output) = if children.is_empty() {
-            (None, self.verifier.empty_matrix_pair()?)
-        } else {
-            let fold = self.verifier.prove_child_fold(&children)?;
-            let output = self.verifier.fold_children(&children, &fold)?;
-            (Some(fold), output)
-        };
-        let fold_frames = match &fold {
-            Some(proof) => self
-                .fold
-                .frames(&self.verifier, &children, proof, &output)?,
-            None => self.empty_frames(),
-        };
-        let mut execution_frames = self.empty_frames();
-        let key = self.verifier.program_id();
-        let words = public_input(key, n, &output);
-        self.partition
-            .begin(&mut execution_frames, &words, n, child_count as u64, key)?;
-        let suffixes = self.segment_suffixes(&replays, &children)?;
-        let mut suffixes = suffixes.into_iter();
-        for (segment, frames) in segments.iter().zip(segment_frames) {
-            witness::append(&mut execution_frames, frames);
-            if matches!(segment, Segment::Child(_)) {
-                for frames in suffixes.next().unwrap() {
-                    witness::append(&mut execution_frames, frames);
-                }
-            }
-        }
-        Ok(PreparedChildren {
-            ranges,
-            children,
-            fold,
-            output,
-            fold_frames,
-            execution_frames,
-        })
+        scheduled::prepare(self, pairs, segments)
     }
 
     /// Proves the direct base of the self-aggregation program.
@@ -192,7 +133,7 @@ impl AggregateProgram {
             read_once: pairs.iter().map(Claim::words).collect(),
             initial_ram: vec![],
             final_ram: vec![],
-            log_inv_rate: 1,
+            log_inv_rate: CHILD_LOG_INV_RATE as u32,
             counts: frames
                 .iter()
                 .map(|rows| {

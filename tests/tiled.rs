@@ -96,7 +96,7 @@ fn all_children_and_rounds_share_one_matrix_sumcheck() {
     let pair = key.fold_children(&children, &proof).unwrap();
     key.decide_pair(&pair).unwrap();
     assert_eq!(
-        proof.stream.len(),
+        proof.len() / 16,
         2 * key.program().tensor_dimension().max(22) + 2
     );
     assert!(key.fold_children(&children[..1], &proof).is_err());
@@ -308,7 +308,18 @@ fn both_views_can_read_the_unwritten_zero_suffix() {
         v.verify(&st, &h, &implicit).unwrap();
         let mut explicit = live.to_vec();
         explicit.resize(1 << h.word_bits, 0);
-        assert_eq!(implicit, v.prove_owned(&st, &h, explicit).unwrap());
+        let full = v.prove_owned(&st, &h, explicit).unwrap();
+        v.verify(&st, &h, &full).unwrap();
+        // Both encodings commit to the same padded table. The shorter opening
+        // omits the known zero lanes from each authenticated level-zero row.
+        assert_eq!(&implicit[..32], &full[..32]);
+        assert_eq!((implicit.last(), full.last()), (Some(&1), Some(&64)));
+        assert!(implicit.len() < full.len());
+        for lanes in [0, 2, 65] {
+            let mut damaged = implicit.clone();
+            *damaged.last_mut().unwrap() = lanes;
+            assert!(v.verify(&st, &h, &damaged).is_err());
+        }
     }
 }
 
@@ -358,16 +369,16 @@ fn initial_support_includes_affine_only_components() {
     let proof = v.prove(&s, &h, &[]).unwrap();
     v.verify(&s, &h, &proof).unwrap();
     let mut extra = proof.clone();
-    extra.stream.push(rcs::transcript::ZERO);
+    extra.extend([0; 16]);
     assert!(v.verify(&s, &h, &extra).is_err());
 }
 
 #[test]
 fn xmss_dispatchers_use_one_permutation_and_bind_the_statement() {
     #[allow(dead_code)]
-    #[path = "../examples/support/xmss_fixture.rs"]
+    #[path = "../examples/support/xmss_legacy_fixture.rs"]
     mod fixture;
-    use rcs::programs::xmss::XmssProgram;
+    use rcs::programs::xmss_legacy::XmssProgram;
     let xmss = XmssProgram::new().unwrap();
     assert_eq!(
         xmss.program

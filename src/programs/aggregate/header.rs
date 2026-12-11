@@ -188,7 +188,15 @@ fn root(mode: Backend, l: Layout) -> Definition {
     fixed.extend([C(0), C(0), n.clone()]);
     data_edges(&mut b, WORD, id, FIXED, &C(0), &fixed, C(ROWS));
     let end_rows = token(&mut b, ROWS, n, 0);
-    send(&mut b, WORD, id, end_rows, C(HEAD), C(1), None);
+    send(
+        &mut b,
+        WORD,
+        id,
+        end_rows,
+        C(HEAD),
+        C(super::CHILD_LOG_INV_RATE as u64),
+        None,
+    );
     b.left.push(port(BOUNDARY, &[&[id.clone(), C(0)], &w[1..]]));
     let db = b.bits(d, 5);
     let dy = b.bits(y, 5);

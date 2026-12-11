@@ -16,6 +16,14 @@ fn dsl_outer_proof_checks_the_child_opening() {
 }
 
 fn check_corrupted_opening(app: AggregateProgram) {
+    let app = app
+        .with_signature_witness(
+            |host, args| zoltraak_witness::xmss_1_layer::witness_verify_signature(host, args),
+        )
+        .with_recursive_witness(zoltraak_witness::recursive::PROGRAM_ID, |id, host, args| {
+            zoltraak_witness::recursive::run(id, host, args)
+        })
+        .unwrap();
     let (pairs, sigs): (Vec<_>, Vec<_>) = fixture::batch_from(16, 3).into_iter().unzip();
     let child = app.prove_direct(&pairs[..2], &sigs[..2]).unwrap();
     let mut prepared = app

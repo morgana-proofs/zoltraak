@@ -89,12 +89,11 @@ impl WireWeight {
         let lanes = lanes(&self.output, self.beta);
         let eval = |i: usize| match self.beta {
             None => lanes[0] * mask_dot(keccak256::RC[i], &bits),
-            Some(_) => E::sum(
-                IOTA_IMAGES[i]
-                    .iter()
-                    .zip(lanes)
-                    .filter_map(|(&m, w)| (m != 0).then(|| w * mask_dot(m, &bits))),
-            ),
+            Some(_) => IOTA_IMAGES[i]
+                .iter()
+                .zip(lanes)
+                .filter_map(|(&m, w)| (m != 0).then(|| w * mask_dot(m, &bits)))
+                .sum::<E>(),
         };
         let lo = eval(depth);
         lo + half * (lo + eval(depth + 12))
@@ -139,6 +138,8 @@ pub(super) fn evaluate(point: &[E]) -> E {
 #[derive(Default)]
 pub(crate) struct ChildTrace {
     pub prefix_end: usize,
+    #[cfg(feature = "prover")]
+    pub read: leanvm_verifier::Read,
     #[cfg(feature = "prover")]
     pub whir: Vec<super::whir_trace::Level>,
     pub tiling: Vec<TileEvaluation>,

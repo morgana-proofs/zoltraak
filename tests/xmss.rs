@@ -1,20 +1,22 @@
 #![cfg(feature = "prover")]
 #[allow(dead_code)]
-#[path = "../examples/support/xmss_fixture.rs"]
+#[path = "../examples/support/xmss_legacy_fixture.rs"]
 mod fixture;
-use rcs::programs::xmss::{self, Claim, XmssProgram};
+#[path = "../examples/programs/mod.rs"]
+mod programs;
+use rcs::programs::xmss_legacy::Claim;
 
 #[test]
 fn xmss_proofs_match_the_upstream_verification_vectors() {
     parallel::set_num_threads(1);
-    let model = XmssProgram::new().unwrap();
+    let model = programs::xmss_legacy_reference::program().unwrap();
     check_vectors(&model.verifier, |c, s| model.solve(c, s).unwrap());
 }
 
 #[test]
 fn dsl_xmss_proofs_match_the_upstream_verification_vectors() {
     parallel::set_num_threads(1);
-    let model = xmss::dsl::XmssProgram::new().unwrap();
+    let model = programs::xmss_legacy::program().unwrap();
     check_vectors(&model.verifier, |c, s| model.solve(c, s).unwrap());
 }
 
@@ -22,7 +24,7 @@ fn check_vectors(
     verifier: &rcs::Verifier,
     solve: impl Fn(
         &[Claim],
-        &[lean_xmss::LeanXmssSignature],
+        &[lean_xmss_legacy::LeanXmssSignature],
     ) -> (rcs::Statement, rcs::verifier::Header, Vec<u64>),
 ) {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/xmss");
@@ -40,8 +42,8 @@ fn check_vectors(
             assert!(!expected, "{case}");
             continue;
         };
-        let native = lean_xmss::verify(
-            &lean_xmss::LeanXmssPublicKey::from_bytes(&claim.public_key),
+        let native = lean_xmss_legacy::verify(
+            &lean_xmss_legacy::LeanXmssPublicKey::from_bytes(&claim.public_key),
             &claim.message,
             &signature,
         );

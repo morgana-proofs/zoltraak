@@ -1,6 +1,7 @@
 //! A range cursor arrives at exactly one of singleton, child, and done. Each
 //! nonterminal consumes at least one address. The second cursor numbers child
 //! proofs, including when adjacent ranges contain equal public statements.
+use crate::{literal_id, programs::xmss_dsl::circuit::{self as components, REGISTRY}};
 use super::*;
 use crate::compiler::{ComponentBuilder, WitnessPlan, Word};
 use crate::description::{FieldAffine, Layer, Relation, Tuple};
@@ -9,8 +10,8 @@ use WordSource::{Constant as K, Witness as W};
 pub(super) const ROOT: usize = 0;
 pub(super) const SINGLE: usize = 1;
 pub(super) const DONE: usize = 2;
-pub(super) const CHILD: usize = xmss::COMPONENT_NAMES.len();
-pub(super) const PERM: usize = xmss::KECCAK_PERMUTATION;
+pub(super) const CHILD: usize = components::REGISTRY.len();
+pub(super) const PERM: usize = literal_id!(REGISTRY; components::keccak_f);
 pub(super) const BASE: usize = CHILD + 1;
 pub(super) const CURSOR: u64 = u64::from_le_bytes(*b"RCSspan1");
 pub(super) const OUTPUT: u64 = u64::from_le_bytes(*b"RCSout01");
@@ -88,7 +89,7 @@ pub(super) fn build(
     uint(&mut b, start);
     let next = b.increment(start.low32());
     let next = WordSource::Affine((0..32).map(|i| next.bit(i)).collect());
-    b.call(xmss::VERIFY_SIGNATURE as u32, &[start]); // verify_signature consumes the actual public row.
+    b.call(literal_id!(REGISTRY; components::verify) as u32, &[start]); // verify_signature consumes the actual public row.
     let outgoing = cursor(next, W(2));
     let mut single = b.finish();
     single.component.left.push(outgoing);
@@ -160,53 +161,58 @@ pub(super) fn build(
 }
 
 fn word_walk(source: &mut Program, public: &[u64]) -> Result<Partition> {
-    use crate::dsl::{Builder, Word as V};
-    let k = V::constant;
-    let inputs = |b: &Builder, n: usize| (0..n).map(|i| b.input(i)).collect::<Vec<_>>();
+    use crate::dsl::typed::{ComponentBuilder, Word as V, lower_with};
+
     // Every recursive child opens the root words and the Boolean Keccak tiles.
-    let mut root = Builder::new(public.len());
-    let w = inputs(&root, public.len());
-    let total = root.advice("words", &[], 1)[0];
-    root.send(CURSOR, &[&[w[0], k(0), k(0), total][..], &w[1..5]].concat());
-    root.send(OUTPUT, &[&[total][..], &w[1..]].concat());
-    let mut single = Builder::new(8);
-    let w = inputs(&single, 8);
-    single.receive(CURSOR, &w);
-    let next = single.add32(w[1], k(1));
-    single.call(k(xmss::VERIFY_SIGNATURE as u64), &w[1..2], 0);
-    single.send(CURSOR, &[&[w[0], next][..], &w[2..]].concat());
-    let mut done = Builder::new(6);
-    let w = inputs(&done, 6);
-    done.receive(CURSOR, &[&[w[0], w[0], w[1], w[1]][..], &w[2..]].concat());
-
-    let mut child = Builder::new(9);
-    let w = inputs(&child, 9);
-    child.receive(CURSOR, &w[..8]);
-    let slack = child.advice("words", &[], 3);
-    // end >= start + 2, end <= N, and at least one row is outside the child.
-    let two = child.add32(w[1], k(2));
-    child.assert_add32(two, slack[0], w[8]);
-    child.assert_add32(w[8], slack[1], w[0]);
-    let outside = child.add32(w[1], slack[1]);
-    child.assert_add32(slack[2], k(1), outside);
-    let inc = child.add32(w[2], k(1));
-    child.send(CURSOR, &[&[w[0], w[8], inc][..], &w[3..8]].concat());
-    child.send(CHILD_INPUT, &[&[w[1], w[8], w[2]][..], &w[4..8]].concat());
-
-    let mut base = Builder::new(4);
-    let mut neutral = vec![k(0)];
-    neutral.extend(inputs(&base, 4));
-    neutral.extend(public[5..].iter().copied().map(k));
-    base.receive(OUTPUT, &neutral);
+    let root = lower_with(public.len(), |b| {
+        let k = V::constant;
+        let w = b.input_word_vec(public.len());
+        let [total] = b.advice_words("words", &[]);
+        b.send_tagged(CURSOR, &[&w[0], &k(0), &k(0), &total, &w[1], &w[2], &w[3], &w[4]]);
+        let output = std::iter::once(&total).chain(&w[1..]).collect::<Vec<_>>();
+        b.send_tagged(OUTPUT, &output);
+        b.receive(&[]);
+    })?.word_frame();
+    let single = lower_with(8, |b| {
+        let k = V::constant;
+        let w = b.input_words::<8>();
+        let [n, start, ordinal, total, d0, d1, d2, d3] = w;
+        b.receive_tagged(CURSOR, &w.each_ref());
+        let [next] = b.add_words32([&start], [&k(1)]);
+        b.call::<0>(&k(literal_id!(REGISTRY; components::verify) as u64), &[start]);
+        b.send_tagged(CURSOR, &[&n, &next, &ordinal, &total, &d0, &d1, &d2, &d3]);
+    })?;
+    let done = lower_with(6, |b| {
+        let [n, total, d0, d1, d2, d3] = b.input_words();
+        b.receive_tagged(CURSOR, &[&n, &n, &total, &total, &d0, &d1, &d2, &d3]);
+    })?;
+    let child = lower_with(9, |b| {
+        let k = V::constant;
+        let w = b.input_words::<9>();
+        let [n, start, ordinal, total, d0, d1, d2, d3, end] = w;
+        b.receive_tagged(CURSOR, &[&n, &start, &ordinal, &total, &d0, &d1, &d2, &d3]);
+        let [gap, tail, other] = b.advice_words("words", &[]);
+        // end >= start + 2, end <= N, and at least one row is outside the child.
+        let [two] = b.add_words32([&start], [&k(2)]);
+        b.assert_word_sums([&two], [&gap], [&end], 32);
+        b.assert_word_sums([&end], [&tail], [&n], 32);
+        let [outside] = b.add_words32([&start], [&tail]);
+        b.assert_word_sums([&other], [&k(1)], [&outside], 32);
+        let [inc] = b.add_words32([&ordinal], [&k(1)]);
+        b.send_tagged(CURSOR, &[&n, &end, &inc, &total, &d0, &d1, &d2, &d3]);
+        b.send_tagged(CHILD_INPUT, &[&start, &end, &ordinal, &d0, &d1, &d2, &d3]);
+    })?;
+    let base = lower_with(4, |b| {
+        let k = V::constant;
+        let domain = b.input_words::<4>();
+        let mut neutral = vec![k(0)];
+        neutral.extend(domain);
+        neutral.extend(public[5..].iter().copied().map(k));
+        b.receive_tagged(OUTPUT, &neutral.iter().collect::<Vec<_>>());
+    })?;
     let mut sig = vec![None; 4];
-    sig[xmss::VERIFY_SIGNATURE] = Some((1, 0));
-    let defs = [
-        (ROOT, root.finish(&[]).word_frame()),
-        (SINGLE, single.finish_permutation(&[])),
-        (DONE, done.finish_permutation(&[])),
-        (CHILD, child.finish_permutation(&[])),
-        (BASE, base.finish_permutation(&[])),
-    ];
+    sig[literal_id!(REGISTRY; components::verify)] = Some((1, 0));
+    let defs = [(ROOT, root), (SINGLE, single), (DONE, done), (CHILD, child), (BASE, base)];
     let mut kernels = Vec::new();
     for (id, d) in defs {
         let c = d.compile(id as u32, &sig)?;
@@ -224,13 +230,15 @@ fn word_walk(source: &mut Program, public: &[u64]) -> Result<Partition> {
 #[cfg(feature = "prover")]
 impl Partition {
     fn word_frame(
+        run: Option<field::RecursiveKernel>,
         k: &crate::dsl::Kernel,
         args: &[u64],
         advice: &[u64],
         out: &mut [Vec<Vec<u64>>],
     ) -> Result<()> {
-        let (frame, _) = field::run_compiled(k, args, advice, |request| match request {
-            field::Request::Call(target, _) if target == xmss::VERIFY_SIGNATURE => Ok(vec![]),
+        let run = run.ok_or(Error::Statement("recursive witness kernels are not attached"))?;
+        let (frame, _) = field::run_compiled(run, k, args, advice, |request| match request {
+            field::Request::Call(target, _) if target == literal_id!(REGISTRY; components::verify) => Ok(vec![]),
             _ => Err(Error::Statement("recursive partition request")),
         })?;
         out[k.component_id() as usize].push(frame);
@@ -238,6 +246,7 @@ impl Partition {
     }
     pub fn begin(
         &self,
+        run: Option<field::RecursiveKernel>,
         out: &mut [Vec<Vec<u64>>],
         words: &[u64],
         n: u32,
@@ -254,16 +263,22 @@ impl Partition {
                 }
             }
             Self::Dsl(k) => {
-                Self::word_frame(&k[0], words, &[total], out)?;
-                Self::word_frame(&k[2], &done, &[], out)?;
+                Self::word_frame(run, &k[0], words, &[total], out)?;
+                Self::word_frame(run, &k[2], &done, &[], out)?;
                 if total == 0 {
-                    Self::word_frame(&k[4], &key.words(), &[], out)?;
+                    Self::word_frame(run, &k[4], &key.words(), &[], out)?;
                 }
             }
         }
         Ok(())
     }
-    pub fn visit(&self, id: usize, args: &[u64], out: &mut [Vec<Vec<u64>>]) -> Result<()> {
+    pub fn visit(
+        &self,
+        run: Option<field::RecursiveKernel>,
+        id: usize,
+        args: &[u64],
+        out: &mut [Vec<Vec<u64>>],
+    ) -> Result<()> {
         match self {
             Self::Reference { single, child } => {
                 let plan = if id == SINGLE { single } else { child };
@@ -271,10 +286,11 @@ impl Partition {
                 plan.complete(&mut row);
                 out[id].push(row);
             }
-            Self::Dsl(k) if id == SINGLE => Self::word_frame(&k[1], args, &[], out)?,
+            Self::Dsl(k) if id == SINGLE => Self::word_frame(run, &k[1], args, &[], out)?,
             Self::Dsl(k) => {
                 let (n, start, end) = (args[0], args[1], args[8]);
                 Self::word_frame(
+                    run,
                     &k[3],
                     args,
                     &[end - start - 2, n - end, n - (end - start) - 1],

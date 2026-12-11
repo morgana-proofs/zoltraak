@@ -230,7 +230,7 @@ mod tests {
             let opening = bits::<4, 32>(&mut actual, &stack, width as usize, pieces());
             assert_eq!(opening.suffix_point, point[6..]);
             assert_eq!(opening.s_hat_v.as_deref(), Some(expected.as_slice()));
-            assert_eq!(actual.into_proof().stream, reference.into_proof().stream);
+            assert_eq!(actual.into_proof(), reference.into_proof());
         }
     }
 }

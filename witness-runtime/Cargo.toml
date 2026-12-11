@@ -1,0 +1,17 @@
+[package]
+name = "zoltraak-witness-runtime"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[features]
+field = ["dep:leanvm_verifier"]
+fast-field = ["dep:primitives"]
+keccak = ["dep:keccak256", "dep:tracing"]
+
+[dependencies]
+leanvm_verifier = { package = "verifier", git = "https://github.com/morgana-proofs/leanVM", rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314", optional = true }
+primitives = { package = "experimental_primitives", git = "https://github.com/morgana-proofs/leanVM", rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314", optional = true }
+keccak256 = { git = "https://github.com/morgana-proofs/leanVM", rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314", optional = true }
+tracing = { version = "0.1", optional = true }

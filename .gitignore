@@ -1,6 +1,9 @@
 *.md
 !/README.md
 !/src/dsl/README.md
+!/lean_model/README.md
+!/lean_model/RCSModel/XMSS/README.md
+!/lean_model/RCSModel/Accumulator/README.md
 /leanVM/
 **/target/
 /.local/

@@ -7,6 +7,13 @@ git = "https://github.com/morgana-proofs/leanVM"
 rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314"
 subDir = "formal/Statement"
 
+# Reuse the checked multilinear, ring-switch, WHIR and duplex soundness lemmas.
+[[require]]
+name = "lean-vm"
+git = "https://github.com/morgana-proofs/leanVM"
+rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314"
+subDir = "formal/lean_vm"
+
 # Match the shared dependencies of leanVM's formal/lean_vm project.
 [[require]]
 name = "mathlib"
@@ -40,3 +47,15 @@ name = "RCSModel"
 [[lean_exe]]
 name = "verify-extracted"
 root = "Verify"
+
+[[lean_exe]]
+name = "check-permcs"
+root = "RCSModel.Extraction.CheckPermCS"
+
+[[lean_exe]]
+name = "verify-tiled"
+root = "VerifyStandalone"
+
+[[lean_exe]]
+name = "check-fold-fixture"
+root = "CheckFoldFixture"

@@ -114,6 +114,7 @@ RUSTFLAGS='-C target-cpu=native' cargo test --release --locked --features bench 
 - [Writing programs in the typed DSL](src/dsl/README.md)
 - [Protocol and program interfaces](docs/protocol.txt)
 - [Auditing the verifier and running its Lean extraction](docs/verifier-extraction.txt)
+- [Standalone Lean verifier, accumulator, and program correctness proofs](lean_model/README.md)
 - [XMSS signature dispatch, witness generation and benchmark method](docs/xmss.txt)
 - [Kernel sources and licenses](src/kernels/UPSTREAM)
 

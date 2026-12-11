@@ -1,0 +1,103 @@
+Concrete permutation constraint system extraction
+
+The exporter serializes the actual XMSS or recursive component relations and
+their send/receive affine maps. It does not extract a witness or a proof. Native
+word terms remain compressed in the artifact: the Lean importer interprets a
+word as its 64 polynomial-basis bit coordinates. Mixed component Boolean-prefix
+indices and native-suffix indices retain the Rust description semantics.
+
+Regenerate and check both current applications from the repository root:
+
+    cargo run --offline --locked --no-default-features --example extract_permcs -- xmss > /tmp/permcs-xmss.json
+    cargo run --offline --locked --no-default-features --example extract_permcs -- aggregate > /tmp/permcs-aggregate.json
+    cargo run --offline --locked --no-default-features --example extract_permcs -- --native xmss > /tmp/permcs-xmss-native.json
+    cargo run --offline --locked --no-default-features --example extract_permcs -- --native aggregate > /tmp/permcs-aggregate-native.json
+    cd lean_model
+    lake build check-permcs RCSModel.Extraction.PortLowering
+    .lake/build/bin/check-permcs --self-test
+    .lake/build/bin/check-permcs --xmss /tmp/permcs-xmss.json
+    .lake/build/bin/check-permcs --aggregate /tmp/permcs-aggregate.json
+    .lake/build/bin/check-permcs --xmss-key /tmp/permcs-xmss.json /tmp/permcs-xmss-native.json
+    .lake/build/bin/check-permcs --aggregate-key /tmp/permcs-aggregate.json /tmp/permcs-aggregate-native.json
+
+The exporter writes a four-word Keccak digest to stderr; stdout contains only
+the artifact bytes, without a trailing newline. ApplicationPin in
+RCSModel/Extraction/Pins.lean pins these exact bytes separately from the native
+verifier Fiat-Shamir program ID. A whitespace edit must fail the artifact pin.
+Changing the Rust program requires reviewing the changed matrices and updating
+the pins. The pinned profile is Rmfe16 with the remaining profile defaults; the
+default instance capacity is 2^24. An optional final integer changes its log
+capacity and intentionally changes the artifact digest.
+
+The checked JSON decoder bounds every column, row, port, field coefficient and
+global dimension before constructing R1CSKeccakPermCS.Program. It computes the
+matrices as finite functions, without serializing each native word term 64
+times. The source validator enforces the exceptional Keccak component's ABI;
+the Lean model interprets that exceptional component using its Keccak relation.
+XMSS checking additionally constructs proof-carrying production certificates
+identifying its actual terminal controllers, public-ROM/WOTS/path dispatcher,
+and WOTS terminal component descriptors.
+
+The current export has 20 components and 2,175 Boolean rows for XMSS. The
+recursive program has 101 components, 36,348 Boolean rows and 12,715 native
+rows. The artifacts are approximately 358 KB and 14.6 MB; they are regenerated
+instead of committed. The linked native checker checks both in about a second
+on this VM, including their byte-level Keccak pins.
+
+WordLowering proves the 64-coordinate polynomial-basis projection of a UInt64,
+its compatibility with an arbitrary native F128 coefficient, and a whole affine
+row including its constant, as well as the corresponding full affine-matrix
+commutation theorem. PortLowering proves that every actual extracted port row
+evaluates into F64 on every Boolean frame, so both port maps can be represented
+as UInt64 messages without an extra range hypothesis. RecursiveStatement
+specifies the recursive public
+entry words and the address-indexed eight-word signer ROM. BoundApplication
+links these public statements to the concrete program selected by the pins;
+accepts_toAbstract transports its acceptance to AbstractPermCS.
+
+NativeAgreement independently recompiles each source gate and affine port into
+the native key's coordinate representation. It checks source/layout agreement,
+dimensions, explicit-zero omission, every remaining duplicate sparse entry in
+order, and the exceptional Keccak fixed receipt. It also checks that partial
+bit projections in a mixed component stay within its Boolean prefix. Its
+BoundNative binds the separate native JSON decoder equation, sparse agreement,
+and recomputed native-domain byte hash. Certificate.matrix_eq transports this
+agreement to the standalone verifier's actual matrix MLE at any field point.
+NativeAgreement.visit_iff proves that the eight compiled matrix channels
+satisfy precisely the source component's local relation on a single frame.
+Soundness.CompiledTrace.accepts_iff extends this to bounded program traces,
+including the exceptional Keccak receipt. MatrixAction.certified_matvec
+relates the verifier matrix applied to witness columns to the sparse rows.
+The real XMSS and aggregate keys contain 48,953 and 746,930 ordinary sparse
+entries. The latter's native JSON is 59 MB; checking both descriptions uses
+about 2.1 GB peak transient memory, primarily while decoding the JSON trees.
+
+The recursive component certificates cover the root/single/done/child/base
+partition descriptors, their actual carry rows, and all program receivers of
+cursor, output, child-input, ROM and root/XMSS call messages. ComponentsWalk
+constructs a finite annotated walk directly from the balanced trace. Its
+partition theorem includes the singleton end bound that is not checked locally
+by that component. ComponentsRoot.aggregate_partition_of_accepts instantiates
+the walk with the actual pinned application's public signer rows.
+
+ComponentsFlagProvenance recovers the native helper activation invariant by a
+single balanced-message lookup. The flags are Boolean or have one restricted
+exceptional value rho, with all remaining flags zero. Actual disabled-scalar
+rows force this shape for a native event that collides with an ordinary call.
+The argument includes disconnected cycles and does not infer flags from the
+honest interpreter. ComponentsNativeROM proves both native helpers exclude
+the signer-ROM tag even in that exceptional case. ComponentsROM combines this
+with checked static tags for every other sender: no internal message can
+originate a ROM receipt. ComponentsSignerROM then identifies each actual ROM
+receipt with an indexed public signer row. This supplies the global ROM
+authenticity premise separately from the rooted partition theorem. Using the
+generic tagged-bus projection, rom_bus_exact additionally proves equality of
+the entire public and consumed ROM multisets, preserving read-once multiplicity.
+
+These are concrete relation and artifact-binding results. They do not assert
+that the Rust exporter itself is a proved compiler, that a standalone verifier
+proof implies concrete acceptance, or that balanced traces already establish
+XMSS signature validity. Those are separate correspondence and soundness
+theorems. The source-only check uses the native program ID as pinned metadata;
+the additional native-key check recomputes that ID from the separate actual
+native serialization and checks every sparse matrix entry against the source.

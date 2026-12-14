@@ -6,7 +6,11 @@ mod layer;
 mod open;
 mod pack;
 pub use pack::pack_frames;
-pub(crate) use pack::{KeccakInputBlocks, pack_recursive_frames};
+pub(crate) use pack::{
+    KeccakInputBlocks, pack_recursive_frames, pack_shared_frames, shared_capacity, sparse_blocks,
+};
+pub(crate) const KECCAK_INPUT: usize = super::keccak::INPUT;
+pub(crate) const KECCAK_OUTPUT: usize = super::keccak::OUTPUT;
 mod poly;
 mod prefix;
 mod tables;

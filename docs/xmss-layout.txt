@@ -1,0 +1,91 @@
+Shared XMSS witness columns
+===========================
+
+Single-layer XMSS performs 100 Keccak-f calls per signature. The sponge
+and Keccak components both use the output of each call. They also use
+some identical inputs. The existing tiling reduction allows both logical
+columns to point to the same physical bits in the committed word table.
+
+Using the layout
+----------------
+
+Import XmssLayout from rcs::programs::xmss_1_layer. The choice is local
+to the prover. It changes the execution header and proof bytes. Program
+keys, statements, signature order and verifier code stay the same.
+
+  Original   Use the previous packer, including its zero-lane savings
+             on direct aggregate leaves.
+  Shared     Reuse matching endpoint columns and select the smallest
+             domain that fits the table.
+  Wide       Share the same columns and retain the original domain
+             width. Fewer stacking lanes can reduce opening bytes.
+
+XmssProgram::solve selects the layout from the public signature count.
+It chooses Shared when the largest permutation block can be matched
+with short sponge calls, otherwise Original. This rule predicts coverage,
+not wall time. Use an explicit layout to reproduce earlier proofs.
+
+    let result = app.solve_with_layout(&claims, &signatures, XmssLayout::Original)?;
+
+solve_frames and solve_frames_interpreted retain the original order.
+
+AggregateProgram uses Original by default. Direct leaves can opt in.
+
+    app.set_leaf_layout(XmssLayout::Shared);
+    let leaf = app.prove_direct(&claims, &signatures)?;
+
+prepare_children stores the layout with its frames, so changing the
+setting later affects only new preparations. Use prepare_children to
+construct PreparedChildren. The new layout field is private. Recursive
+parents and mixed nodes keep their Merkle-aware packer. Children can
+use different layouts under the same program key. A parent processes
+the descriptors of every child, so time the parent as well as its leaves.
+
+How sharing works
+-----------------
+
+The witness host tracks the calling component during signature evaluation.
+It groups short and full calls in sponge order. Each component count
+determines its power-of-two blocks. A Keccak block can reference a sponge
+block of equal size. Short calls take priority when both are available.
+Whole calls move before the round-12 state is computed. All rounds and
+the call-multiset check are unchanged. No witness values select aliases.
+
+The packer checks the proposed source words and all omitted zero lanes.
+A matched short call shares 25 output lanes and 7 inputs, omits 14 zero
+inputs and retains 4 inputs and the 25-lane midpoint. A matched full call
+shares 25 outputs and 8 capacity lanes. Unmatched short calls can still
+skip 13 zero lanes if they fill a whole block. The prover transposes only
+the retained words. The tiling sumcheck combines uses of each source in
+one PCS opening.
+
+Each extra descriptor adds 22 bytes to the compact header. An aggregate
+leaf can copy small blocks if they fit in the unused part of its last
+committed stacking lane. This reduces the number of descriptors its parent
+checks. The planner recalculates which unmatched short blocks can omit
+zeroes and caps tile padding at the same lane boundary. Standalone
+proofs share every matched block.
+
+Batch size matters. With 1,300 signatures the largest block has 65,536
+calls and can share with 119,600 short sponge rows. With 1,400 signatures
+there are only 128,800 short rows for a 131,072-call block. A smaller
+table can also increase proof size if reducing the domain makes each
+stacking lane shorter and requires opening more lanes.
+
+Tests and benchmarks
+--------------------
+
+    cargo xtask codegen
+    cargo test --release --locked --features bench --lib --tests
+    cargo build --release --locked --features bench --example xmss_layout
+    target/release/examples/xmss_layout standalone 10 7 1300,1400
+    target/release/examples/xmss_layout leaf 10 7 1300,1400
+    target/release/examples/xmss_layout root 10 7 1300 16
+
+The example rotates layout order and verifies every proof. Each layout
+has one warm-up. The JSON reports medians and individual trials. total_ms
+includes witness generation, packing and proving. verify_ms is separate.
+combined_bytes is the proof plus the compact header, excluding the public
+statement. Root mode compares Original and Shared. It rebuilds all children
+per trial. tree_work_ms sums all leaf timings and the root. leaf_plus_root_ms
+uses one leaf plus the root as a proxy for independent leaf workers.

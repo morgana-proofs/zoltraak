@@ -70,5 +70,9 @@ Its frame holds 25 output lanes and 25 input lanes. Packing adds the private
 25-lane round-12 midpoint and can omit known-zero input lanes. The paired
 GKR checks both halves.
 
+The standalone solver can share matched sponge and Keccak columns in
+the committed word table. See docs/xmss-layout.txt for the selection
+rule, explicit layout choices, aggregation costs and benchmark commands.
+
 The one-layer upstream answer and its eleven rejection cases, including
 both off-by-one codeword sums, are in tests/fixtures/xmss_1_layer.

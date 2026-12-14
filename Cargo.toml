@@ -43,6 +43,10 @@ name = "verify_xmss"
 required-features = ["bench", "profile-verifier"]
 
 [[example]]
+name = "xmss_layout"
+required-features = ["bench"]
+
+[[example]]
 name = "xmss_witness"
 required-features = ["bench"]
 

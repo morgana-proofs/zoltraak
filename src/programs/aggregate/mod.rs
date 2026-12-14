@@ -44,6 +44,8 @@ pub struct AggregateProgram {
     #[cfg(feature = "prover")]
     signature_witness: Option<xmss::SignatureKernel>,
     #[cfg(feature = "prover")]
+    leaf_layout: xmss::XmssLayout,
+    #[cfg(feature = "prover")]
     recursive_witness: Option<field::RecursiveKernel>,
     partition: partition::Partition,
     recursive_kernels: Vec<field::Linked>,
@@ -219,6 +221,8 @@ impl AggregateProgram {
                     Self {
                         #[cfg(feature = "prover")]
                         signature_witness: None,
+                        #[cfg(feature = "prover")]
+                        leaf_layout: xmss::XmssLayout::Original,
                         #[cfg(feature = "prover")]
                         recursive_witness: None,
                         verifier: Verifier::new(program)?,

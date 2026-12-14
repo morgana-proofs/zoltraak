@@ -212,7 +212,16 @@ fn execution_frames(
         .begin(app.recursive_witness, &mut execution_frames, &words, rows, child_count as u64, key)?;
     let suffixes = app.segment_suffixes(&replays, &children)?;
     let mut suffixes = suffixes.into_iter();
-    for (frames, has_child) in segment_frames {
+    let leaf_layout = if child_count == 0 {
+        app.leaf_layout
+    } else {
+        XmssLayout::Original
+    };
+    let mut full = Vec::new();
+    for (mut frames, has_child) in segment_frames {
+        if leaf_layout != XmssLayout::Original {
+            sharing::collect_full(&mut frames, &mut full)?;
+        }
         witness::append(&mut execution_frames, frames);
         if has_child {
             for frames in suffixes.next().unwrap() {
@@ -220,6 +229,7 @@ fn execution_frames(
             }
         }
     }
+    execution_frames[sharing::PERM].append(&mut full);
     Ok(PreparedChildren {
         ranges,
         children,
@@ -227,5 +237,6 @@ fn execution_frames(
         output,
         fold_frames,
         execution_frames,
+        leaf_layout,
     })
 }

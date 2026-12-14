@@ -1,4 +1,5 @@
 use super::*;
+use crate::programs::xmss_dsl::sharing::{self, XmssLayout};
 use crate::verifier::{FoldChild, prover::pack_recursive_frames};
 use lean_xmss::LeanXmssSignature;
 mod scheduled;
@@ -29,9 +30,20 @@ pub struct PreparedChildren {
     pub fold_frames: Vec<Vec<Vec<u64>>>,
     /// Range walk, direct signatures and authenticated child statements.
     pub execution_frames: Vec<Vec<Vec<u64>>>,
+    // Preparation groups the Keccak calls for this layout. Another batch
+    // may select a different layout before these frames reach the packer.
+    leaf_layout: XmssLayout,
 }
 
 impl AggregateProgram {
+    /// Set the layout for direct leaves before preparing their witnesses.
+    /// Already prepared witnesses keep their selected layout. Mixed nodes
+    /// and recursive parents keep the Merkle-aware sparse packer.
+    /// A parent can verify children produced with any of the layouts.
+    pub fn set_leaf_layout(&mut self, layout: XmssLayout) {
+        self.leaf_layout = layout;
+    }
+
     /// Attach the generated XMSS witness entrypoint for singleton rows.
     pub fn with_signature_witness(mut self, run: xmss::SignatureKernel) -> Self {
         self.signature_witness = Some(run);
@@ -142,6 +154,11 @@ impl AggregateProgram {
                 })
                 .collect::<Result<_>>()?,
         };
+        if prepared.leaf_layout != XmssLayout::Original {
+            let (header, words) =
+                sharing::pack(self.verifier.program(), &mut frames, prepared.leaf_layout, true)?;
+            return Ok((statement, header, words));
+        }
         let hash_blocks = merkle::group_hash_inputs(&mut frames)?;
         let (header, words) =
             pack_recursive_frames(self.verifier.program(), &frames, vec![], hash_blocks)?;

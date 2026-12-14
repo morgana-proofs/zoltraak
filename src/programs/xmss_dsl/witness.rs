@@ -1,6 +1,6 @@
 use crate::{literal_id, programs::xmss_dsl::circuit::{self as components, REGISTRY}};
 use lean_xmss::{LeanXmssSignature, internals::{sig_chain_values, sig_path, sig_randomizer}};
-use super::{Claim, XmssProgram, layout as c};
+use super::{Claim, XmssProgram, layout as c, sharing::{self, XmssLayout}};
 use crate::dsl::Request;
 use crate::{
     Error, Result, Statement,
@@ -20,12 +20,18 @@ pub struct Signature<'a> {
     claim: &'a Claim,
     signature: &'a LeanXmssSignature,
     sponge: [u64; 25],
+    // The WOTS chain lengths interleave short and full calls differently for
+    // each signature. Record the caller at dispatch, never infer it from data.
+    full_calls: Option<Vec<Vec<u64>>>,
     frames: Vec<Vec<Vec<u64>>>,
 }
 impl Signature<'_> {
     fn generated(mut self, run: SignatureKernel) -> Result<Vec<Vec<Vec<u64>>>> {
         let address = self.addr as u64;
         run(&mut self, [address])?;
+        if let Some(full) = self.full_calls {
+            self.frames[sharing::PERM].extend(full);
+        }
         Ok(self.frames)
     }
 }
@@ -89,6 +95,10 @@ impl NativeHost for Signature<'_> {
     fn push_native_frame(&mut self, owner: u32, component: u32, frame: Vec<u64>) {
         if component as usize == literal_id!(REGISTRY; components::keccak_f) && owner as usize == literal_id!(REGISTRY; components::sponge_full) {
             self.sponge.copy_from_slice(&frame[..25]);
+            if let Some(full) = &mut self.full_calls {
+                full.push(frame);
+                return;
+            }
         }
         self.push_frame(component, frame);
     }
@@ -178,7 +188,7 @@ impl XmssProgram {
         signatures: &[LeanXmssSignature],
     ) -> Result<(Statement, Vec<Vec<Vec<u64>>>)> {
         let run = self.compiled()?.signature;
-        self.batch(claims, signatures, None, |job| job.generated(run))
+        self.batch(claims, signatures, None, false, |job| job.generated(run))
     }
     /// Interpret each signature and use the attached batch kernel for dispatch.
     pub fn solve_frames_interpreted(
@@ -186,7 +196,7 @@ impl XmssProgram {
         claims: &[Claim],
         signatures: &[LeanXmssSignature],
     ) -> Result<(Statement, Vec<Vec<Vec<u64>>>)> {
-        self.batch(claims, signatures, None, |job| job.interpreted(self))
+        self.batch(claims, signatures, None, false, |job| job.interpreted(self))
     }
 
     pub fn prepare_grouped(&self) -> Result<GroupedSignatures<'_>> {
@@ -214,6 +224,7 @@ impl XmssProgram {
         claims: &[Claim],
         signatures: &[LeanXmssSignature],
         addresses: Option<&[usize]>,
+        group_calls: bool,
         run: impl Fn(Signature<'_>) -> Result<Vec<Vec<Vec<u64>>>> + Sync,
     ) -> Result<(Statement, Vec<Vec<Vec<u64>>>)> {
         let n = claims.len();
@@ -231,18 +242,26 @@ impl XmssProgram {
                 claim: &claims[addr],
                 signature: &signatures[addr],
                 sponge: [0; 25],
+                full_calls: group_calls.then(Vec::new),
                 frames: empty(),
             })?;
             self.batch_step(literal_id!(REGISTRY; components::batch_next), &[addr as u64, (n - addr) as u64], &mut rows)?;
             Ok(rows)
         });
         let mut batches = batches.into_iter().collect::<Result<Vec<_>>>()?;
+        let mut full = Vec::new();
+        if group_calls {
+            for batch in &mut batches {
+                sharing::collect_full(batch, &mut full)?;
+            }
+        }
         for (id, dest) in frames.iter_mut().enumerate() {
             dest.reserve(batches.iter().map(|e| e[id].len()).sum());
             for e in &mut batches {
                 dest.append(&mut e[id]);
             }
         }
+        frames[sharing::PERM].append(&mut full);
         let counts = frames
             .iter()
             .map(|f| u32::try_from(f.len()).map_err(|_| Error::Statement("XMSS component count")))
@@ -259,13 +278,32 @@ impl XmssProgram {
             frames,
         ))
     }
+    /// Select the layout from the public batch size. Use solve_with_layout
+    /// to request a particular proof-size versus proving-time trade-off.
     pub fn solve(
         &self,
         claims: &[Claim],
         signatures: &[LeanXmssSignature],
     ) -> Result<(Statement, Header, Vec<u64>)> {
-        let (st, frames) = self.solve_frames(claims, signatures)?;
-        let (h, w) = pack_frames(self.verifier.program(), &frames, vec![])?;
+        self.solve_with_layout(claims, signatures, XmssLayout::for_batch(claims.len()))
+    }
+
+    /// Select the physical packing without changing the statement or verifier key.
+    pub fn solve_with_layout(
+        &self,
+        claims: &[Claim],
+        signatures: &[LeanXmssSignature],
+        layout: XmssLayout,
+    ) -> Result<(Statement, Header, Vec<u64>)> {
+        let run = self.compiled()?.signature;
+        let group = layout != XmssLayout::Original;
+        let (st, mut frames) = self.batch(claims, signatures, None, group, |job| job.generated(run))?;
+        let program = self.verifier.program();
+        let (h, w) = if layout == XmssLayout::Original {
+            pack_frames(program, &frames, vec![])?
+        } else {
+            sharing::pack(program, &mut frames, layout, false)?
+        };
         Ok((st, h, w))
     }
 }
@@ -301,7 +339,7 @@ impl GroupedSignatures<'_> {
         assert_eq!(addresses.len(), claims.len());
         let run = self.0.compiled()?.signature;
         self.0
-            .batch(claims, signatures, Some(&addresses), |job| job.generated(run))
+            .batch(claims, signatures, Some(&addresses), false, |job| job.generated(run))
     }
 }
 
@@ -311,12 +349,14 @@ impl XmssProgram {
         addr: usize,
         claim: &Claim,
         signature: &LeanXmssSignature,
+        group_calls: bool,
     ) -> Result<Vec<Vec<Vec<u64>>>> {
         Signature {
             addr,
             claim,
             signature,
             sponge: [0; 25],
+            full_calls: group_calls.then(Vec::new),
             frames: vec![vec![]; components::REGISTRY.len()],
         }
         .generated(run)

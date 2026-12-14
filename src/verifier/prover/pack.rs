@@ -1,20 +1,43 @@
 use super::*;
 use shape::{blocks, log, offset};
-/// Pack ordinary per-instance frames into aligned dyadic tiles. Source offsets
-/// are in bits for Boolean frames and in words for native frames.
+/// Pack ordinary per-instance frames into aligned dyadic tiles. Source offsets are in bits.
 pub fn pack_frames(
     program: &Program,
     frames: &[Vec<Vec<u64>>],
     times: Vec<u32>,
 ) -> Result<(Header, Vec<u64>)> {
-    pack(program, frames, times, 0, None)
+    pack(program, frames, times, 0, &[], 0)
+}
+
+/// Select the largest collection of available power-of-two blocks that
+/// fits the given number of sparse calls. Each bit represents one block.
+pub(crate) fn sparse_blocks(n: usize, mut sparse: usize) -> usize {
+    let mut selected = 0;
+    let mut blocks = n;
+    while blocks != 0 {
+        let size = 1 << blocks.ilog2();
+        blocks -= size;
+        if size <= sparse {
+            selected += size;
+            sparse -= size;
+        }
+    }
+    selected
 }
 
 pub(crate) struct KeccakInputBlocks {
     /// The selected set bits of the Keccak instance count.
     pub instances: usize,
-    /// Disjoint half-open lane ranges. The caller checks that omitted lanes are zero.
+    /// Half-open ranges to materialize. The caller checks or aliases all omitted lanes.
     pub lanes: &'static [(usize, usize)],
+}
+
+const RECURSIVE_TILE_PRICE: usize = 192;
+
+/// Room in the last PCS lane, capped at the current witness domain.
+pub(crate) fn shared_capacity(live: usize) -> usize {
+    let bits = log(live as u64);
+    stack_words(live, bits.max(leanvm_verifier::MIN_STACKED_LOG)).min(1 << bits)
 }
 
 /// A recursive parent has to authenticate and evaluate every child descriptor.
@@ -25,7 +48,20 @@ pub(crate) fn pack_recursive_frames(
     times: Vec<u32>,
     keccak_input: Option<KeccakInputBlocks>,
 ) -> Result<(Header, Vec<u64>)> {
-    pack(program, frames, times, 192, keccak_input)
+    pack(program, frames, times, RECURSIVE_TILE_PRICE, keccak_input.as_slice(), 0)
+}
+
+/// The caller supplies the omitted endpoint tiles from existing bit columns.
+/// Only independent columns get space and transpose jobs in the packed buffer.
+pub(crate) fn pack_shared_frames(
+    program: &Program,
+    frames: &[Vec<Vec<u64>>],
+    inputs: &[KeccakInputBlocks],
+    shared_outputs: usize,
+    recursive: bool,
+) -> Result<(Header, Vec<u64>)> {
+    let price = if recursive { RECURSIVE_TILE_PRICE } else { 0 };
+    pack(program, frames, vec![], price, inputs, shared_outputs)
 }
 
 fn intervals(mut x: usize, end: usize) -> impl Iterator<Item = (usize, u8)> {
@@ -79,7 +115,8 @@ fn pack(
     frames: &[Vec<Vec<u64>>],
     times: Vec<u32>,
     tile_price: usize,
-    keccak_input: Option<KeccakInputBlocks>,
+    keccak_inputs: &[KeccakInputBlocks],
+    shared_outputs: usize,
 ) -> Result<(Header, Vec<u64>)> {
     shape::ensure(
         frames.len() == program.components.len(),
@@ -99,17 +136,25 @@ fn pack(
                     .map_or(0, Vec::len)
                     .checked_add(25 * usize::from(c.keccak))?;
                 let mut used = words.checked_mul(rows.len())?;
-                if let (true, Some(s)) = (c.keccak, &keccak_input) {
-                    let kept: usize = s.lanes.iter().map(|(lo, hi)| hi - lo).sum();
-                    used -= (25 - kept) * s.instances;
+                if c.keccak {
+                    used = used.checked_sub(25 * shared_outputs)?;
+                    for s in keccak_inputs {
+                        let kept: usize = s.lanes.iter().map(|(lo, hi)| hi - lo).sum();
+                        used = used.checked_sub((25 - kept) * s.instances)?;
+                    }
                 }
                 total.checked_add(used)
             })
             .ok_or(crate::Error::Statement("tiled commitment size"))?;
-        spare = live
-            .checked_next_power_of_two()
-            .ok_or(crate::Error::Statement("tiled commitment size"))?
-            - live;
+        let capacity = if shared_outputs != 0 {
+            // Small blocks may already have used some spare words to
+            // save header entries. Never cross the next stacking lane.
+            shared_capacity(live)
+        } else {
+            live.checked_next_power_of_two()
+                .ok_or(crate::Error::Statement("tiled commitment size"))?
+        };
+        spare = capacity - live;
     }
     let mut tiles = Vec::new();
     let mut ymax = 0;
@@ -184,10 +229,12 @@ fn pack(
                         source_offset: 0,
                     });
                 };
-                if let Some(s) = &keccak_input
-                    && c.keccak
+                if c.keccak && (start << shift) == keccak::OUTPUT && shared_outputs & instances != 0 {
+                    continue;
+                }
+                if c.keccak
                     && (start << shift) == keccak::INPUT
-                    && s.instances & instances != 0
+                    && let Some(s) = keccak_inputs.iter().find(|s| s.instances & instances != 0)
                 {
                     for &(lo, hi) in s.lanes {
                         intervals(start + lo, start + hi).for_each(&mut emit);

@@ -36,7 +36,7 @@ pub(super) fn group_hash_inputs(
 ) -> crate::Result<Option<crate::verifier::prover::KeccakInputBlocks>> {
     let branches: usize = frames[LEFT..FORK].iter().map(Vec::len).sum();
     let short = frames[literal_id!(REGISTRY; components::sponge_short)].len();
-    let mut sparse = branches + short;
+    let sparse = branches + short;
     let lanes: &'static [(usize, usize)] = if short == 0 {
         &[(0, 9), (16, 17)]
     } else {
@@ -44,16 +44,7 @@ pub(super) fn group_hash_inputs(
     };
     let rows = &mut frames[partition::PERM];
     let n = rows.len();
-    let mut selected = 0;
-    let mut blocks = n;
-    while blocks != 0 {
-        let size = 1 << blocks.ilog2();
-        blocks -= size;
-        if size <= sparse {
-            selected += size;
-            sparse -= size;
-        }
-    }
+    let selected = crate::verifier::prover::sparse_blocks(n, sparse);
     if selected == 0 {
         return Ok(None);
     }

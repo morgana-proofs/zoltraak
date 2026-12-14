@@ -4,6 +4,8 @@ pub(in crate::programs) mod circuit;
 pub(in crate::programs) mod layout;
 #[cfg(feature = "prover")]
 pub(super) mod witness;
+#[cfg(feature = "prover")]
+pub(super) mod sharing;
 use crate::Program;
 use crate::dsl::typed::{ComponentRegistry, Target};
 use serde::{Deserialize, Serialize};

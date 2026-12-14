@@ -59,7 +59,10 @@ impl AggregateProgram {
                 self.partition.visit(self.recursive_witness, partition::SINGLE, &args, &mut out)?;
                 let start = range.start;
                 let run = self.signature_witness.ok_or(Error::Statement("XMSS witness kernel is not attached"))?;
-                let frames = xmss::XmssProgram::signature_frames(run, start, &pairs[start], signature)?;
+                let group = total == 0 && self.leaf_layout != XmssLayout::Original;
+                let frames = xmss::XmssProgram::signature_frames(
+                    run, start, &pairs[start], signature, group,
+                )?;
                 append(&mut out, frames);
                 Ok((out, None))
             }

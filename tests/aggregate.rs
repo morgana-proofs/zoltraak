@@ -5,22 +5,45 @@ mod fixture;
 #[path = "../examples/programs/mod.rs"]
 mod programs;
 use rcs::programs::aggregate::{AggregateProgram, Segment};
+use rcs::programs::xmss_1_layer::XmssLayout;
 
 #[test]
 fn self_aggregation_with_mixed_and_recursive_ranges() {
     parallel::set_num_threads(1);
     let program = programs::aggregate_dsl::program().unwrap();
     assert!(
-        program.recursive_witness_source().unwrap() == include_str!("../.local/witness/src/recursive.rs"),
+        program.recursive_witness_source().unwrap()
+            == include_str!("../.local/witness/src/recursive.rs"),
         "regenerate the compiled recursive witness source"
     );
     exercise(program);
 }
 
-fn exercise(program: AggregateProgram) {
+fn exercise(mut program: AggregateProgram) {
     let (pairs, signatures): (Vec<_>, Vec<_>) = fixture::batch_from(11, 5).into_iter().unzip();
     let first = program.prove_direct(&pairs[..2], &signatures[..2]).unwrap();
+    program.set_leaf_layout(XmssLayout::Shared);
     let last = program.prove_direct(&pairs[3..], &signatures[3..]).unwrap();
+    // The prepared leaf owns its choice of layout. A later setting only
+    // affects future preparations, even if packing is deferred.
+    let rows = &pairs[3..];
+    let singletons: Vec<_> = signatures[3..].iter().map(Segment::Singleton).collect();
+    let prepared = program.prepare_children(rows, &singletons).unwrap();
+    program.set_leaf_layout(XmssLayout::Original);
+    let (statement, header, words) = program.pack_prepared(rows, prepared).unwrap();
+    assert_eq!(statement, last.statement);
+    let proof = program
+        .verifier
+        .prove_owned(&statement, &header, words)
+        .unwrap();
+    assert!(proof == last.proof);
+    // The same key accepts both layouts, but each proof binds its own header.
+    assert_eq!(first.statement.counts, last.statement.counts);
+    assert_ne!(first.header.tiles.len(), last.header.tiles.len());
+    program.verify(&pairs[3..], &last).unwrap();
+    let mut wrong_layout = last.clone();
+    wrong_layout.header = first.header.clone();
+    assert!(program.verify(&pairs[3..], &wrong_layout).is_err());
     let empty = program.prove_direct(&[], &[]).unwrap();
     assert_eq!(
         program.verify(&[], &empty).unwrap(),
@@ -33,6 +56,9 @@ fn exercise(program: AggregateProgram) {
         Segment::Singleton(&signatures[2]),
         Segment::Child(&last),
     ];
+    // Sharing applies to direct leaves only. Mixed nodes and their parent
+    // must continue to handle both layouts with sharing enabled.
+    program.set_leaf_layout(XmssLayout::Shared);
     let combined = program.prepare_children(&pairs, &segments).unwrap();
     assert_eq!(combined.ranges, [0..2, 2..3, 3..5]);
     assert!(combined.children.iter().all(|c| c.fresh.keccak.len() == 12));

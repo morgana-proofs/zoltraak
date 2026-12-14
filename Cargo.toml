@@ -35,6 +35,10 @@ zoltraak-witness = { path = ".local/witness" }
 fiat_shamir = { package = "fiat_shamir_prover", git = "https://github.com/morgana-proofs/leanVM", rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314" }
 
 [[example]]
+name = "boolean"
+required-features = ["prover"]
+
+[[example]]
 name = "xmss"
 required-features = ["prover"]
 

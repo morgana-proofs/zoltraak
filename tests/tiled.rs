@@ -252,7 +252,11 @@ fn two_component(
 
 #[test]
 fn mixed_views_batched_rounds_and_accumulation() {
-    for backend in [BooleanBackend::Ordinary, BooleanBackend::Rmfe16] {
+    for backend in [
+        BooleanBackend::Ordinary,
+        BooleanBackend::Rmfe16,
+        BooleanBackend::Rs64,
+    ] {
         let (v, st, h, w) = two_component(backend);
         let p = v.prove(&st, &h, &w).unwrap();
         let q = v.verify_core(&st, &h, &p).unwrap();

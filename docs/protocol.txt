@@ -27,9 +27,11 @@ Verification order
   1. Bind the statement and header, read the WHIR commitment and its
      out-of-domain evaluation.
   2. Reduce the paired Keccak traces. Their base round shares challenges with
-     Boolean R1CS, native R1CS and the tuple-product frontier. The ordinary
-     and sixteen-instance RMFE Boolean profiles use the same common-point
-     interface. XMSS selects RMFE.
+     Boolean R1CS, native R1CS and the tuple-product frontier. Ordinary,
+     RMFE16 and RS64 use the same common-point interface. XMSS defaults
+     to RMFE16. The optional recursive RS64 key keeps the Keccak packing
+     at 16 and gives it separate rounds for instance bits 4 and 5 when
+     present. See docs/rs64.txt for the exact schedule.
   3. Reduce the operand claims through the fixed program tensor to one claim
      on the logical witness and one weighted claim on the tensor.
   4. Run one quadratic tiling sumcheck on the bits of the compact table.

@@ -116,7 +116,7 @@ fn data_edges(
         prev = next;
     }
 }
-fn root(l: Layout) -> Definition {
+fn root(l: Layout, min_y: usize) -> Definition {
     let public = 5 + 2 * (l.tensor() + 24); // N, self key, two carried openings
     let mut b = Builder::new(public + 1, 0);
     let w = wires(0, public + 1);
@@ -206,7 +206,7 @@ fn root(l: Layout) -> Definition {
     let max = leanvm_verifier::MAX_STACKED_LOG;
     b.zero(dd[max + 1..].iter().fold(Expr::default(), |v, x| v.add(x)));
     b.zero(
-        yy[..4]
+        yy[..min_y]
             .iter()
             .chain(&yy[24 + 1..])
             .fold(Expr::default(), |v, x| v.add(x)),
@@ -407,10 +407,10 @@ pub(super) struct Heading {
     block: Kernel,
 }
 impl Heading {
-    pub fn build(p: &mut Assembly, l: Layout) -> crate::Result<Self> {
+    pub fn build(p: &mut Assembly, l: Layout, min_y: usize) -> crate::Result<Self> {
         assert_eq!(p.len(), ROOT);
 
-        let root = p.add(root(l));
+        let root = p.add(root(l, min_y));
         let row = p.add(row());
         let descriptors = [1, descriptor::BATCH].map(|n| p.add(descriptor::component(n)));
         // Only disabled optional root emissions send IDLE. Its sink can consume

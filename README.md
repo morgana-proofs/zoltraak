@@ -92,8 +92,13 @@ Cargo flags such as `--offline` can be passed to the script.
 cargo xtask codegen
 ```
 
-Generated kernels carry source-location comments. The recursive generated
-module also contains the program ID used to check that it matches the prover.
+Generated kernels carry source-location comments. The recursive modules
+contain their respective program IDs. RMFE16 remains the default.
+The experimental [RS64 recursive verifier](docs/rs64.txt) uses a separate
+key. Pass `--rs64` before `stage` and `measure` in `aggregate_scale` and
+use separate caches for each profile. The optional `rs64-gfni` Cargo
+feature accelerates the prover's RS64 skip message on x86-64 CPUs with
+AVX2 and GFNI. It keeps the same RS64 key and proof format.
 
 Cargo compiles the generated witness crate when building a benchmark example.
 Generated kernels use `zoltraak-witness-runtime` for the host
@@ -106,13 +111,14 @@ the compiled, interpreted, and grouped frame paths. The `bench` feature enables
 benchmark examples and their allocator dependency.
 
 ```sh
-RUSTFLAGS='-C target-cpu=native' cargo test --release --locked --features bench --test xmss_1_layer --test aggregate
+RUSTFLAGS='-C target-cpu=native' cargo test --release --locked --features bench --test xmss_1_layer --test aggregate --test rs64_recursion
 ```
 
 ## Documentation
 
 - [Writing programs in the typed DSL](src/dsl/README.md)
 - [Protocol and program interfaces](docs/protocol.txt)
+- [RS64 Boolean zerocheck and recursive XMSS verification](docs/rs64.txt)
 - [XMSS signature dispatch, witness generation and benchmark method](docs/xmss.txt)
 - [Kernel sources and licenses](src/kernels/UPSTREAM)
 

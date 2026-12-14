@@ -34,12 +34,17 @@ pub mod xmss_batch;
 #[cfg(feature = "fast-field")]
 #[rustfmt::skip]
 pub mod recursive;
+
+#[cfg(feature = "fast-field")]
+#[rustfmt::skip]
+pub mod recursive_rs64;
 "#;
 
-const MODULES: [(&str, &str); 3] = [
+const MODULES: [(&str, &str); 4] = [
     ("xmss_1_layer", "xmss_1_layer.rs"),
     ("xmss_batch", "xmss_batch.rs"),
     ("aggregate", "recursive.rs"),
+    ("aggregate_rs64", "recursive_rs64.rs"),
 ];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

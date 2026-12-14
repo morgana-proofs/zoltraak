@@ -18,3 +18,14 @@ pub fn program() -> rcs::Result<AggregateProgram> {
             recursive::run(id, host, args)
         })
 }
+
+#[cfg(feature = "prover")]
+pub fn program_rs64() -> rcs::Result<AggregateProgram> {
+    use zoltraak_witness::{recursive_rs64, xmss_1_layer};
+
+    AggregateProgram::new_rs64()?
+        .with_signature_witness(|host, args| xmss_1_layer::witness_verify_signature(host, args))
+        .with_recursive_witness(recursive_rs64::PROGRAM_ID, |id, host, args| {
+            recursive_rs64::run(id, host, args)
+        })
+}

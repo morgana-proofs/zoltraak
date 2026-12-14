@@ -1,6 +1,7 @@
 //! The child's common native/Boolean layer and permutation frontier share
 //! challenges with the twelfth chi layer. Coordinates travel in short, typed
 //! records so the width of a program tuple never depends on its own gamma list.
+mod rs64;
 #[cfg(feature = "prover")]
 use super::field::Kernel;
 use super::field::{Assembly, Definition};
@@ -14,6 +15,7 @@ use crate::{
     E,
     description::WordSource,
     transcript::{ONE, grinding_bits},
+    verifier::BooleanBackend,
 };
 use WordSource::Constant as C;
 use leanvm_verifier::keccak::{PRODUCT_BITS, RMFE_PROJECT};
@@ -145,7 +147,7 @@ fn local_query(b: &mut Builder, cur: &mut Cursor, l: Layout, yy: &[Expr]) -> Vec
     p.extend((0..l.z).map(|_| cur.sample(b, 0)));
     p
 }
-fn init(l: Layout) -> Definition {
+fn init(l: Layout, boolean: BooleanBackend) -> Definition {
     let mut b = Builder::new(4, 5);
     let w = wires(0, 4); // child,D,y,Keccak count
     b.right.push(port(SIZE, &[&w]));
@@ -162,23 +164,30 @@ fn init(l: Layout) -> Definition {
     publish(&mut b, &w[0], 0, &tau, true);
     let q = local_query(&mut b, &mut cur, l, &yy);
     publish(&mut b, &w[0], 1, &q, true);
-    let co = (0..PRODUCT_BITS)
-        .map(|_| cur.read(&mut b))
-        .collect::<Vec<_>>();
-    let mu = b.eq_table(&q[l.a..l.a + 4]);
-    let pr = (0..PRODUCT_BITS)
-        .map(|i| {
-            sum(&(0..16)
-                .filter(|j| RMFE_PROJECT[*j] >> i & 1 != 0)
-                .map(|j| mu[j].clone())
-                .collect::<Vec<_>>())
-        })
-        .collect::<Vec<_>>();
-    let z = b.dot(&pr, &co);
-    b.zero(z);
-    let xi = cur.sample(&mut b, grinding_bits((PRODUCT_BITS - 1) as u128));
-    let mu = keccak::embed(&mut b, &xi);
-    let bit = keccak::poly(&mut b, &co, &xi);
+    let (mu, bit) = match boolean {
+        BooleanBackend::Rs64 => rs64::read(&mut b, &mut cur),
+        BooleanBackend::Rmfe16 => {
+            let co = (0..PRODUCT_BITS)
+                .map(|_| cur.read(&mut b))
+                .collect::<Vec<_>>();
+            let mu = b.eq_table(&q[l.a..l.a + 4]);
+            let pr = (0..PRODUCT_BITS)
+                .map(|i| {
+                    sum(&(0..16)
+                        .filter(|j| RMFE_PROJECT[*j] >> i & 1 != 0)
+                        .map(|j| mu[j].clone())
+                        .collect::<Vec<_>>())
+                })
+                .collect::<Vec<_>>();
+            let z = b.dot(&pr, &co);
+            b.zero(z);
+            let xi = cur.sample(&mut b, grinding_bits((PRODUCT_BITS - 1) as u128));
+            let mu = keccak::embed(&mut b, &xi);
+            let bit = keccak::poly(&mut b, &co, &xi);
+            (mu, bit)
+        }
+        BooleanBackend::Ordinary => unreachable!("recursive Boolean packing is required"),
+    };
     publish(&mut b, &w[0], 2, &[mu, vec![bit]].concat(), true);
     let public = b.advice(5 + 2 * (l.tensor() + 24));
     b.right
@@ -322,11 +331,11 @@ pub(super) struct Phases {
     l: Layout,
 }
 impl Phases {
-    pub fn build(p: &mut Assembly, l: Layout) -> Self {
+    pub fn build(p: &mut Assembly, l: Layout, boolean: BooleanBackend) -> Self {
         assert_eq!(p.len(), INIT);
 
         let plans: Vec<_> = [
-            init(l),
+            init(l, boolean),
             count(l),
             row(),
             layer(l, 1),

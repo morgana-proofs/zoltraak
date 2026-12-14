@@ -123,14 +123,16 @@ fn measure_node(
     ))
 }
 
-pub fn run(build: impl FnOnce() -> rcs::Result<AggregateProgram>) -> Result<(), Box<dyn Error>> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    let (required, records) = match args.as_slice() {
+pub fn run(
+    build: impl FnOnce() -> rcs::Result<AggregateProgram>,
+    args: &[String],
+) -> Result<(), Box<dyn Error>> {
+    let (required, records) = match args {
         [required @ .., path] if required.len() == 6 => (required, Some(Path::new(path))),
         required => (required, None),
     };
     let [mode, threads, offset, leaf_size, fanout, cache] = required else {
-        return Err("expected MODE THREADS OFFSET LEAF_SIZE FANOUT CACHE [SIGNER_RECORDS]".into());
+        return Err("expected [--rs64] MODE THREADS OFFSET LEAF_SIZE FANOUT CACHE [SIGNER_RECORDS]".into());
     };
     let (threads, offset, leaf_size, fanout): (usize, usize, usize, usize) = (
         threads.parse()?,
@@ -196,6 +198,7 @@ pub fn run(build: impl FnOnce() -> rcs::Result<AggregateProgram>) -> Result<(), 
             println!(
                 "{}",
                 serde_json::json!({
+                    "boolean": app.verifier.program().profile.boolean,
                     "offset": offset, "threads": threads, "leaf_ms": lt.total_ms,
                     "leaf_prepare_ms": lt.witness_ms, "leaf_pack_ms": lt.pack_ms, "leaf_prove_ms": lt.prove_ms,
                     "prepare_ms": rt.witness_ms, "root_pack_ms": rt.pack_ms, "root_prove_ms": rt.prove_ms, "root_ms": rt.total_ms,

@@ -146,12 +146,18 @@ impl AggregateProgram {
     pub fn new() -> Result<Self> {
         Ok(Self::build()?.0)
     }
+    /// Separate self-aggregation key using RS64 for Boolean constraints
+    /// and the original sixteen-instance Keccak kernel. All children must
+    /// be proved under this same key, including the direct XMSS leaves.
+    pub fn new_rs64() -> Result<Self> {
+        Ok(Self::build_with_leaves(xmss::program()?, ENTRY, BooleanBackend::Rs64)?.0)
+    }
     pub fn with_leaf_target(
         target: crate::dsl::typed::Target<'static, bool>,
         entry: u32,
     ) -> Result<Self> {
         let leaves = xmss::program_with_target(target)?;
-        Ok(Self::build_with_leaves(leaves, entry)?.0)
+        Ok(Self::build_with_leaves(leaves, entry, BooleanBackend::Rmfe16)?.0)
     }
     /// Emits the recursively linked witness kernels for this application key.
     pub fn recursive_witness_source(&self) -> Result<String> {
@@ -167,18 +173,19 @@ impl AggregateProgram {
         Ok(source)
     }
     fn build() -> Result<(Self, Program)> {
-        Self::build_with_leaves(xmss::program()?, ENTRY)
+        Self::build_with_leaves(xmss::program()?, ENTRY, BooleanBackend::Rmfe16)
     }
 
     fn build_with_leaves(
         leaves: Program,
         entry: u32,
+        boolean: BooleanBackend,
     ) -> Result<(Self, Program)> {
         if entry != ENTRY {
             return Err(Error::Statement("expected the recursive partition entry"));
         }
         let profile = Profile {
-            boolean: BooleanBackend::Rmfe16,
+            boolean,
             ..Default::default()
         };
         let initial = crate::verifier::Program::from_rcs(&leaves, profile)?;
@@ -197,13 +204,13 @@ impl AggregateProgram {
             let intake = child::Intake::build(&mut source, shape);
             let layers = keccak::Layers::build(&mut source, profile.y_max as usize);
             let sponge = sponge::Prefix::build(&mut source, profile.y_max as usize);
-            let heading = header::Heading::build(&mut source, shape)?;
+            let heading = header::Heading::build(&mut source, shape, boolean.low())?;
             let bounds = shape::Bounds::build(&mut source, shape, &metadata);
             let tiles = tiling::Tiles::build(&mut source, shape, &metadata);
             let merkle = merkle::Rows::build(&mut source);
             let ledger = transcript::Schedule::build(&mut source);
-            let common = common::Phases::build(&mut source, shape);
-            let gate = gate::Gate::build(&mut source, shape);
+            let common = common::Phases::build(&mut source, shape, boolean);
+            let gate = gate::Gate::build(&mut source, shape, boolean);
             let closing = closing::Closing::build(&mut source, shape);
             let whir = whir::Opening::build(&mut source);
             let (source, recursive_kernels) = source.finish()?;

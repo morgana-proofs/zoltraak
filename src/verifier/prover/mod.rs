@@ -9,6 +9,7 @@ pub use pack::pack_frames;
 pub(crate) use pack::{KeccakInputBlocks, pack_recursive_frames};
 mod poly;
 mod prefix;
+mod rs64;
 mod tables;
 mod tiles;
 use super::{shape::Shape, *};

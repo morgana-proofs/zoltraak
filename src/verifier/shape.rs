@@ -9,6 +9,18 @@ use serde::{Deserialize, Serialize};
 pub enum BooleanBackend {
     Ordinary,
     Rmfe16,
+    /// Packs of 64 instances in a Reed-Solomon code over GF(2^8).
+    Rs64,
+}
+impl BooleanBackend {
+    /// Low instance coordinates bound after all the others.
+    pub fn low(self) -> usize {
+        match self {
+            Self::Ordinary => 0,
+            Self::Rmfe16 => 4,
+            Self::Rs64 => super::rs64::LOW,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
@@ -314,8 +326,7 @@ impl<'a> Shape<'a> {
         let stack = usize::from(h.word_bits).max(leanvm_verifier::MIN_STACKED_LOG);
         leanvm_verifier::derive_config(stack, st.log_inv_rate as usize)?;
         ensure(
-            h.instance_bits <= program.profile.y_max
-                && (program.profile.boolean != BooleanBackend::Rmfe16 || y >= 4),
+            h.instance_bits <= program.profile.y_max && y >= program.profile.boolean.low(),
             "tiled instance width",
         )?;
         ensure(

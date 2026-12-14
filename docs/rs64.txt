@@ -87,7 +87,7 @@ soundness bound still require independent review.
 
 3. Prover implementation
 
-See src/verifier/prover/rs64.rs.
+See src/verifier/prover/rs64.rs and src/verifier/prover/cubic/.
 
   Message        Bit-slicing places all 64 points of L in one machine
                  word per bit plane. A pack extension takes eight words
@@ -99,7 +99,25 @@ See src/verifier/prover/rs64.rs.
   Fold           Eight byte lookups per word evaluate a packed operand
                  at the challenge.
 
-  Rounds         The common sumcheck uses one entry per 64 instances.
+  Rounds         The Boolean sumcheck uses one entry per 64 instances.
+                 Native R1CS rows use a stride of 16 in memory. Four
+                 adjacent lanes hold instance bits 4 and 5 until the
+                 usual six low-bit rounds. This layout preserves the
+                 challenge order and the shared opening point.
+
+  Singletons     During high-instance rounds, Boolean and tuple rows
+                 with a single remaining value all fold by 1 + r.
+                 Accumulate their weighted AB and C sums separately.
+                 Scale the sums by (1 + r)^2 and 1 + r respectively.
+                 Apply the accumulated factors to the individual rows
+                 once before regrouping by component.
+
+  Components     Keep the component index and operand triple for each
+                 nonzero entry. Missing siblings contribute zero.
+                 Count the entries in each row before allocating it.
+                 If gate indices are widely spaced, sort the entries
+                 by coordinate instead of building a large directory.
+                 Gate and low-instance rounds use the dense layout.
 
   Normalization  Byte-indexed buckets accumulate the weights before
                  splitting them into 64 instance sums.
@@ -111,6 +129,7 @@ Run from the repository root.
     cargo xtask codegen
     cargo test --release --locked --test rs64
     cargo test --release --locked --lib rs64
+    cargo test --release --locked --lib prover::cubic::tests
     cargo build --release --locked --features bench --example boolean
 
     for backend in ordinary rmfe16 rs64; do

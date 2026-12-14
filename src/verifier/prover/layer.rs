@@ -11,7 +11,7 @@ const ZERO: F128 = F128::ZERO;
 fn eq_axes(q: &LocalPoint, low: usize) -> [Vec<F128>; 4] {
     [&q.y[low..], q.z.as_slice(), q.a.as_slice(), &q.y[..low]].map(|v| eq_table(&native_point(v)))
 }
-fn gate_rows(parts: &[Part], start: usize, z: usize, a: usize, low: usize) -> Vec<Row> {
+pub(super) fn gate_rows(parts: &[Part], start: usize, z: usize, a: usize, low: usize) -> Vec<Row> {
     let count = 1 << low;
     let mut out = Vec::new();
     for (c, p) in parts.iter().enumerate() {
@@ -216,7 +216,7 @@ fn packed_rs64(
         axes: [packs, zz, aa, vec![ONE]],
     };
     (
-        Cubic::new([s.y() - LOW, s.z(), s.a(), 0], rows, vec![weight], ONE),
+        Cubic::packed([s.y() - LOW, s.z(), s.a(), 0], rows, weight),
         mu,
     )
 }
@@ -344,15 +344,16 @@ fn bus(ps: &mut ProverState, s: &Shape, parts: &[Part], low: usize) -> Bus {
     let axes = [&y[low..], z, a, &y[..low]].map(eq_table);
     let order = [&y[low..], z, a, &y[..low]].concat();
     let sides = rows.map(|r| {
-        Cubic::new(
-            [s.y() - low, s.z(), upper, low],
-            r,
-            vec![Weight {
-                scale: ONE,
-                axes: axes.clone(),
-            }],
-            ONE,
-        )
+        let widths = [s.y() - low, s.z(), upper, low];
+        let weight = Weight {
+            scale: ONE,
+            axes: axes.clone(),
+        };
+        if s.program.profile.boolean == BooleanBackend::Rs64 {
+            Cubic::packed(widths, r, weight)
+        } else {
+            Cubic::new(widths, r, vec![weight], ONE)
+        }
     });
     Bus {
         sides,
@@ -510,15 +511,21 @@ pub(super) fn prove(
     let q = random();
     let backend = s.program.profile.boolean;
     let low = backend.low();
-    let nat = Cubic::new(
-        [s.y() - low, s.z(), s.a(), low],
-        gate_rows(parts, 0, s.z(), s.a(), low),
-        vec![Weight {
-            scale: ONE,
-            axes: eq_axes(&tau, low),
-        }],
-        ONE,
-    );
+    let widths = [s.y() - low, s.z(), s.a(), low];
+    let weight = Weight {
+        scale: ONE,
+        axes: eq_axes(&tau, low),
+    };
+    let nat = if backend == BooleanBackend::Rs64 {
+        Cubic::native(widths, parts, weight)
+    } else {
+        Cubic::new(
+            widths,
+            gate_rows(parts, 0, s.z(), s.a(), low),
+            vec![weight],
+            ONE,
+        )
+    };
     let (bit, mu) = match backend {
         BooleanBackend::Rmfe16 => {
             let (bit, mu) = tracing::info_span!("Common RMFE projection")

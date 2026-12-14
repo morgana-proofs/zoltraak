@@ -10,6 +10,7 @@ description = "Recursive constraint systems over Boolean component circuits"
 default = ["prover"]
 prover = ["dep:primitives", "dep:pcs", "dep:parallel", "dep:donor", "dep:tracing", "dep:lean_xmss", "zoltraak-witness/fast-field"]
 bench = ["prover", "dep:allocator"]
+rs64-gfni = ["prover"]
 leanvm-comparison = ["bench", "dep:leanvm_aggregation", "dep:leanvm_experimental_core"]
 profile-verifier = ["dep:tracing"]
 

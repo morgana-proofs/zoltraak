@@ -44,14 +44,15 @@ impl Singles {
         self.batches.push((self.rows.len(), F128::ONE));
     }
 
-    pub(super) fn message(&self, weight: &Weight) -> [F128; 4] {
+    pub(super) fn message(&self, weight: &Weight, kappa: F128) -> [F128; 4] {
         if self.rows.is_empty() {
             return [F128::ZERO; 4];
         }
-        // (w0 + dw X) (sum_ab (1+X)^2 + sum_c (1+X)).
+        // (w0 + dw X) (sum_ab (1+X)^2 + kappa sum_c (1+X)).
         let w0 = weight.axes[0][0];
         let dw = w0 + weight.axes[0][1];
-        let c = self.c;
+        // Only the message uses the RMFE factor. The terminal C claim is unscaled.
+        let c = kappa * self.c;
         [
             w0 * (self.ab + c),
             dw * (self.ab + c) + w0 * c,

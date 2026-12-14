@@ -1,6 +1,17 @@
 use super::super::{layer::gate_rows, tables::Values};
 use super::*;
 
+// Reference path materializes component gaps and folds every singleton.
+fn dense(widths: [usize; 4], rows: Vec<Row>, weight: Weight, kappa: F128) -> Cubic {
+    Cubic {
+        widths,
+        axis: 0,
+        rows: Rows::Dense(rows),
+        weight,
+        kappa,
+    }
+}
+
 fn point(i: usize) -> F128 {
     let x = (i as u64 + 3).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     F128::new(x, x.rotate_left(23))
@@ -53,25 +64,28 @@ fn compare(counts: &[usize], widths: [usize; 4]) {
             (messages, state.value())
         };
         let rows = || gate_rows(&parts, 0, z, a, low);
-        let expected = run(Cubic::new(widths, rows(), vec![weight()], F128::ONE));
-        let mut reversed = rows();
-        reversed.reverse();
-        assert_eq!(run(Cubic::packed(widths, reversed, weight())), expected);
-        if low == 6 {
-            assert_eq!(run(Cubic::native(widths, &parts, weight())), expected);
+        for kappa in [F128::ONE, point(19), F128::ZERO] {
+            let expected = run(dense(widths, rows(), weight(), kappa));
+            let mut reversed = rows();
+            reversed.reverse();
+            assert_eq!(run(Cubic::new(widths, reversed, weight(), kappa)), expected);
+            if low == 6 && kappa == F128::ONE {
+                assert_eq!(run(Cubic::native(widths, &parts, weight())), expected);
+            }
         }
     }
 }
 
 #[test]
-fn rs64_ragged_rows_match_every_dense_round() {
+fn ragged_rows_match_every_dense_round() {
     let counts = [1, 17, 0, 32, 63, 64, 65, 0, 127, 128, 129, 257];
     compare(&counts, [3, 4, 3, 6]);
+    compare(&counts, [5, 4, 3, 4]);
     compare(&counts, [9, 4, 3, 0]);
 }
 
 #[test]
-fn rs64_singletons_and_empty_axes_match_every_dense_round() {
+fn singletons_and_empty_axes_match_every_dense_round() {
     compare(&[13], [0, 0, 0, 6]);
     compare(&[1, 0, 13], [4, 2, 0, 6]);
     compare(&[0], [1, 0, 0, 6]);
@@ -96,8 +110,8 @@ fn sparse_high_gate_numbers_keep_their_original_coordinates() {
             })
             .collect()
     };
-    let mut dense = Cubic::new(widths, rows(), vec![weight()], F128::ONE);
-    let mut packed = Cubic::packed(widths, rows(), weight());
+    let mut dense = dense(widths, rows(), weight(), F128::ONE);
+    let mut packed = Cubic::new(widths, rows(), weight(), F128::ONE);
     for &bits in &widths[1..] {
         dense.next();
         packed.next();

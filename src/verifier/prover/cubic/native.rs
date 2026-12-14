@@ -15,30 +15,7 @@ pub(super) struct Native {
 
 impl Native {
     pub(super) fn new(parts: &[Part], z: usize, a: usize) -> Self {
-        let mut rows = Vec::new();
-        for (c, part) in parts.iter().enumerate() {
-            let width = part.channels[..3].iter().map(Vec::len).max().unwrap();
-            for j in 0..width {
-                for low in 0..part.n.min(STRIDE) {
-                    rows.push(Row {
-                        index: ((low << a | j) << z) | c,
-                        values: Vec::new(),
-                    });
-                }
-            }
-        }
-        parallel::chunks_mut(&mut rows, 16, |_, chunk| {
-            for row in chunk {
-                let part = &parts[row.index & ((1 << z) - 1)];
-                let j = (row.index >> z) & ((1 << a) - 1);
-                let low = row.index >> (z + a);
-                let columns = [0, 1, 2].map(|i| part.channels[i].get(j));
-                row.values = (low..part.n)
-                    .step_by(STRIDE)
-                    .map(|y| columns.map(|v| v.map_or(F128::ZERO, |v| v.field(y))))
-                    .collect();
-            }
-        });
+        let rows = super::super::layer::gate_rows(parts, 0, z, a, STRIDE.ilog2() as usize);
         Self { rows, z, a }
     }
 

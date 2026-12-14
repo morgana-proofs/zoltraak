@@ -96,6 +96,14 @@ See src/verifier/prover/rs64.rs and src/verifier/prover/cubic/.
                  convert sixteen such groups into a field element. The
                  linear C term can be combined on S before extension.
 
+  GFNI           With the rs64-gfni feature, x86-64 provers check for
+                 AVX2 and GFNI at runtime. When both are available,
+                 two 256-bit registers hold the 64 byte evaluations.
+                 Permuting lanes lets all eight input bytes share one
+                 16 KiB extension table. GFNI computes the products
+                 and pack weights in the AES field. Other CPUs use the
+                 bit-sliced kernel above. Both produce the same message.
+
   Fold           Eight byte lookups per word evaluate a packed operand
                  at the challenge.
 
@@ -105,14 +113,18 @@ See src/verifier/prover/rs64.rs and src/verifier/prover/cubic/.
                  usual six low-bit rounds. This layout preserves the
                  challenge order and the shared opening point.
 
-  Singletons     During high-instance rounds, Boolean and tuple rows
-                 with a single remaining value all fold by 1 + r.
+  Singletons     All profiles batch rows with a single remaining value
+                 during high-instance rounds. Each such row folds by
+                 1 + r. RS64 native R1CS uses the separate layout above.
                  Accumulate their weighted AB and C sums separately.
                  Scale the sums by (1 + r)^2 and 1 + r respectively.
+                 For Boolean RMFE16 rows, scale the linear term in the
+                 message by the sum of the mixing coefficients. The
+                 final C opening uses the original operand.
                  Apply the accumulated factors to the individual rows
                  once before regrouping by component.
 
-  Components     Keep the component index and operand triple for each
+  Components     All profiles keep the index and operand triple for each
                  nonzero entry. Missing siblings contribute zero.
                  Count the entries in each row before allocating it.
                  If gate indices are widely spaced, sort the entries
@@ -147,6 +159,15 @@ stream. The header and public statement travel separately.
 Use --profile for per-span timings, --threads to vary worker count,
 --log-inv-rate to choose the initial code rate and --bare to omit the
 public cell binding. Bare runs measure an unbound synthetic circuit.
+
+To compare the optional kernel, rebuild with the extra feature and run
+the same RS64 inputs. The RS64 GFNI span appears inside RS64 message
+only when the CPU check succeeds.
+
+    cargo test --release --locked --features rs64-gfni --lib rs64
+    cargo build --release --locked --features bench,rs64-gfni --example boolean --example aggregate_scale
+    target/release/examples/boolean --backend rs64 --profile \
+        --log-count 16 --rounds 32 --threads 1 --repeats 7
 
 The integration tests exercise ragged sizes, broken gates around pack
 and block boundaries, compensating errors, modified public cells,

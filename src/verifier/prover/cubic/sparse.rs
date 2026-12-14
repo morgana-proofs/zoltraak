@@ -1,4 +1,4 @@
-//! RS64 component rounds. Keep each row sorted by component so that
+//! Component rounds. Keep each row sorted by component so that
 //! finding a pair never requires allocating its missing sibling.
 use super::*;
 
@@ -103,7 +103,7 @@ impl Sparse {
     }
 
     pub(super) fn message(&self, cubic: &Cubic) -> [F128; 4] {
-        let w = &cubic.weights[0];
+        let w = &cubic.weight;
         let axis = &w.axes[1];
         parallel::map_reduce_with_state(
             self.0.len(),
@@ -116,7 +116,7 @@ impl Sparse {
                 let mut i = 0;
                 while i < row.cells.len() {
                     let (slot, pair) = pair(&row.cells, &mut i);
-                    let msg = weighted_round_part(&pair, &axis[slot..slot + 2], F128::ONE);
+                    let msg = weighted_round_part(&pair, &axis[slot..slot + 2], cubic.kappa);
                     for j in 0..4 {
                         partial[j] += msg[j];
                     }

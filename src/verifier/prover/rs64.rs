@@ -3,19 +3,23 @@ use super::*;
 use crate::verifier::rs64::{INNER, LOW, MESSAGE, bytes, inner};
 use std::sync::OnceLock;
 
+#[cfg(all(feature = "rs64-gfni", target_arch = "x86_64"))]
+mod gfni;
+
 struct Tables {
     /// Byte products in GF(2^8).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     mul: Vec<u8>,
-    /// `extend[k][v]`: the values on L of the pack whose byte `k` is `v`.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// GFNI only needs the 256 extensions for byte zero. The reference
+    /// implementation keeps all eight positions.
+    #[cfg(any(test, all(feature = "rs64-gfni", target_arch = "x86_64")))]
     extend: Vec<[u8; 64]>,
     /// The same values sliced: bit `x` of plane `b` is bit `b` of the value at point `x`.
     planes: Vec<[u64; 8]>,
     /// `unit[i][x]`: the value at point `x` of L of the basis polynomial of instance `i`.
     unit: Vec<F128>,
     /// Reduction of the high seven bits of a 15-bit polynomial in `u`.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     reduce: [u8; 128],
     /// `convert[j][v]`: the field element `y^j` times the byte `v`.
     convert: Vec<F128>,
@@ -77,8 +81,8 @@ fn tables() -> &'static Tables {
             .flatten()
             .map(|&v| F128::new(field[v as usize], 0))
             .collect();
-        let mut reduce = [0u8; 128];
-        for (hi, out) in reduce.iter_mut().enumerate() {
+        #[cfg(test)]
+        let reduce = std::array::from_fn(|hi| {
             // u^8 = u^4 + u^3 + u + 1, applied from the top bit down.
             let mut v = (hi as u32) << 8;
             for bit in (8..15).rev() {
@@ -86,8 +90,8 @@ fn tables() -> &'static Tables {
                     v ^= 0x11b << (bit - 8);
                 }
             }
-            *out = v as u8;
-        }
+            v as u8
+        });
         let weights = inner();
         let mut convert = vec![F128::ZERO; 16 << 8];
         for j in 0..16 {
@@ -98,10 +102,15 @@ fn tables() -> &'static Tables {
             }
         }
         Tables {
+            #[cfg(test)]
             mul,
+            #[cfg(test)]
             extend,
+            #[cfg(all(not(test), feature = "rs64-gfni", target_arch = "x86_64"))]
+            extend: extend[..256].to_vec(),
             planes,
             unit,
+            #[cfg(test)]
             reduce,
             convert,
         }
@@ -233,12 +242,25 @@ fn convert(t: &Tables, halves: [u64; 2]) -> F128 {
 
 /// The weighted product polynomial on L: for each of its 64 points, the sum
 /// over rows and packs of `weight * (a b + c)`.
-///
+pub(super) fn message(
+    rows: &[Operands],
+    rest: &[F128],
+    scale: impl Fn(&Operands) -> F128 + Sync,
+) -> Vec<F128> {
+    #[cfg(all(feature = "rs64-gfni", target_arch = "x86_64"))]
+    if gfni::available() {
+        let _span = tracing::info_span!("RS64 GFNI").entered();
+        // SAFETY: both features are checked once per proof, before dispatch.
+        return unsafe { gfni::message(rows, rest, scale) };
+    }
+    portable_message(rows, rest, scale)
+}
+
 /// The 64 points are sliced across one word, so a product of two extended
 /// packs is 64 word ANDs. Eight packs weighted by powers of `u` add as shifted
 /// polynomials and reduce once. The `c` term is linear, so its weighted bits
 /// are summed on S and extended once at the end.
-pub(super) fn message(
+fn portable_message(
     rows: &[Operands],
     rest: &[F128],
     scale: impl Fn(&Operands) -> F128 + Sync,
@@ -391,6 +413,42 @@ mod tests {
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
         *x
+    }
+
+    #[test]
+    fn message_kernels_agree_on_partial_blocks_and_missing_columns() {
+        let mut seed = 23;
+        let [a, b, c] =
+            std::array::from_fn(|_| (0..257).map(|_| next(&mut seed)).collect::<Vec<_>>());
+        let rest = [F128::new(3, 2), F128::ZERO, F128::new(7, 29)];
+        let scale = |row: &Operands<'_>| F128::new(row.component as u64, row.row as u64);
+        for n in [0, 1, 7, 8, 9, 63, 64, 65, 127, 128, 129, 257] {
+            let rows = [
+                Operands {
+                    component: 1,
+                    row: 9,
+                    words: [&a[..n], &b[..n], &c[..n]],
+                },
+                Operands {
+                    component: 3,
+                    row: 1,
+                    words: [&b[..n], &a[..n / 2], &[]],
+                },
+                Operands {
+                    component: 2,
+                    row: 0,
+                    words: [&[], &[], &b[..n]],
+                },
+                Operands {
+                    component: 0,
+                    row: 0,
+                    words: [&c, &b, &a],
+                },
+            ];
+            let expected = message_reference(&rows, &rest, scale);
+            assert_eq!(portable_message(&rows, &rest, scale), expected, "{n} packs");
+            assert_eq!(message(&rows, &rest, scale), expected, "{n} packs");
+        }
     }
 
     /// The message is the product polynomial of the folded operands, wherever it is evaluated.

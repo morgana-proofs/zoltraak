@@ -96,7 +96,9 @@ Generated kernels carry source-location comments. The recursive modules
 contain their respective program IDs. RMFE16 remains the default.
 The experimental [RS64 recursive verifier](docs/rs64.txt) uses a separate
 key. Pass `--rs64` before `stage` and `measure` in `aggregate_scale` and
-use separate caches for each profile.
+use separate caches for each profile. The optional `rs64-gfni` Cargo
+feature accelerates the prover's RS64 skip message on x86-64 CPUs with
+AVX2 and GFNI. It keeps the same RS64 key and proof format.
 
 Cargo compiles the generated witness crate when building a benchmark example.
 Generated kernels use `zoltraak-witness-runtime` for the host

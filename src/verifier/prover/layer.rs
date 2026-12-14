@@ -13,24 +13,35 @@ fn eq_axes(q: &LocalPoint, low: usize) -> [Vec<F128>; 4] {
 }
 pub(super) fn gate_rows(parts: &[Part], start: usize, z: usize, a: usize, low: usize) -> Vec<Row> {
     let count = 1 << low;
-    let mut out = Vec::new();
-    for (c, p) in parts.iter().enumerate() {
-        let ch = &p.channels[start..start + 3];
-        let width = ch.iter().map(Vec::len).max().unwrap();
+    let mut rows = Vec::new();
+    for (c, part) in parts.iter().enumerate() {
+        let width = part.channels[start..start + 3]
+            .iter()
+            .map(Vec::len)
+            .max()
+            .unwrap();
         for j in 0..width {
-            for l in 0..count.min(p.n) {
-                let values = (l..p.n)
-                    .step_by(count)
-                    .map(|y| std::array::from_fn(|i| ch[i].get(j).map_or(ZERO, |v| v.field(y))))
-                    .collect();
-                out.push(Row {
+            for l in 0..count.min(part.n) {
+                rows.push(Row {
                     index: ((l << a | j) << z) | c,
-                    values,
+                    values: Vec::new(),
                 });
             }
         }
     }
-    out
+    parallel::chunks_mut(&mut rows, 16, |_, chunk| {
+        for row in chunk {
+            let part = &parts[row.index & ((1 << z) - 1)];
+            let j = (row.index >> z) & ((1 << a) - 1);
+            let l = row.index >> (z + a);
+            let columns = [0, 1, 2].map(|i| part.channels[start + i].get(j));
+            row.values = (l..part.n)
+                .step_by(count)
+                .map(|y| columns.map(|v| v.map_or(ZERO, |v| v.field(y))))
+                .collect();
+        }
+    });
+    rows
 }
 struct PackedRow {
     component: usize,
@@ -155,12 +166,7 @@ fn packed_boolean(
         }
     });
     (
-        Cubic::new(
-            [s.y() - 4, s.z(), s.a(), 0],
-            rows,
-            vec![weight],
-            mu.iter().sum(),
-        ),
+        Cubic::new([s.y() - 4, s.z(), s.a(), 0], rows, weight, mu.iter().sum()),
         mu,
     )
 }
@@ -216,7 +222,7 @@ fn packed_rs64(
         axes: [packs, zz, aa, vec![ONE]],
     };
     (
-        Cubic::packed([s.y() - LOW, s.z(), s.a(), 0], rows, weight),
+        Cubic::new([s.y() - LOW, s.z(), s.a(), 0], rows, weight, ONE),
         mu,
     )
 }
@@ -349,11 +355,7 @@ fn bus(ps: &mut ProverState, s: &Shape, parts: &[Part], low: usize) -> Bus {
             scale: ONE,
             axes: axes.clone(),
         };
-        if s.program.profile.boolean == BooleanBackend::Rs64 {
-            Cubic::packed(widths, r, weight)
-        } else {
-            Cubic::new(widths, r, vec![weight], ONE)
-        }
+        Cubic::new(widths, r, weight, ONE)
     });
     Bus {
         sides,
@@ -519,12 +521,7 @@ pub(super) fn prove(
     let nat = if backend == BooleanBackend::Rs64 {
         Cubic::native(widths, parts, weight)
     } else {
-        Cubic::new(
-            widths,
-            gate_rows(parts, 0, s.z(), s.a(), low),
-            vec![weight],
-            ONE,
-        )
+        Cubic::new(widths, gate_rows(parts, 0, s.z(), s.a(), low), weight, ONE)
     };
     let (bit, mu) = match backend {
         BooleanBackend::Rmfe16 => {
@@ -539,10 +536,10 @@ pub(super) fn prove(
             Cubic::new(
                 [s.y(), s.z(), s.a(), 0],
                 gate_rows(parts, 3, s.z(), s.a(), 0),
-                vec![Weight {
+                Weight {
                     scale: ONE,
                     axes: eq_axes(&q, 0),
-                }],
+                },
                 ONE,
             ),
             vec![],

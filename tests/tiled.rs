@@ -432,7 +432,11 @@ fn valid_permutation_and_balanced_calls_still_check_the_other_boolean_rows() {
     keccak256::keccak_f(&mut output);
     let frame = [output, input].concat();
     let statement = st(vec![1, 1], vec![]);
-    for boolean in [BooleanBackend::Ordinary, BooleanBackend::Rmfe16] {
+    for boolean in [
+        BooleanBackend::Ordinary,
+        BooleanBackend::Rmfe16,
+        BooleanBackend::Rs64,
+    ] {
         let verifier = verifier::Verifier::new(
             verifier::Program::from_rcs(
                 &program,

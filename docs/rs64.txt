@@ -11,9 +11,9 @@ replaces the first six Boolean sumcheck rounds. The prover combines up
 to 128 adjacent packs with fixed field weights so it can compute the
 first message using machine words and bytes.
 
-The shared rounds still use random challenges. The Keccak base layer
-requires a different packing, so programs containing Keccak reject the
-RS64 profile. XMSS and recursive aggregation continue to use Rmfe16.
+The shared rounds still use random challenges. Programs can include
+Keccak with its own sixteen-instance packing. XMSS aggregation defaults
+to Rmfe16. Section 5 describes the experimental RS64 self-aggregation key.
 
 1. Protocol
 
@@ -131,4 +131,55 @@ public cell binding. Bare runs measure an unbound synthetic circuit.
 
 The integration tests exercise ragged sizes, broken gates around pack
 and block boundaries, compensating errors, modified public cells,
-cross-profile verification and rejection of Keccak programs.
+cross-profile verification and Keccak midpoint tampering.
+
+5. Recursive XMSS verification
+
+AggregateProgram::new_rs64() prepares an experimental application key.
+It checks the same single-layer XMSS statements as the default key.
+Each RS64 node can prove direct signatures or verify earlier nodes
+under this same key. A child must use the required rate 1/4. A final
+root may use 1/2. Each tree must use one key throughout. Existing
+RMFE16 children and arbitrary Boolean circuit proofs have different
+keys and cannot be used as its children.
+
+The native verifier and the circuit consume the same transcript. The
+Keccak kernel still groups 16 instances. RS64 groups 64. Numbering
+instance bits from zero, their base-round schedule is as follows.
+
+  Trace selector      Keccak alone selects the twelve-round half.
+  Bits 4 and 5        Keccak alone draws each challenge if that bit
+                      exists. Common claims do not advance.
+  Bits 6 and higher   Share challenges while both checks are active.
+                      Finish any remaining common instance dimensions.
+  Component and row   Follow the existing schedule including shared
+                      Keccak wire challenges and the Keccak endpoint.
+  Low instance bits   RS64 normalizes all six bits. Keccak still uses
+                      its own four low bits at the endpoint.
+
+The Keccak endpoints and the common witness claim enter one tiling
+sumcheck and one PCS opening for the node. The child transcript binds
+the RS64 message before the evaluation challenge. The recursive circuit
+computes Lagrange weights by prefix and suffix products, including when
+the challenge equals a node. The fixed pack-weight polynomial factors
+as the product of 1 + r_i (1 + W[2^i]) for the first seven coordinates.
+Disabled coordinates are constrained to zero. The circuit also checks
+the six normalization rounds and enforces a minimum instance width of six.
+
+Generate both recursive witness modules before building. Their program
+IDs are distinct. Attach recursive_rs64 with the RS64 key as shown in
+examples/aggregate_scale/program.rs. Keep separate caches for each key.
+
+    cargo xtask codegen
+    cargo test --release --locked --test rs64 --test rs64_recursion --test aggregate
+    cargo test --release --locked --lib rs64
+    cargo build --release --locked --features bench --example aggregate_scale
+    target/release/examples/aggregate_scale --rs64 stage 10 0 1300 16 .local/tree-rs64
+    target/release/examples/aggregate_scale --rs64 measure 10 0 1300 16 .local/tree-rs64
+
+Omit --rs64 and use a fresh cache directory for the RMFE16 comparison.
+With no signer record file, the example uses the deterministic XMSS
+fixture. Each measure invocation warms the leaf and root, rebuilds one
+leaf and the root, and verifies the timed proofs. The reported leaf and
+root byte counts exclude statement and header. This is a single-machine
+measurement, with the remaining leaf proofs prepared in advance.

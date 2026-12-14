@@ -1,4 +1,4 @@
-//! Shared base round, the four low instance coordinates, and the contraction
+//! Shared base round, the low instance coordinates, and the contraction
 //! of the eight public channels into one fresh claim on the program tensor.
 #[cfg(feature = "prover")]
 use super::field::Kernel;
@@ -13,7 +13,7 @@ use super::{
 use crate::{
     description::WordSource,
     transcript::{ONE, grinding_bits},
-    verifier::accumulation::FOLD_RECORD,
+    verifier::{BooleanBackend, accumulation::FOLD_RECORD, rs64},
 };
 use WordSource::Constant as C;
 use leanvm_verifier::keccak::PRODUCT_BITS;
@@ -140,7 +140,9 @@ impl Shared {
         (p[3..6].to_vec(), p[6].clone())
     }
 }
-fn gate(l: Layout) -> Definition {
+fn gate(l: Layout, boolean: BooleanBackend) -> Definition {
+    let low_bits = boolean.low();
+    let pack = 1 << low_bits;
     let max = Y + l.z + l.slots - 1;
     let n = 4 + 1 + 2 * max + 4;
     let mut b = Builder::new(n, 1);
@@ -156,7 +158,7 @@ fn gate(l: Layout) -> Definition {
     let roots = fields(&w[5 + 2 * max..]);
     let tau = parameter(&mut b, id, 0, l.a + Y + l.z);
     let q = parameter(&mut b, id, 1, l.a + Y + l.z);
-    let mu = parameter(&mut b, id, 2, 17);
+    let mu = parameter(&mut b, id, 2, pack + 1);
     let gamma = parameter(&mut b, id, 3, l.gamma);
     let beta = parameter(&mut b, id, 4, 1).pop().unwrap();
     let mut cur = Cursor {
@@ -167,7 +169,7 @@ fn gate(l: Layout) -> Definition {
     let pc = b.mul(mix.clone(), roots[1].clone()).add(&roots[0]);
     let mut shared = Shared {
         cur,
-        v: vec![Expr::default(), mu[16].clone(), pc],
+        v: vec![Expr::default(), mu[pack].clone(), pc],
     };
     let one = Expr::lit(ONE);
     let zero = Expr::default();
@@ -193,9 +195,20 @@ fn gate(l: Layout) -> Definition {
     let mut high = vec![];
     let mut z = vec![];
     let mut rows = vec![];
-    for j in 4..Y {
-        let on = sum(&yy[j + 1..]);
+    // Keccak always groups sixteen instances. With RS64, bits 4 and 5
+    // are still low Boolean coordinates. Replay these pack rounds only
+    // on the Keccak tape, without advancing any common-layer claim.
+    for j in BooleanBackend::Rmfe16.low()..Y {
         let chi = keccak::larger_than_pow2(&mut b, &nb, j);
+        if j < low_bits {
+            let (m, r) = shared.round(
+                &mut b,
+                [zero.clone(), zero.clone(), chi.clone(), zero.clone(), chi],
+            );
+            tape.extend([m[0].clone(), m[1].clone(), r]);
+            continue;
+        }
+        let on = sum(&yy[j + 1..]);
         let (m, r) = shared.round(
             &mut b,
             [on.clone(), on.clone(), chi.clone(), zero.clone(), on],
@@ -279,12 +292,29 @@ fn gate(l: Layout) -> Definition {
                 .1,
         );
     }
-    let p = [rows.clone(), high.clone(), z.clone()].concat();
-    let qh = [&q[..l.a], &q[l.a + 4..]].concat();
-    let beq = b.eq(&p, &qh);
+    // RS64 fixes the first seven pack weights. Disabled coordinates
+    // are constrained to zero by Cursor::io, selecting the live prefix
+    // when the child has fewer than 128 packs.
+    let fixed = if boolean == BooleanBackend::Rs64 { rs64::INNER } else { 0 };
+    let p = [&rows[..], &high[fixed..], &z[..]].concat();
+    let qh = [&q[..l.a], &q[l.a + low_bits + fixed..]].concat();
+    let mut beq = b.eq(&p, &qh);
+    if fixed != 0 {
+        // inner[i + 8*j] = u^i y^j, so the multilinear extension
+        // factors into one affine term for each bit of the index.
+        let weights = rs64::inner();
+        let weight = b.product(high[..fixed].iter().enumerate().map(|(i, x)| {
+            x.clone().scale(ONE + weights[1 << i]).plus_one()
+        }));
+        beq = b.mul(beq, weight);
+    }
     let abc = (0..3).map(|_| shared.cur.read(&mut b)).collect::<Vec<_>>();
     let ab = b.mul(abc[0].clone(), abc[1].clone());
-    let c = b.mul(sum(&mu[..16]), abc[2].clone()).add(&ab);
+    let c = if boolean == BooleanBackend::Rs64 {
+        abc[2].clone().add(&ab)
+    } else {
+        b.mul(sum(&mu[..pack]), abc[2].clone()).add(&ab)
+    };
     let terminal = b.mul(beq, c);
     b.zero(terminal.add(&shared.v[1]));
     let bit_scale = (0..3)
@@ -292,7 +322,7 @@ fn gate(l: Layout) -> Definition {
         .collect::<Vec<_>>();
     shared.v[1] = b.dot(&bit_scale, &abc);
     let mut low = vec![];
-    for _ in 0..4 {
+    for _ in 0..low_bits {
         let polys = (0..3)
             .map(|i| {
                 ordinary(
@@ -312,7 +342,7 @@ fn gate(l: Layout) -> Definition {
     }
     let merged = shared.cur.read(&mut b);
     let lo = b.eq_table(&low);
-    let muv = b.dot(&mu[..16], &lo);
+    let muv = b.dot(&mu[..pack], &lo);
     let term = b.mul(muv, merged.clone());
     b.zero(term.add(&shared.v[1]));
     let y = [low, high].concat();
@@ -329,7 +359,7 @@ fn gate(l: Layout) -> Definition {
         terms.push(y[i].clone().plus_one().add(&old));
     }
     for (j, x) in z.iter().chain(&rows[..l.slots - 1]).enumerate() {
-        let old = b.dot(&yy[4..=Y], &par[4 + j..=Y + j]);
+        let old = b.dot(&yy[low_bits..=Y], &par[low_bits + j..=Y + j]);
         terms.push(x.clone().plus_one().add(&old));
     }
     let eq = b.product(terms);
@@ -428,10 +458,10 @@ pub(super) struct Gate {
     l: Layout,
 }
 impl Gate {
-    pub fn build(p: &mut Assembly, l: Layout) -> Self {
+    pub fn build(p: &mut Assembly, l: Layout, boolean: BooleanBackend) -> Self {
         assert_eq!(p.len(), ROOT);
 
-        let root = p.add(gate(l));
+        let root = p.add(gate(l, boolean));
         let axis = p.add(axis());
         let support = p.add(support(l));
         let coord = p.add(coordinate());

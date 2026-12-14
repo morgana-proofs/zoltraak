@@ -170,15 +170,50 @@ fn a_changed_public_cell_is_rejected() {
 }
 
 #[test]
-fn keccak_programs_are_refused() {
-    let program = Program {
-        version: rcs::PROTOCOL_VERSION,
-        entry: 0,
-        components: vec![
-            boolean::entry(),
-            rcs::programs::keccak::callable_permutation(1),
-        ],
-    };
-    assert!(key(&program, BooleanBackend::Rs64).is_err());
-    assert!(key(&program, BooleanBackend::Rmfe16).is_ok());
+fn keccak_packs_join_rs64_at_the_first_shared_instance_bit() {
+    use rcs::description::WordSource::{Constant, Witness};
+
+    // The first mixer sends its public value through Keccak. The second
+    // keeps the common instance axis wider than the Keccak one in some cases.
+    // Cover zero, one and two private pack bits, then shared pack bits.
+    for n in [1, 16, 17, 32, 33, 63, 64, 65, 257] {
+        let mut case = case([n, 129]);
+        let caller = &mut case.program.components[1];
+        let start = caller.witness_words;
+        caller.witness_words += 25;
+        let mut call = vec![Constant(0), Constant(3), Witness(1)];
+        call.extend(vec![Constant(0); 24]);
+        call.extend((start..start + 25).map(Witness));
+        caller.left.push(call);
+        case.program
+            .components
+            .push(rcs::programs::keccak::callable_permutation(3));
+        case.statement.counts.push(n as u32);
+        let mut permutations = Vec::with_capacity(n);
+        for frame in &mut case.frames[1] {
+            let mut input = [0u64; 25];
+            input[0] = frame[1];
+            let mut output = input;
+            keccak256::keccak_f(&mut output);
+            frame.extend(output);
+            permutations.push([output, input].concat());
+        }
+        case.frames.push(permutations);
+
+        let key = key(&case.program, BooleanBackend::Rs64).unwrap();
+        let (header, mut words) = pack_frames(key.program(), &case.frames, vec![]).unwrap();
+        let proof = key.prove(&case.statement, &header, &words).unwrap();
+        key.verify(&case.statement, &header, &proof).unwrap();
+        // Corrupt a midpoint in the last block. For odd counts this is
+        // the singleton tail. Both ends and the call bus still agree.
+        let last_bits = n.trailing_zeros() as u8;
+        let tail = header
+            .tiles
+            .iter()
+            .find(|t| t.component == 3 && t.instance_bits == last_bits && t.local.offset == 0)
+            .unwrap();
+        words[tail.source_offset as usize / 64] ^= 1;
+        let bad = key.prove(&case.statement, &header, &words).unwrap();
+        assert!(key.verify(&case.statement, &header, &bad).is_err(), "n={n}");
+    }
 }

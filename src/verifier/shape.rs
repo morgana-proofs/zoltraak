@@ -178,10 +178,6 @@ impl Program {
             self.slots() + self.words() <= usize::from(self.output_bits),
             "tiled tuple layout",
         )?;
-        ensure(
-            p.boolean != BooleanBackend::Rs64 || self.components.iter().all(|c| !c.keccak),
-            "the Keccak base layer shares packs of sixteen",
-        )?;
         for c in &self.components {
             ensure(
                 c.boolean_words.is_none_or(|n| {

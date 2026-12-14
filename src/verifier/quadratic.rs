@@ -73,6 +73,7 @@ fn frontier(t: &mut ProofTranscript, s: &Shape) -> Result<Frontier> {
 pub(super) struct Schedule<F> {
     pub points: [Vec<F>; 3],
     widths: [usize; 3],
+    private_keccak_bits: usize,
     gate: usize,
     slot: usize,
 }
@@ -82,9 +83,16 @@ impl<F> Schedule<F> {
         Self {
             points: std::array::from_fn(|_| Vec::new()),
             widths: [s.y() - low, s.z(), s.a().max(slot)],
+            // Pack(0) selects a Keccak half. RS64 also defers instance bits
+            // 4 and 5 to its own normalization, so Keccak consumes Pack(1)
+            // and Pack(2) independently before sharing bit 6 and above.
+            private_keccak_bits: 1 + low.saturating_sub(BooleanBackend::Rmfe16.low()),
             gate: s.a(),
             slot,
         }
+    }
+    pub fn keccak_only(&self, axis: super::keccak::LayerAxis) -> bool {
+        matches!(axis, super::keccak::LayerAxis::Pack(i) if i < self.private_keccak_bits)
     }
     pub fn axis(&self) -> usize {
         (0..3)
@@ -171,7 +179,7 @@ impl Common {
         eq: Option<E>,
     ) -> Result<(E, E)> {
         use crate::verifier::keccak::LayerAxis;
-        if matches!(axis, LayerAxis::Pack(0)) {
+        if self.schedule.keccak_only(axis) {
             return super::keccak::challenge(t, axis, claim, eq);
         }
         if matches!(axis, LayerAxis::Local) {

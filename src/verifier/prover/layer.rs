@@ -429,7 +429,7 @@ impl Common {
         normalized: bool,
     ) -> F128 {
         use crate::verifier::keccak::LayerAxis;
-        if matches!(axis, LayerAxis::Pack(0)) {
+        if self.schedule.keccak_only(axis) {
             return prefix::challenge(ps, axis, coeff, normalized);
         }
         if matches!(axis, LayerAxis::Local) {

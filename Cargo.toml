@@ -15,7 +15,7 @@ profile-verifier = ["dep:tracing"]
 
 [dependencies]
 zoltraak-dsl-macros = { path = "dsl-macros" }
-zoltraak-witness-runtime = { path = "witness-runtime", features = ["keccak"] }
+zoltraak-witness-runtime = { path = "witness-runtime", features = ["field", "keccak"] }
 allocator = { git = "https://github.com/morgana-proofs/leanVM", rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314", optional = true }
 leanvm_verifier = { package = "verifier", git = "https://github.com/morgana-proofs/leanVM", rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314" }
 keccak256 = { git = "https://github.com/morgana-proofs/leanVM", rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314" }
@@ -29,6 +29,8 @@ leanvm_aggregation = { package = "aggregation", git = "https://github.com/morgan
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 leanvm_experimental_core = { package = "experimental_lean_vm_core", git = "https://github.com/morgana-proofs/leanVM", rev = "14dd27313b57f291d5480d2b0fdfbb2c55f55314", optional = true }
+bytemuck = { version = "1.25.2", features = ["must_cast", "min_const_generics"] }
+bitvec = "1.1.1"
 
 [dev-dependencies]
 zoltraak-witness = { path = ".local/witness" }

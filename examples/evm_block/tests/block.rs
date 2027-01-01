@@ -19,6 +19,8 @@ const REVERTER: Address = Address::repeat_byte(0x14);
 const BEACON: Address = address!("000F3df6D732807Ef1319fB7B8bB8522d0Beac02");
 const HISTORY: Address = address!("0000F90827F1C53a10cb7A02335B175320002935");
 const STORE: Address = Address::repeat_byte(0x15);
+const UNREAD: Address = Address::repeat_byte(0x19);
+const DELEGATOR: Address = Address::repeat_byte(0x1a);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Case {
@@ -40,6 +42,15 @@ enum Case {
     MemoryGas,
     RangeGas,
     DataWindows,
+    Unaffordable(Access),
+}
+/// Accesses that run out of gas before UNREAD may be loaded.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Access {
+    Call,
+    CallCode,
+    Delegation,
+    SelfDestruct,
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Alter {
@@ -426,6 +437,40 @@ fn data_windows(state: &mut Prestate, data: &[u8]) -> Vec<(Address, u64, bool)> 
     vec![(STORE, gas, true), (REVERTER, gas + 100, false)]
 }
 
+/// Each access is cold and stops short of the gas needed to load UNREAD.
+fn unaffordable(state: &mut Prestate, access: Access) -> Vec<(Address, u64, bool)> {
+    state.install(UNREAD, &[0]);
+    let mut delegation = vec![0xef, 1, 0];
+    delegation.extend(UNREAD.as_slice());
+    state.install(DELEGATOR, &delegation);
+    let target = match access {
+        Access::Delegation => DELEGATOR,
+        _ => UNREAD,
+    };
+    let (mut code, opcode, gas) = match access {
+        // Loading the beneficiary takes 5000 + 2600 after the push.
+        Access::SelfDestruct => (vec![], 0xff, 3 + 7000),
+        // The pushes cost 16. Loading the target takes 9000 + 2600, and
+        // a delegate another 2600.
+        _ => {
+            let code = vec![0x5f, 0x5f, 0x5f, 0x5f, 0x60, 1];
+            match access {
+                Access::CallCode => (code, 0xf2, 16 + 10_000),
+                Access::Delegation => (code, 0xf1, 16 + 12_000),
+                _ => (code, 0xf1, 16 + 10_000),
+            }
+        }
+    };
+    code.push(0x73);
+    code.extend(target.as_slice());
+    if access != Access::SelfDestruct {
+        code.push(0x5f);
+    }
+    code.extend([opcode, 0]);
+    state.install(STORE, &code);
+    vec![(STORE, gas, false)]
+}
+
 fn fixture(case: Case, alter: Alter) -> Input {
     match alter {
         Alter::None => {}
@@ -464,6 +509,8 @@ fn fixture(case: Case, alter: Alter) -> Input {
             exact_gas = range_gas(&mut state);
         } else if case == Case::DataWindows {
             exact_gas = data_windows(&mut state, &payload);
+        } else if let Case::Unaffordable(access) = case {
+            exact_gas = unaffordable(&mut state, access);
         }
         if case == Case::InstructionFetch {
             state.install(STORE, FETCH_CODE);
@@ -766,9 +813,17 @@ fn fixture(case: Case, alter: Alter) -> Input {
         Alter::Withdrawals => child.withdrawals[0] ^= 1,
     }
     let raw = child.block(&transactions, &withdrawals);
+    let mut state = nodes(&before);
+    if matches!(case, Case::Unaffordable(_)) {
+        // Withhold the account's leaf, as in a witness recorded by Reth.
+        let account = encode(&before[&UNREAD]);
+        let all = state.len();
+        state.retain(|node| !node.windows(account.len()).any(|bytes| bytes == account));
+        assert_eq!(state.len() + 1, all);
+    }
     let witness = ExecutionWitness {
         headers,
-        state: nodes(&before),
+        state,
         codes: codes.into_values().collect(),
     };
     Input::from_rlp(&raw, witness).unwrap()
@@ -895,6 +950,50 @@ fn memory_ranges_charge_the_farthest_nonempty_end_once() {
 #[test]
 fn input_and_return_windows_preserve_only_their_own_bytes() {
     checks::generated(|| execute(&checks::build(), Case::DataWindows, Alter::None));
+}
+
+#[test]
+fn unaffordable_call_does_not_read_the_target() {
+    checks::generated(|| {
+        execute(
+            &checks::build(),
+            Case::Unaffordable(Access::Call),
+            Alter::None,
+        )
+    });
+}
+
+#[test]
+fn unaffordable_callcode_does_not_read_the_target() {
+    checks::generated(|| {
+        execute(
+            &checks::build(),
+            Case::Unaffordable(Access::CallCode),
+            Alter::None,
+        )
+    });
+}
+
+#[test]
+fn unaffordable_call_does_not_read_the_delegate() {
+    checks::generated(|| {
+        execute(
+            &checks::build(),
+            Case::Unaffordable(Access::Delegation),
+            Alter::None,
+        )
+    });
+}
+
+#[test]
+fn unaffordable_selfdestruct_does_not_read_the_beneficiary() {
+    checks::generated(|| {
+        execute(
+            &checks::build(),
+            Case::Unaffordable(Access::SelfDestruct),
+            Alter::None,
+        )
+    });
 }
 
 #[test]

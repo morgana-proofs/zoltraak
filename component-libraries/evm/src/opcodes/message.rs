@@ -154,20 +154,25 @@ fn invoke(mut ctx: Context<impl OpcodeRunner>, kind: Kind) -> Handoff {
     let Some([input, output]) = ctx.try_call_ranges(start, size, dst, len) else {
         return ctx.exit(Outcome::Fault);
     };
-    if !ctx.charge_access(address) {
+    // Charge the transfer together with the access, before reading the
+    // target. A stateless witness need not contain an account that the
+    // caller cannot afford to load.
+    let warm = ctx.touch_account(address);
+    let mut fee = gas::access(ctx.b, warm);
+    if kind.takes_value() {
+        let transfer = gas::transfer_cost(ctx.b, pays);
+        fee = checked_add(ctx.b, fee, transfer);
+    }
+    if !ctx.try_charge(fee) {
         return ctx.exit(Outcome::Fault);
     }
     let account = ctx.account(address);
     let Some(execution) = ctx.resolve_call_code(account) else {
         return ctx.exit(Outcome::Fault);
     };
-    if kind.takes_value() {
-        let new = if kind == Kind::Call {
-            account.dead(ctx.b)
-        } else {
-            zero(ctx.b, 1)
-        };
-        let cost = gas::value_cost(ctx.b, pays, new);
+    if kind == Kind::Call {
+        let dead = account.dead(ctx.b);
+        let cost = gas::new_account_cost(ctx.b, pays, dead);
         if !ctx.try_charge(cost) {
             return ctx.exit(Outcome::Fault);
         }

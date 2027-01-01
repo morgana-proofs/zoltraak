@@ -58,8 +58,9 @@ writes. DELEGATECALL and STATICCALL never transfer funds.
    code. Follow at most one hop and charge the second access before capping
    gas. Preserve the original destination for the account rules in the table.
 2. Quote [gas](https://raw.githubusercontent.com/ethereum/execution-specs/master/src/ethereum/forks/osaka/vm/gas.py)
-   after expansion and access. Charge 9000 for value-bearing CALL or CALLCODE,
-   plus 25000 for CALL with value to a dead account. For remaining gas `g`,
+   after expansion. Charge 9000 for value-bearing CALL or CALLCODE together
+   with the access, before reading the target. Then charge 25000 for CALL
+   with value to a dead account. For remaining gas `g`,
    `debit = min(requested_256, g - g / 64)`. Compare before narrowing.
    `grant = debit + stipend`, with 2300 stipend for those value-bearing calls
    and zero otherwise. Extend [suspend](src/frames.rs) to debit the caller

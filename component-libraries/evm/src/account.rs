@@ -1,6 +1,6 @@
 //! The account leaf binds four 256-bit histories. Image handles are local
 //! to execution, never stored as account fields.
-use crate::{Context, Kv, Table, Wire, bytes::is_zero, channels::*, storage::Local};
+use crate::{Context, Kv, Table, Wire, bytes::is_zero, channels::*, opcodes::gas, storage::Local};
 use rcs::dsl::build::{Builder, Config, Dag, helpers::*, primitives::*};
 
 /// Keccak-256 of an empty byte string in stack limb order.
@@ -145,14 +145,18 @@ impl<C: Config> Context<'_, '_, C> {
         let writable = zero(self.b, 1);
         equal(self.b, self.hot().read_only(), writable);
         let owner = self.frame_account();
+        // As in a CALL, pay for the access before reading the account.
         let warm = self.touch_account(beneficiary);
+        let fee = gas::destruction(self.b, warm);
+        if !self.try_charge(fee) {
+            return false;
+        }
         let balance = self.field(owner, 2);
         let to = self.account(beneficiary);
         let dead = to.dead(self.b);
         let empty = is_zero(self.b, balance);
         let pays = self.b.apply(not, empty);
-        let opening = self.b.and(dead, pays);
-        let fee = crate::opcodes::gas::destruction(self.b, warm, opening);
+        let fee = gas::new_account_cost(self.b, pays, dead);
         if !self.try_charge(fee) {
             return false;
         }

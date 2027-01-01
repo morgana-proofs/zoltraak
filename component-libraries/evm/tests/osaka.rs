@@ -912,7 +912,7 @@ fn call_previews_keep_delegation_and_direct_precompiles_distinct() {
             p.push(false);
         }
         for success in [true, false] {
-            // Joint memory expansion, then access fee.
+            // Joint memory expansion, then access and transfer fee.
             p.push(!success);
             transfer(id, &p, Some(FAULT));
             *p.last_mut().unwrap() = success;
@@ -930,7 +930,8 @@ fn call_previews_keep_delegation_and_direct_precompiles_distinct() {
         ] {
             let mut path = p.clone();
             path.extend(route);
-            if value {
+            if plain {
+                // Only CALL can also pay for a new account.
                 path.push(true);
                 transfer(id, &path, Some(FAULT));
                 *path.last_mut().unwrap() = false;
@@ -1089,17 +1090,19 @@ fn destruction_halts_on_every_path() {
     let id = opcodes::external::selfdestruct::ID;
     transfer(id, &[true], Some(FAULT));
     transfer(id, &[false, true], Some(FAULT));
+    // Access fee, then the fee for a new account.
     transfer(id, &[false, false, true], Some(FAULT));
+    transfer(id, &[false, false, false, true], Some(FAULT));
     for transfer_value in [false, true] {
         transfer(
             id,
-            &[false, false, false, transfer_value, false],
+            &[false, false, false, false, transfer_value, false],
             Some(STOP),
         );
         for alias in [false, true] {
             transfer(
                 id,
-                &[false, false, false, transfer_value, true, alias],
+                &[false, false, false, false, transfer_value, true, alias],
                 Some(STOP),
             );
         }

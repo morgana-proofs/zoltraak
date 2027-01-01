@@ -413,10 +413,12 @@ pub fn message(b: &mut Builder<Evm>) {
         expect(ctx.b, warm, i as u64);
         let access = gas::access(ctx.b, warm);
         ctx.charge(access);
+        let transfer = gas::transfer_cost(ctx.b, paying);
+        ctx.charge(transfer);
         let account = ctx.account(dst);
         let dead = account.dead(ctx.b);
-        let fee = gas::value_cost(ctx.b, paying, dead);
-        ctx.charge(fee);
+        let create = gas::new_account_cost(ctx.b, paying, dead);
+        ctx.charge(create);
         let gas = gas::forward(ctx.b, ctx.hot().gas(), requested, paying);
         let input = range(&mut ctx, 1, 31);
         let output = range(&mut ctx, 31, 2);

@@ -284,13 +284,19 @@ pub fn access(b: &mut Builder<impl Config>, warm: Wire) -> Wire {
     select(b, warm, hit, miss)
 }
 
-/// Only CALL can create a dead account. CALLCODE still pays for value.
-pub fn value_cost(b: &mut Builder<impl Config>, value: Wire, dead: Wire) -> Wire {
+/// CALL and CALLCODE pay for value before the target account is read.
+pub fn transfer_cost(b: &mut Builder<impl Config>, value: Wire) -> Wire {
     let fee = b.constant(32, &[9000]);
-    let create = b.constant(32, &[34000]);
-    let cost = select(b, dead, create, fee);
     let free = zero(b, 32);
-    select(b, value, cost, free)
+    select(b, value, fee, free)
+}
+
+/// Only a funded CALL or SELFDESTRUCT can open a dead account.
+pub fn new_account_cost(b: &mut Builder<impl Config>, value: Wire, dead: Wire) -> Wire {
+    let fee = b.constant(32, &[25000]);
+    let free = zero(b, 32);
+    let create = b.and(value, dead);
+    select(b, create, fee, free)
 }
 
 pub fn cap(b: &mut Builder<impl Config>, gas: Wire) -> Wire {
@@ -329,13 +335,9 @@ pub fn can_enter(b: &mut Builder<impl Config>, depth: Wire, balance: Wire, value
 }
 
 /// SELFDESTRUCT has no warm surcharge. A cold beneficiary pays 2600
-/// in addition to the base fee. Only a funded transfer can open an account.
-pub fn destruction(b: &mut Builder<impl Config>, warm: Wire, opening: Wire) -> Wire {
+/// in addition to the base fee, before the account is read.
+pub fn destruction(b: &mut Builder<impl Config>, warm: Wire) -> Wire {
     let base = b.constant(32, &[5000]);
     let cold = b.constant(32, &[7600]);
-    let charge = select(b, warm, base, cold);
-    let create = b.constant(32, &[25000]);
-    let none = zero(b, 32);
-    let extra = select(b, opening, create, none);
-    checked_add(b, charge, extra)
+    select(b, warm, base, cold)
 }
